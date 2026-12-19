@@ -66,9 +66,9 @@ func (s store) validateRole(ctx context.Context) error {
 		return errors.New("connect using the restricted omnitrix_app database role")
 	}
 	var isolated bool
-	err = s.pool.QueryRow(ctx, `SELECT count(*) = 5 AND bool_and(relrowsecurity AND relforcerowsecurity AND
+	err = s.pool.QueryRow(ctx, `SELECT count(*) = 6 AND bool_and(relrowsecurity AND relforcerowsecurity AND
 		NOT pg_has_role(relowner, 'MEMBER')) FROM pg_class
-		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms')`).Scan(&isolated)
+		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses')`).Scan(&isolated)
 	if err != nil || !isolated {
 		return errors.New("database migration or row isolation check failed")
 	}
@@ -144,6 +144,7 @@ func run() error {
 	for offset := range workers {
 		detectionWorkers.Go(func() { s.detectionWorker(ctx, rules, offset) })
 	}
+	detectionWorkers.Go(func() { s.responseWorker(ctx) })
 	httpServer := &http.Server{
 		Addr:              env("OMNITRIX_LISTEN", "127.0.0.1:8080"),
 		Handler:           http.TimeoutHandler(s.routes(http.FileServer(http.Dir(web))), 15*time.Second, "Request timed out. Retry safely."),

@@ -26,9 +26,10 @@ type collector struct {
 }
 
 type membership struct {
-	Subject string `json:"subject"`
-	Tenant  string `json:"tenant"`
-	Role    string `json:"role"`
+	Subject        string   `json:"subject"`
+	Tenant         string   `json:"tenant"`
+	Role           string   `json:"role"`
+	ResponseScopes []string `json:"response_scopes,omitempty"`
 }
 
 type delegation struct {
@@ -40,20 +41,23 @@ type delegation struct {
 }
 
 const (
-	alertsRead = "alerts:read"
-	eventsRead = "events:read"
-	casesRead  = "cases:read"
-	casesWrite = "cases:write"
+	alertsRead      = "alerts:read"
+	eventsRead      = "events:read"
+	casesRead       = "cases:read"
+	casesWrite      = "cases:write"
+	responseRequest = "response:request"
+	responseReview  = "response:review"
 )
 
 type configuration struct {
-	Tenants     []string     `json:"tenants"`
-	Collectors  []collector  `json:"collectors"`
-	Memberships []membership `json:"memberships"`
-	Delegations []delegation `json:"delegations,omitempty"`
-	delegated   map[string]map[string]delegation
-	byDigest    map[[sha256.Size]byte]collector
-	bySubject   map[string]map[string]string
+	Tenants        []string     `json:"tenants"`
+	Collectors     []collector  `json:"collectors"`
+	Memberships    []membership `json:"memberships"`
+	Delegations    []delegation `json:"delegations,omitempty"`
+	delegated      map[string]map[string]delegation
+	byDigest       map[[sha256.Size]byte]collector
+	bySubject      map[string]map[string]string
+	responseScopes map[string]map[string][]string
 }
 
 func decodeStrict(r io.Reader, dst any) error {
@@ -104,6 +108,7 @@ func parseConfig(data []byte) (configuration, error) {
 		cfg.byDigest[key] = entry
 	}
 	cfg.bySubject = make(map[string]map[string]string)
+	cfg.responseScopes = make(map[string]map[string][]string)
 	for _, entry := range cfg.Memberships {
 		if !validSubject(entry.Subject) || !tenants[entry.Tenant] || (entry.Role != "analyst" && entry.Role != "viewer") {
 			return cfg, errors.New("invalid membership")
@@ -115,6 +120,19 @@ func parseConfig(data []byte) (configuration, error) {
 			return cfg, fmt.Errorf("duplicate membership for tenant %q", entry.Tenant)
 		}
 		cfg.bySubject[entry.Subject][entry.Tenant] = entry.Role
+		if len(entry.ResponseScopes) > 0 {
+			seen := map[string]bool{}
+			for _, scope := range entry.ResponseScopes {
+				if entry.Role != "analyst" || (scope != responseRequest && scope != responseReview) || seen[scope] {
+					return cfg, errors.New("invalid response permission on direct membership")
+				}
+				seen[scope] = true
+			}
+			if cfg.responseScopes[entry.Subject] == nil {
+				cfg.responseScopes[entry.Subject] = map[string][]string{}
+			}
+			cfg.responseScopes[entry.Subject][entry.Tenant] = entry.ResponseScopes
+		}
 	}
 	cfg.delegated = make(map[string]map[string]delegation)
 	for _, grant := range cfg.Delegations {
@@ -161,6 +179,7 @@ func (cfg configuration) access(subject, tenant string, now time.Time) session {
 		if p.Role == "analyst" {
 			p.Scopes = append(p.Scopes, casesWrite)
 		}
+		p.Scopes = append(p.Scopes, cfg.responseScopes[subject][tenant]...)
 		return p
 	}
 	grant, exists := cfg.delegated[subject][tenant]

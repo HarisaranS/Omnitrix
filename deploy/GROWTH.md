@@ -12,7 +12,7 @@ Apply Stage 1 and 3 migrations and provision their roles using the [pilot guide]
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/003_event_search.sql
 ```
 
-Run this migration outside a transaction wrapper. The time, source, and actor indexes build concurrently. The keyword index backfills stored data, and that part of the migration holds the table write lock until the trigger and index data commit together. Schedule a maintenance window for the backfill on populated installations. If a concurrent index build is interrupted, inspect invalid indexes and repair them before retrying. The runtime checks that the new search table has forced row-level security. Backups now include its rows and restore verification compares their fingerprints.
+Run this migration outside a transaction wrapper. The time, source, and actor indexes build concurrently. The keyword index backfills stored data, and that part of the migration holds the table write lock until the trigger and index data commit together. Schedule a maintenance window for the backfill on populated installations. If a concurrent index build is interrupted, inspect invalid indexes and repair them before retrying. The runtime checks that the new search table has forced row-level security. Backups include its rows and restore verification compares their fingerprints. Apply the [response playbook migration](RESPONSES.md) for the current release.
 
 ## Search and correlation
 

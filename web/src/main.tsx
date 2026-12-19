@@ -33,6 +33,8 @@ type Case = {
   status: CaseStatus;
   note: string;
   revision: number;
+  disposition_held?: boolean;
+  priority_review?: boolean;
   updated_at: string;
 };
 
@@ -215,7 +217,7 @@ function Workspace({ membership }: { membership: Membership }) {
                 writable={mayWriteCase} showCase={showCase} showEvent={showEvent} />
             ) : selection.section === "cases" ? (
               <CaseDetail key={selection.id} path={base + "/cases/" + selection.id} refresh={refresh}
-                writable={mayWriteCase} saved={() => setRefresh((count) => count + 1)}
+                writable={mayWriteCase} membership={membership} saved={() => setRefresh((count) => count + 1)}
                 showAlert={maySeeAlert ? showAlert : undefined} />
             ) : (
               <EventDetail key={selection.id} path={base + "/events/" + selection.id}
@@ -268,7 +270,7 @@ function Queue({ base, section, refresh, selected, onSelect }: {
               <button className="queue-row" aria-pressed={selected === item.id} disabled={!onSelect} onClick={() => onSelect?.(item.id)}>
                 <span className="queue-copy">
                   <strong>{item.title}</strong>
-                  <span>{"status" in item ? statusLabels[item.status] : item.case_id ? "Linked to case" : "Unassigned"}</span>
+                  <span>{"status" in item ? statusLabels[item.status] + (item.priority_review ? " · Priority review" : "") : item.case_id ? "Linked to case" : "Unassigned"}</span>
                 </span>
                 <span className="queue-meta">
                   <Severity level={item.severity} />
@@ -422,8 +424,8 @@ function EventDetail({ path, showAlert }: { path: string; showAlert?: (id: strin
   );
 }
 
-function CaseDetail({ path, refresh, writable, saved, showAlert }: {
-  path: string; refresh: number; writable: boolean; saved: () => void; showAlert?: (id: string) => void;
+function CaseDetail({ path, refresh, writable, saved, showAlert, membership }: {
+  path: string; refresh: number; writable: boolean; saved: () => void; membership: Membership; showAlert?: (id: string) => void;
 }) {
   const { data, error, setData } = useRecord<Case>(path, refresh);
   if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading case…"}</p>;
@@ -433,9 +435,124 @@ function CaseDetail({ path, refresh, writable, saved, showAlert }: {
       <h2>{data.title}</h2>
       <p className="muted">Updated {formatDate(data.updated_at)}</p>
       {showAlert && <button onClick={() => showAlert(data.alert_id)}>View alert evidence</button>}
-      {writable ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
+      {data.priority_review && <p>Priority review active</p>}
+      {data.disposition_held && <p>Disposition hold active</p>}
+      {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
         <dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl>
       )}
+      <ResponsePanel path={path + "/responses"} refresh={refresh} membership={membership} changed={saved} />
+    </div>
+  );
+}
+
+const playbooks = {
+  hold_disposition: "Hold disposition",
+  priority_review: "Priority review",
+};
+type ResponsePlan = {
+  id: string; playbook: keyof typeof playbooks; version: number; case_revision: number; duration_minutes: number;
+};
+type ResponseRun = ResponsePlan & {
+  reason: string; requester: string; reviewer?: string; state: "pending" | "active" | "rejected" | "expired" | "rolled_back";
+  approval_deadline: string; active_until?: string;
+};
+const responseLabels = {
+  pending: "Pending approval", active: "Active", rejected: "Rejected", expired: "Expired", rolled_back: "Rolled back",
+};
+
+function ResponsePanel({ path, refresh, membership, changed }: {
+  path: string; refresh: number; membership: Membership; changed: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Response playbooks</summary>
+      {open && <ResponseActions path={path} refresh={refresh} membership={membership} changed={changed} />}
+    </details>
+  );
+}
+
+function ResponseActions({ path, refresh, membership, changed }: {
+  path: string; refresh: number; membership: Membership; changed: () => void;
+}) {
+  const { data, error } = useRecord<ResponseRun[]>(path, refresh);
+  const [preview, setPreview] = useState<ResponsePlan & { effect: string }>();
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const canRequest = membership.scopes.includes("response:request");
+  const canReview = membership.scopes.includes("response:review");
+
+  async function send<T>(endpoint: string, body: object, onSuccess: (result: T) => void) {
+    setBusy(true);
+    setActionError("");
+    try {
+      onSuccess(await api<T>(endpoint, { method: "POST", body: JSON.stringify(body) }));
+    } catch (failure) {
+      setActionError(message(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function dryRun(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    void send<ResponsePlan & { effect: string }>(path + "/preview", {
+      playbook: fields.get("playbook"), duration_minutes: Number(fields.get("duration")),
+    }, setPreview);
+  }
+
+  function request(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!preview) return;
+    const { effect, ...plan } = preview;
+    const fields = new FormData(event.currentTarget);
+    void send<ResponseRun>(path, { ...plan, reason: fields.get("reason") }, () => { setPreview(undefined); changed(); });
+  }
+
+  return (
+    <div className="notice response-actions">
+      {canRequest && (
+        <form onSubmit={dryRun} onChange={() => setPreview(undefined)}>
+          <label htmlFor="response-playbook">Playbook</label>
+          <select id="response-playbook" name="playbook" disabled={busy}>
+            {Object.entries(playbooks).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+          </select>
+          <label htmlFor="response-duration">Duration</label>
+          <select id="response-duration" name="duration" defaultValue="15" disabled={busy}>
+            {[1, 5, 15, 30, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
+          </select>
+          <button disabled={busy} type="submit">Dry run</button>
+        </form>
+      )}
+      {preview && (
+        <form onSubmit={request}>
+          <p role="status">{preview.effect} Duration {preview.duration_minutes} min. Case revision {preview.case_revision}.</p>
+          <label htmlFor="response-reason">Response reason</label>
+          <textarea id="response-reason" name="reason" rows={2} required maxLength={500} disabled={busy} />
+          <button className="primary" disabled={busy} type="submit">Request approval</button>
+        </form>
+      )}
+      {(actionError || error) && <p role="alert">{actionError || error}</p>}
+      {!data && !error && <p role="status">Loading response history…</p>}
+      {data?.length === 0 && <p>No response requests.</p>}
+      {data?.map((run) => (
+        <article className="response-run" key={run.id}>
+          <strong>{playbooks[run.playbook]} · {responseLabels[run.state]}</strong>
+          <p>{run.reason}</p>
+          <p className="muted">Requested by {run.requester} · {run.duration_minutes} min</p>
+          {run.state === "pending" && <p className="muted">Approve by {formatDate(run.approval_deadline)}</p>}
+          {run.state === "active" && run.active_until && <p className="muted">Active until {formatDate(run.active_until)}</p>}
+          {canReview && run.state === "pending" && run.requester !== membership.subject && (
+            <div className="response-buttons">
+              <button disabled={busy} onClick={() => void send(path + "/" + run.id + "/approve", {}, changed)}>Approve and execute</button>
+              <button disabled={busy} onClick={() => void send(path + "/" + run.id + "/reject", {}, changed)}>Reject</button>
+            </div>
+          )}
+          {canReview && run.state === "active" &&
+            <button disabled={busy} onClick={() => void send(path + "/" + run.id + "/rollback", {}, changed)}>Rollback</button>}
+        </article>
+      ))}
     </div>
   );
 }

@@ -27,7 +27,8 @@ try {
     tenants: [tenant, otherTenant],
     collectors: [{ tenant, source: "browser-fixture", sha256: createHash("sha256").update(token).digest("hex") }],
     memberships: [
-      { subject: "browser-analyst", tenant, role: "analyst" },
+      { subject: "browser-analyst", tenant, role: "analyst", response_scopes: ["response:request", "response:review"] },
+      { subject: "browser-reviewer", tenant, role: "analyst", response_scopes: ["response:review"] },
       { subject: "browser-analyst", tenant: otherTenant, role: "analyst" },
     ],
     delegations: [{
@@ -104,6 +105,26 @@ try {
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
   await alert.click();
   await page.getByRole("button", { name: "Open case" }).click();
+  await page.getByText("Response playbooks", { exact: true }).click();
+  await page.getByRole("button", { name: "Dry run", exact: true }).click();
+  await page.getByText(/Prevent changes to the case disposition/).waitFor();
+  await page.getByLabel("Response reason").fill("Preserve case disposition during review.");
+  await page.getByRole("button", { name: "Request approval" }).click();
+  await page.getByText("Hold disposition · Pending approval").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Approve and execute" }).count(), 0);
+  const reviewer = await browser.newPage({
+    extraHTTPHeaders: { "X-Omnitrix-Subject": "browser-reviewer", "X-Omnitrix-Proxy-Secret": secret },
+  });
+  await reviewer.goto(url);
+  await reviewer.getByRole("button", { name: "Cases", exact: true }).click();
+  await reviewer.getByRole("button", { name: /Failed sign-in Open/i }).click();
+  await reviewer.getByText("Response playbooks", { exact: true }).click();
+  await reviewer.getByRole("button", { name: "Approve and execute" }).click();
+  await reviewer.getByText("Disposition hold active", { exact: true }).waitFor();
+  await reviewer.getByRole("button", { name: "Rollback", exact: true }).click();
+  await reviewer.getByText("Hold disposition · Rolled back").waitFor();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByText("Hold disposition · Rolled back").waitFor();
   await page.getByLabel("Disposition").selectOption("benign");
   await page.getByLabel("Analyst notes").fill("Reviewed the source event in the browser flow.");
   await page.getByRole("button", { name: "Save disposition" }).click();
@@ -133,7 +154,7 @@ try {
   await delegated.getByRole("heading", { name: "browser-event" }).waitFor();
   assert.equal(await delegated.getByRole("button", { name: "View alert" }).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Browser flow passed: evidence, correlation, search, cases, tenant switching, and scoped delegation");
+  console.log("Browser flow passed: evidence, correlation, search, cases, response approval and rollback, tenant switching, and scoped delegation");
 } finally {
   try {
     await browser?.close();

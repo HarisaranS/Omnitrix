@@ -115,3 +115,8 @@ textarea { width: 100%; resize: vertical; }
   padding: .6rem .85rem;
 }
 .search-form button { justify-self: stretch; }
+
+.response-actions form { margin: 0 0 1rem; }
+.response-run { border-top: 1px solid var(--line); padding: .75rem 0; overflow-wrap: anywhere; }
+.response-run p { margin: .4rem 0; }
+.response-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }

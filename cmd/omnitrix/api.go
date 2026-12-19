@@ -82,6 +82,10 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/events", s.authorize(s.searchEvents, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/events/{id}", s.authorize(s.eventDetail, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}/investigation", s.authorize(s.investigation, alertsRead, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/responses", s.authorize(s.responses, casesRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/responses/preview", s.authorize(s.previewResponse, responseRequest))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/responses", s.authorize(s.requestResponse, responseRequest))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/responses/{run}/{decision}", s.authorize(s.decideResponse, responseReview))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusNotFound, "Endpoint not found.")
 	})
@@ -329,7 +333,11 @@ func (s server) alert(w http.ResponseWriter, r *http.Request, p session) {
 	reply(w, http.StatusOK, item)
 }
 
-const caseSelect = `SELECT c.id::text, c.alert_id::text, a.title, a.severity, c.status, c.note, c.revision, c.updated_at
+const caseSelect = `SELECT c.id::text, c.alert_id::text, a.title, a.severity, c.status, c.note, c.revision, c.updated_at,
+    EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(c.tenant,c.id)
+        AND r.state='active' AND r.playbook='hold_disposition' AND r.active_until>clock_timestamp()),
+    EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(c.tenant,c.id)
+        AND r.state='active' AND r.playbook='priority_review' AND r.active_until>clock_timestamp())
 	FROM omnitrix.cases c JOIN omnitrix.alerts a ON (c.tenant, c.alert_id) = (a.tenant, a.id)`
 
 func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
@@ -413,6 +421,7 @@ func (s server) openCase(w http.ResponseWriter, r *http.Request, p session) {
 }
 
 var errRevision = errors.New("case revision changed")
+var errDispositionHeld = errors.New("case disposition is held")
 
 func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 	var input struct {
@@ -448,6 +457,16 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 		if revision != input.Revision {
 			return errRevision
 		}
+		var held bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM omnitrix.responses
+            WHERE tenant=$1 AND case_id=$2 AND playbook='hold_disposition'
+            AND state='active' AND active_until>clock_timestamp())`, p.Tenant, id).Scan(&held)
+		if err != nil {
+			return err
+		}
+		if held {
+			return errDispositionHeld
+		}
 		_, err = tx.Exec(ctx, `UPDATE omnitrix.cases
 			SET status = $3, note = $4, revision = revision + 1, updated_at = clock_timestamp()
 			WHERE tenant = $1 AND id = $2`, p.Tenant, id, input.Status, input.Note)
@@ -462,6 +481,10 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 			"previous_status": previous, "status": item.Status, "revision": item.Revision,
 		})
 	})
+	if errors.Is(err, errDispositionHeld) {
+		problem(w, http.StatusConflict, "An active response holds this case disposition.")
+		return
+	}
 	if errors.Is(err, errRevision) {
 		problem(w, http.StatusConflict, "This case changed. Reload it before saving.")
 		return

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -41,13 +42,13 @@ func TestGrowthFlow(t *testing.T) {
 	cfg, err := parseConfig([]byte(fmt.Sprintf(`{
 		"tenants":[%q,%q],
 		"collectors":[{"tenant":%q,"source":"identity","sha256":"%x"},{"tenant":%q,"source":"identity","sha256":"%x"}],
-		"memberships":[{"subject":"admin","tenant":%q,"role":"analyst"}],
+		"memberships":[{"subject":"admin","tenant":%q,"role":"analyst","response_scopes":["response:request","response:review"]},{"subject":"reviewer","tenant":%q,"role":"analyst","response_scopes":["response:review"]}],
 		"delegations":[
 			{"provider":"partner","subject":"delegate","tenant":%q,"scopes":["alerts:read","events:read","cases:read"],"expires_at":%q},
 			{"provider":"partner","subject":"writer","tenant":%q,"scopes":["cases:read","cases:write"],"expires_at":%q},
 			{"provider":"partner","subject":"events-only","tenant":%q,"scopes":["events:read"],"expires_at":%q},
 			{"provider":"partner","subject":"expired","tenant":%q,"scopes":["alerts:read"],"expires_at":%q}
-		]}`, a, b, a, sha256.Sum256([]byte(tokenA)), b, sha256.Sum256([]byte(tokenB)), a, a, future, a, future, a, future, a, past)))
+		]}`, a, b, a, sha256.Sum256([]byte(tokenA)), b, sha256.Sum256([]byte(tokenB)), a, a, a, future, a, future, a, future, a, past)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,12 +194,86 @@ func TestGrowthFlow(t *testing.T) {
 	call("PATCH", path+"/cases/"+opened.ID, "writer", update, 200, nil)
 	call("PATCH", "tenants/"+b+"/cases/"+opened.ID, "writer", update, 403, nil)
 
+	casePath := path + "/cases/" + opened.ID
+	responsePath := casePath + "/responses"
+	preview := func(playbook string) map[string]any {
+		t.Helper()
+		var result map[string]any
+		call("POST", responsePath+"/preview", "admin", map[string]any{"playbook": playbook, "duration_minutes": 5}, 200, &result)
+		delete(result, "effect")
+		result["reason"] = "Validate approved defensive response"
+		return result
+	}
+	hold := preview("hold_disposition")
+	var history []responseRun
+	call("GET", responsePath, "admin", nil, 200, &history)
+	if len(history) != 0 {
+		t.Fatal("dry run created a visible response")
+	}
+	var current caseRow
+	call("GET", casePath, "admin", nil, 200, &current)
+	if current.DispositionHeld || current.Revision != 2 {
+		t.Fatal("dry run affected the case")
+	}
+	holdPath := responsePath + "/" + hold["id"].(string)
+	hold["duration_minutes"] = 6
+	call("POST", responsePath, "admin", hold, 409, nil)
+	hold["duration_minutes"] = 5
+	call("POST", responsePath, "admin", hold, 201, nil)
+	call("POST", responsePath, "admin", hold, 200, nil)
+	call("POST", holdPath+"/approve", "admin", map[string]any{}, 403, nil)
+	call("POST", holdPath+"/approve", "delegate", map[string]any{}, 403, nil)
+	call("POST", "tenants/"+b+"/cases/"+opened.ID+"/responses/"+hold["id"].(string)+"/approve", "reviewer", map[string]any{}, 403, nil)
+	call("POST", holdPath+"/approve", "reviewer", map[string]any{}, 200, nil)
+	call("POST", holdPath+"/approve", "reviewer", map[string]any{}, 200, nil)
+	update["revision"] = 2
+	call("PATCH", casePath, "admin", update, 409, nil)
+	call("POST", holdPath+"/rollback", "reviewer", map[string]any{}, 200, nil)
+	call("PATCH", casePath, "admin", update, 200, nil)
+
+	stale := preview("priority_review")
+	call("POST", responsePath, "admin", stale, 201, nil)
+	update["revision"] = 3
+	call("PATCH", casePath, "admin", update, 200, nil)
+	stalePath := responsePath + "/" + stale["id"].(string)
+	call("POST", stalePath+"/approve", "reviewer", map[string]any{}, 409, nil)
+	call("POST", stalePath+"/reject", "reviewer", map[string]any{}, 200, nil)
+
+	priority := preview("priority_review")
+	call("POST", responsePath, "admin", priority, 201, nil)
+	priorityPath := responsePath + "/" + priority["id"].(string)
+	call("POST", priorityPath+"/approve", "reviewer", map[string]any{}, 200, nil)
+	call("GET", casePath, "admin", nil, 200, &current)
+	if !current.PriorityReview {
+		t.Fatal("approved priority response did not take effect")
+	}
+	// Advance this test fixture's deadline without waiting several minutes.
+	if err := s.db.transaction(ctx, a, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE omnitrix.responses SET active_until=clock_timestamp()-interval '1 second'
+            WHERE tenant=$1 AND id=$2`, a, priority["id"])
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.expireResponses(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	call("GET", casePath, "admin", nil, 200, &current)
+	if current.PriorityReview {
+		t.Fatal("priority response remained effective after expiry")
+	}
+
 	if auditDSN := os.Getenv("OMNITRIX_TEST_ARCHIVE_DATABASE"); auditDSN != "" {
 		archive, err := pgxpool.New(ctx, auditDSN)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer archive.Close()
+		var executed, rolledBack int
+		if err := archive.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='response.executed'),
+            count(*) FILTER (WHERE action='response.rolled_back') FROM omnitrix.audit WHERE tenant=$1`, a).Scan(&executed, &rolledBack); err != nil || executed != 2 || rolledBack != 2 {
+			t.Fatalf("unexpected response audit counts: %d %d %v", executed, rolledBack, err)
+		}
 		var attempts, mutations int
 		err = archive.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='mssp.access'),
 			count(*) FILTER (WHERE action='case.updated' AND actor='mssp:partner:writer')
