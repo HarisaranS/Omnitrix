@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
@@ -47,12 +47,19 @@ jobs:
           psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql -f db/002_audit_archive.sql
       - name: Test intake, OIDC, archive and tenant boundaries
         run: go test -race -count=1 -p 1 ./...
+      - name: Install PostgreSQL 16 backup clients
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-client-16
       - name: Drill PostgreSQL backup and restore
         env:
           PGPASSWORD: ci-admin-password
           OMNITRIX_BACKUP_SOURCE: ci-source
           OMNITRIX_RESTORE_TARGET: ci-restore
         run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          pg_dump --version
+          pg_restore --version
           export PGSERVICEFILE="$RUNNER_TEMP/omnitrix-pg-service.conf"
           cat > "$PGSERVICEFILE" <<'PGSERVICE'
           [ci-source]
