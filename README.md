@@ -6,7 +6,7 @@ See the [original product blueprint](BLUEPRINT.md) and the [engineering review a
 
 ## Run the application
 
-Use PostgreSQL 16, Go 1.25 or later with current security patches, and Node.js 22. Run these SQL commands in a dedicated database as its migration administrator. Give the application role an authentication method suitable for your PostgreSQL deployment, such as a SCRAM password set via the interactive `psql` password prompt. The application role must have no additional role memberships.
+Use PostgreSQL 16, the Go toolchain specified in `go.mod` or a later patched release, and Node.js 22. Run these SQL commands in a dedicated database as its migration administrator. Give the application role an authentication method suitable for your PostgreSQL deployment, such as a SCRAM password set via the interactive `psql` password prompt. The application role must have no additional role memberships.
 
 ```sql
 CREATE ROLE omnitrix_app LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
