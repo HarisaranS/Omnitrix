@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -30,10 +31,27 @@ type membership struct {
 	Role    string `json:"role"`
 }
 
+type delegation struct {
+	Provider  string    `json:"provider"`
+	Subject   string    `json:"subject"`
+	Tenant    string    `json:"tenant"`
+	Scopes    []string  `json:"scopes"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+const (
+	alertsRead = "alerts:read"
+	eventsRead = "events:read"
+	casesRead  = "cases:read"
+	casesWrite = "cases:write"
+)
+
 type configuration struct {
 	Tenants     []string     `json:"tenants"`
 	Collectors  []collector  `json:"collectors"`
 	Memberships []membership `json:"memberships"`
+	Delegations []delegation `json:"delegations,omitempty"`
+	delegated   map[string]map[string]delegation
 	byDigest    map[[sha256.Size]byte]collector
 	bySubject   map[string]map[string]string
 }
@@ -87,7 +105,7 @@ func parseConfig(data []byte) (configuration, error) {
 	}
 	cfg.bySubject = make(map[string]map[string]string)
 	for _, entry := range cfg.Memberships {
-		if entry.Subject == "" || len(entry.Subject) > 255 || strings.ContainsFunc(entry.Subject, unicode.IsControl) || !tenants[entry.Tenant] || (entry.Role != "analyst" && entry.Role != "viewer") {
+		if !validSubject(entry.Subject) || !tenants[entry.Tenant] || (entry.Role != "analyst" && entry.Role != "viewer") {
 			return cfg, errors.New("invalid membership")
 		}
 		if cfg.bySubject[entry.Subject] == nil {
@@ -98,6 +116,56 @@ func parseConfig(data []byte) (configuration, error) {
 		}
 		cfg.bySubject[entry.Subject][entry.Tenant] = entry.Role
 	}
+	cfg.delegated = make(map[string]map[string]delegation)
+	for _, grant := range cfg.Delegations {
+		if !identifier.MatchString(grant.Provider) || strings.Contains(grant.Provider, ":") ||
+			!validSubject(grant.Subject) || !tenants[grant.Tenant] || grant.ExpiresAt.IsZero() ||
+			len(grant.Scopes) == 0 || len(grant.Scopes) > 4 || cfg.bySubject[grant.Subject][grant.Tenant] != "" {
+			return cfg, errors.New("invalid delegation or overlap with direct membership")
+		}
+		if cfg.delegated[grant.Subject] == nil {
+			cfg.delegated[grant.Subject] = make(map[string]delegation)
+		}
+		if _, exists := cfg.delegated[grant.Subject][grant.Tenant]; exists {
+			return cfg, errors.New("duplicate tenant delegation")
+		}
+		scopes := map[string]bool{}
+		for _, scope := range grant.Scopes {
+			switch scope {
+			case alertsRead, eventsRead, casesRead, casesWrite:
+			default:
+				return cfg, errors.New("unknown delegation permission")
+			}
+			if scopes[scope] {
+				return cfg, errors.New("duplicate delegation permission")
+			}
+			scopes[scope] = true
+		}
+		if scopes[casesWrite] && !scopes[casesRead] {
+			return cfg, errors.New("delegated case writes require case reads")
+		}
+		cfg.delegated[grant.Subject][grant.Tenant] = grant
+	}
 	sort.Strings(cfg.Tenants)
 	return cfg, nil
+}
+
+func validSubject(subject string) bool {
+	return subject != "" && len(subject) <= 255 && !strings.ContainsFunc(subject, unicode.IsControl)
+}
+
+func (cfg configuration) access(subject, tenant string, now time.Time) session {
+	p := session{Subject: subject, Tenant: tenant, Role: cfg.bySubject[subject][tenant]}
+	if p.Role != "" {
+		p.Scopes = []string{alertsRead, eventsRead, casesRead}
+		if p.Role == "analyst" {
+			p.Scopes = append(p.Scopes, casesWrite)
+		}
+		return p
+	}
+	grant, exists := cfg.delegated[subject][tenant]
+	if exists && now.Before(grant.ExpiresAt) {
+		p.Role, p.Provider, p.Scopes = "delegated", grant.Provider, grant.Scopes
+	}
+	return p
 }

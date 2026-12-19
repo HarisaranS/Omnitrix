@@ -30,6 +30,10 @@ try {
       { subject: "browser-analyst", tenant, role: "analyst" },
       { subject: "browser-analyst", tenant: otherTenant, role: "analyst" },
     ],
+    delegations: [{
+      provider: "browser-mssp", subject: "browser-delegate", tenant,
+      scopes: ["events:read"], expires_at: new Date(Date.now() + 3600000).toISOString(),
+    }],
   }), { mode: 0o600 });
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
@@ -52,17 +56,22 @@ try {
     await setTimeout(100);
   }
 
+  const now = Date.now();
   const submitted = await fetch(url + "/api/v1/ingest/events", {
     method: "POST",
     headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
     body: JSON.stringify({ records: [{
       id: "browser-event",
-      event: { schema_version: "1.3.0", time: Date.now(), class_uid: 3002, activity_id: 1, status_id: 2 },
+      event: { schema_version: "1.3.0", time: now, class_uid: 3002, activity_id: 1, status_id: 2, actor: "browser-actor", message: "Sign-in fixture" },
       raw: { telemetry: "<button>Untrusted markup</button>" },
+    }, {
+      id: "related-browser-event",
+      event: { schema_version: "1.3.0", time: now - 1000, class_uid: 3002, activity_id: 1,
+        status_id: 1, actor: "browser-actor", message: "Earlier sign-in" },
     }] }),
   });
   assert.equal(submitted.status, 200);
-  assert.equal((await submitted.json())[0].status, "accepted");
+  assert.deepEqual((await submitted.json()).map((result) => result.status), ["accepted", "accepted"]);
 
   browser = await chromium.launch({ executablePath: process.env.OMNITRIX_CHROME || undefined });
   const page = await browser.newPage({
@@ -84,6 +93,16 @@ try {
   await page.getByText("Raw evidence", { exact: true }).click();
   await page.getByText(/<button>Untrusted markup/).waitFor();
   assert.equal(await page.getByRole("button", { name: "Untrusted markup" }).count(), 0);
+  await page.getByText("Related events", { exact: true }).click();
+  await page.getByRole("button", { name: /Earlier sign-in/ }).click();
+  await page.getByRole("heading", { name: "related-browser-event" }).waitFor();
+  await page.getByRole("button", { name: "Events", exact: true }).click();
+  await page.getByLabel("Actor or message").fill("Earlier");
+  await page.getByRole("button", { name: "Search last 24 hours" }).click();
+  await page.getByRole("button", { name: /Earlier sign-in/ }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /Sign-in fixture/ }).count(), 0);
+  await page.getByRole("button", { name: "Alerts", exact: true }).click();
+  await alert.click();
   await page.getByRole("button", { name: "Open case" }).click();
   await page.getByLabel("Disposition").selectOption("benign");
   await page.getByLabel("Analyst notes").fill("Reviewed the source event in the browser flow.");
@@ -102,8 +121,19 @@ try {
   await page.getByLabel("Workspace").selectOption(otherTenant);
   await page.getByText("No alerts yet.").waitFor();
   assert.equal(await alert.count(), 0);
+  const delegated = await browser.newPage({
+    extraHTTPHeaders: { "X-Omnitrix-Subject": "browser-delegate", "X-Omnitrix-Proxy-Secret": secret },
+  });
+  await delegated.goto(url);
+  await delegated.getByRole("heading", { name: "Event search" }).waitFor();
+  assert.equal(await delegated.getByRole("button", { name: "Alerts", exact: true }).count(), 0);
+  assert.equal(await delegated.getByRole("button", { name: "Cases", exact: true }).count(), 0);
+  assert.equal(await delegated.getByLabel("Workspace").locator("option").count(), 1);
+  await delegated.getByRole("button", { name: /Sign-in fixture/ }).click();
+  await delegated.getByRole("heading", { name: "browser-event" }).waitFor();
+  assert.equal(await delegated.getByRole("button", { name: "View alert" }).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Browser flow passed: evidence, safe rendering, case disposition, reload, mobile layout, tenant switch");
+  console.log("Browser flow passed: evidence, correlation, search, cases, tenant switching, and scoped delegation");
 } finally {
   try {
     await browser?.close();

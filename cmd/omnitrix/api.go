@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -8,8 +9,9 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -22,10 +24,12 @@ type server struct {
 }
 
 type session struct {
-	Subject    string `json:"subject"`
-	Tenant     string `json:"tenant"`
-	Role       string `json:"role"`
-	NativeOIDC bool   `json:"native_oidc,omitempty"`
+	Subject    string   `json:"subject"`
+	Tenant     string   `json:"tenant"`
+	Role       string   `json:"role"`
+	NativeOIDC bool     `json:"native_oidc,omitempty"`
+	Provider   string   `json:"provider,omitempty"`
+	Scopes     []string `json:"scopes"`
 }
 
 func reply(w http.ResponseWriter, status int, data any) {
@@ -69,12 +73,15 @@ func (s server) routes(static http.Handler) http.Handler {
 	})
 	mux.HandleFunc("POST /api/v1/ingest/events", s.ingest)
 	mux.HandleFunc("GET /api/v1/session", s.session)
-	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts", s.authorize(false, s.alerts))
-	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}", s.authorize(false, s.alert))
-	mux.HandleFunc("POST /api/v1/tenants/{tenant}/alerts/{id}/case", s.authorize(true, s.openCase))
-	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases", s.authorize(false, s.cases))
-	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}", s.authorize(false, s.caseDetail))
-	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/cases/{id}", s.authorize(true, s.updateCase))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts", s.authorize(s.alerts, alertsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}", s.authorize(s.alert, alertsRead, eventsRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/alerts/{id}/case", s.authorize(s.openCase, alertsRead, casesWrite))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases", s.authorize(s.cases, casesRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}", s.authorize(s.caseDetail, casesRead))
+	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/cases/{id}", s.authorize(s.updateCase, casesWrite))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/events", s.authorize(s.searchEvents, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/events/{id}", s.authorize(s.eventDetail, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}/investigation", s.authorize(s.investigation, alertsRead, eventsRead))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusNotFound, "Endpoint not found.")
 	})
@@ -107,7 +114,6 @@ func (s server) subject(r *http.Request) string {
 
 func (s server) session(w http.ResponseWriter, r *http.Request) {
 	subject := s.subject(r)
-	memberships := s.config.bySubject[subject]
 	if subject == "" {
 		if s.identity != nil {
 			reply(w, http.StatusUnauthorized, map[string]string{"error": "Sign in to Omnitrix.", "login_url": "/auth/login"})
@@ -116,19 +122,32 @@ func (s server) session(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnauthorized, "Sign in through the identity gateway.")
 		return
 	}
-	if len(memberships) == 0 {
+	list := make([]session, 0)
+	now := time.Now()
+	for _, tenant := range s.config.Tenants {
+		p := s.config.access(subject, tenant, now)
+		if p.Role != "" {
+			p.NativeOIDC = s.identity != nil
+			list = append(list, p)
+		}
+	}
+	if len(list) == 0 {
 		problem(w, http.StatusForbidden, "No tenant membership is assigned.")
 		return
 	}
-	list := make([]session, 0, len(memberships))
-	for tenant, role := range memberships {
-		list = append(list, session{subject, tenant, role, s.identity != nil})
-	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Tenant < list[j].Tenant })
 	reply(w, http.StatusOK, list)
 }
 
-func (s server) authorize(write bool, next func(http.ResponseWriter, *http.Request, session)) http.HandlerFunc {
+func (p session) permits(scope string) bool { return slices.Contains(p.Scopes, scope) }
+
+func (p session) actor() string {
+	if p.Provider != "" {
+		return "mssp:" + p.Provider + ":" + p.Subject
+	}
+	return "user:" + p.Subject
+}
+
+func (s server) authorize(next func(http.ResponseWriter, *http.Request, session), scopes ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		subject := s.subject(r)
 		if subject == "" {
@@ -136,13 +155,15 @@ func (s server) authorize(write bool, next func(http.ResponseWriter, *http.Reque
 			return
 		}
 		tenant := r.PathValue("tenant")
-		role := s.config.bySubject[subject][tenant]
-		if role == "" || (write && role != "analyst") {
-			problem(w, http.StatusForbidden, "Your membership does not permit this request.")
-			return
+		p := s.config.access(subject, tenant, time.Now())
+		for _, scope := range scopes {
+			if !p.permits(scope) {
+				problem(w, http.StatusForbidden, "Your membership does not permit this request.")
+				return
+			}
 		}
 		// A cross-origin browser cannot send this header without a successful preflight.
-		if write && r.Header.Get("X-Omnitrix-Request") != "analyst-console" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Omnitrix-Request") != "analyst-console" {
 			problem(w, http.StatusForbidden, "Missing analyst request header.")
 			return
 		}
@@ -150,8 +171,24 @@ func (s server) authorize(write bool, next func(http.ResponseWriter, *http.Reque
 			problem(w, http.StatusNotFound, "Record not found.")
 			return
 		}
-		next(w, r, session{subject, tenant, role, s.identity != nil})
+		if p.Provider != "" {
+			// Record scoped authorization before disclosing any tenant data.
+			err := s.db.transaction(r.Context(), tenant, func(tx pgx.Tx) error {
+				return audit(r.Context(), tx, tenant, p.actor(), "mssp.access", r.PathValue("id"),
+					map[string]any{"method": r.Method, "route": r.Pattern, "permissions": scopes})
+			})
+			if err != nil {
+				dbError(w, err)
+				return
+			}
+		}
+		p.NativeOIDC = s.identity != nil
+		next(w, r, p)
 	}
+}
+
+func auditRead(ctx context.Context, tx pgx.Tx, p session, action, id string, details any) error {
+	return audit(ctx, tx, p.Tenant, p.actor(), action, id, details)
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
@@ -245,6 +282,9 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 			if err := rows.Scan(&item.ID, &item.Title, &item.Severity, &item.CaseID, &item.CreatedAt, &item.RuleID, &item.RuleVersion); err != nil {
 				return err
 			}
+			if !p.permits(casesRead) {
+				item.CaseID = nil
+			}
 			result.Items = append(result.Items, item)
 		}
 		return rows.Err()
@@ -276,8 +316,11 @@ func (s server) alert(w http.ResponseWriter, r *http.Request, p session) {
 		if err != nil {
 			return err
 		}
+		if !p.permits(casesRead) {
+			item.CaseID = nil
+		}
 		item.Raw = string(raw)
-		return audit(ctx, tx, p.Tenant, "user:"+p.Subject, "evidence.read", item.EventID, map[string]string{"alert_id": item.ID})
+		return audit(ctx, tx, p.Tenant, p.actor(), "evidence.read", item.EventID, map[string]string{"alert_id": item.ID})
 	})
 	if err != nil {
 		dbError(w, err)
@@ -360,7 +403,7 @@ func (s server) openCase(w http.ResponseWriter, r *http.Request, p session) {
 			return err
 		}
 		status = http.StatusCreated
-		return audit(ctx, tx, p.Tenant, "user:"+p.Subject, "case.opened", item.ID, map[string]string{"alert_id": alertID})
+		return audit(ctx, tx, p.Tenant, p.actor(), "case.opened", item.ID, map[string]string{"alert_id": alertID})
 	})
 	if err != nil {
 		dbError(w, err)
@@ -415,7 +458,7 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 		if err != nil {
 			return err
 		}
-		return audit(ctx, tx, p.Tenant, "user:"+p.Subject, "case.updated", id, map[string]any{
+		return audit(ctx, tx, p.Tenant, p.actor(), "case.updated", id, map[string]any{
 			"previous_status": previous, "status": item.Status, "revision": item.Revision,
 		})
 	})

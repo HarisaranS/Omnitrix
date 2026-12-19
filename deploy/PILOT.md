@@ -4,7 +4,7 @@ The pilot supports Microsoft Entra sign-in logs, a single OIDC issuer for analys
 
 ## Database and binaries
 
-Create the archive role with its own credentials and no memberships. Use an administrator to apply the migrations. For a new database apply both files. For an existing Stage 2 database apply only the second migration.
+Create the archive role with its own credentials and no memberships. Use an administrator to apply the migrations. Apply the migrations in order from the first version your database is missing. On the current release, also apply the [Stage 4 migration](GROWTH.md) before starting the application.
 
 ```sql
 CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;

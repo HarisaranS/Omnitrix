@@ -21,8 +21,10 @@ import (
 )
 
 func TestPilotLoad(t *testing.T) {
-	if os.Getenv("OMNITRIX_RUN_LOAD") != "1" {
-		t.Skip("set OMNITRIX_RUN_LOAD=1 to run the 11-minute pilot workload")
+	profile := os.Getenv("OMNITRIX_RUN_LOAD")
+	growth := profile == "stage4"
+	if profile != "1" && !growth {
+		t.Skip("set OMNITRIX_RUN_LOAD=1 for the pilot workload or stage4 for ingestion and indexed search")
 	}
 	dsn := os.Getenv("OMNITRIX_TEST_DATABASE")
 	if dsn == "" {
@@ -86,6 +88,10 @@ func TestPilotLoad(t *testing.T) {
 		records := make([]map[string]any, size)
 		padded := strings.Repeat("x", 850)
 		for i := range records {
+			labelText := "sign-in activity"
+			if i == 0 {
+				labelText = "sign-in specialized fixture"
+			}
 			status := 1
 			if i%10 == 0 {
 				status = 2
@@ -94,7 +100,7 @@ func TestPilotLoad(t *testing.T) {
 				"id": fmt.Sprintf("%s-%d-%d", label, batch, i),
 				"event": map[string]any{
 					"schema_version": "1.3.0", "time": time.Now().UnixMilli(),
-					"class_uid": 3002, "activity_id": 1, "status_id": status,
+					"class_uid": 3002, "activity_id": 1, "status_id": status, "message": labelText,
 				},
 				"raw": map[string]string{"message": padded},
 			}
@@ -135,11 +141,13 @@ func TestPilotLoad(t *testing.T) {
 
 	workCtx, stop := context.WithCancel(ctx)
 	var worker sync.WaitGroup
-	worker.Add(1)
-	go func() {
-		defer worker.Done()
-		s.worker(workCtx, rules)
-	}()
+	workerCount := 1
+	if growth {
+		workerCount = 2
+	}
+	for offset := range workerCount {
+		worker.Go(func() { s.detectionWorker(workCtx, rules, offset) })
+	}
 	defer func() { stop(); worker.Wait() }()
 
 	readerCtx, stopReaders := context.WithCancel(ctx)
@@ -164,6 +172,9 @@ func TestPilotLoad(t *testing.T) {
 				path, operation := "/alerts", "alerts"
 				if iteration%2 == 0 {
 					path, operation = "/cases/"+opened.ID, "case detail"
+				}
+				if growth && iteration%3 == 0 {
+					path, operation = "/events?source=pilot-load&q=specialized", "event search"
 				}
 				iteration++
 				start := time.Now()
@@ -191,6 +202,9 @@ func TestPilotLoad(t *testing.T) {
 		every   time.Duration
 	}
 	phases := []phase{{"steady", 60, time.Second}, {"burst", 3000, 200 * time.Millisecond}}
+	if growth {
+		phases = []phase{{"steady", 300, 200 * time.Millisecond}, {"burst", 1800, time.Second / 15}}
+	}
 	for _, phase := range phases {
 		start := time.Now()
 		t.Logf("running %s workload for %s", phase.label, time.Duration(phase.batches)*phase.every)

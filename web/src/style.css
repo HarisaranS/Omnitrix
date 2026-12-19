@@ -95,3 +95,23 @@ textarea { width: 100%; resize: vertical; }
   .with-detail .detail { grid-row: 1; }
   .role { display: none; }
 }
+
+.search-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  align-items: end;
+  border-bottom: 1px solid var(--line);
+  margin: 0;
+}
+.search-form label { display: grid; gap: .35rem; min-width: 0; }
+.search-form input {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: #18233a;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: .6rem .85rem;
+}
+.search-form button { justify-self: stretch; }

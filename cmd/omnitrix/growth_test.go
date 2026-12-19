@@ -1,0 +1,210 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestGrowthFlow(t *testing.T) {
+	dsn := os.Getenv("OMNITRIX_TEST_DATABASE")
+	if dsn == "" {
+		t.Skip("set OMNITRIX_TEST_DATABASE for Stage 4 integration")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	rules, err := loadRules("../../rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := time.Now().UnixNano()
+	a, b := fmt.Sprintf("growth-a-%d", suffix), fmt.Sprintf("growth-b-%d", suffix)
+	tokenA, tokenB := "collect-growth-a-local-fixture-key", "collect-growth-b-local-fixture-key"
+	now := time.Now().UTC()
+	future, past := now.Add(time.Hour).Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339)
+	cfg, err := parseConfig([]byte(fmt.Sprintf(`{
+		"tenants":[%q,%q],
+		"collectors":[{"tenant":%q,"source":"identity","sha256":"%x"},{"tenant":%q,"source":"identity","sha256":"%x"}],
+		"memberships":[{"subject":"admin","tenant":%q,"role":"analyst"}],
+		"delegations":[
+			{"provider":"partner","subject":"delegate","tenant":%q,"scopes":["alerts:read","events:read","cases:read"],"expires_at":%q},
+			{"provider":"partner","subject":"writer","tenant":%q,"scopes":["cases:read","cases:write"],"expires_at":%q},
+			{"provider":"partner","subject":"events-only","tenant":%q,"scopes":["events:read"],"expires_at":%q},
+			{"provider":"partner","subject":"expired","tenant":%q,"scopes":["alerts:read"],"expires_at":%q}
+		]}`, a, b, a, sha256.Sum256([]byte(tokenA)), b, sha256.Sum256([]byte(tokenB)), a, a, future, a, future, a, future, a, past)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := server{db: store{pool}, config: cfg, proxySecret: "growth-test-proxy-fixture-no-secret"}
+	api := httptest.NewServer(s.routes(http.NotFoundHandler()))
+	defer api.Close()
+	call := func(method, path, identity string, data any, status int, result any) {
+		t.Helper()
+		var body []byte
+		if data != nil {
+			var err error
+			body, err = json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, method, api.URL+"/api/v1/"+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Omnitrix-Subject", identity)
+		req.Header.Set("X-Omnitrix-Proxy-Secret", s.proxySecret)
+		req.Header.Set("X-Omnitrix-Request", "analyst-console")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+identity)
+		resp, err := api.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != status {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, resp.StatusCode, status, body)
+		}
+		if result != nil {
+			if err := json.NewDecoder(resp.Body).Decode(result); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	fixture := func(id, actor string, stamp time.Time, status int) map[string]any {
+		return map[string]any{"id": id, "event": map[string]any{
+			"schema_version": "1.3.0", "time": stamp.UnixMilli(), "class_uid": 3002, "activity_id": 1,
+			"status_id": status, "actor": actor, "message": "Investigation fixture",
+		}, "raw": map[string]string{"marker": id}}
+	}
+	intake := func(token string, rows []map[string]any, expected ...string) {
+		t.Helper()
+		var result []intakeResult
+		call("POST", "ingest/events", token, map[string]any{"records": rows}, 200, &result)
+		if len(result) != len(expected) {
+			t.Fatalf("unexpected intake results: %+v", result)
+		}
+		for i, item := range result {
+			if item.Index != i || item.Status != expected[i] {
+				t.Fatalf("unexpected result at %d: %+v", i, item)
+			}
+		}
+	}
+
+	failed := fixture("seed-failure", "shared-actor", now, 2)
+	intake(tokenA, []map[string]any{
+		failed, failed, fixture("seed-failure", "conflicting-actor", now, 2),
+		fixture("previous", "shared-actor", now.Add(-time.Minute), 1),
+		fixture("old", "shared-actor", now.Add(-time.Hour), 1),
+		fixture("different-actor", "unrelated-actor", now, 1),
+	}, "accepted", "duplicate", "conflict", "accepted", "accepted", "accepted")
+	intake(tokenB, []map[string]any{fixture("foreign", "shared-actor", now, 2)}, "accepted")
+	extra := make([]map[string]any, 51)
+	expected := make([]string, len(extra))
+	for i := range extra {
+		extra[i] = fixture(fmt.Sprintf("page-%02d", i), "unrelated-actor", now, 1)
+		expected[i] = "accepted"
+	}
+	intake(tokenA, extra, expected...)
+	for _, tenant := range []string{a, b} {
+		if _, err := s.db.process(ctx, tenant, rules); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	path := "tenants/" + a
+	var sessions []session
+	call("GET", "session", "delegate", nil, 200, &sessions)
+	if len(sessions) != 1 || sessions[0].Tenant != a || sessions[0].Provider != "partner" {
+		t.Fatalf("unexpected delegated memberships: %+v", sessions)
+	}
+	call("GET", "session", "expired", nil, 403, nil)
+	call("GET", "tenants/"+b+"/events", "delegate", nil, 403, nil)
+	call("GET", path+"/alerts", "events-only", nil, 403, nil)
+	call("GET", path+"/events", "writer", nil, 403, nil)
+
+	var alerts page[alertRow]
+	call("GET", path+"/alerts", "delegate", nil, 200, &alerts)
+	if len(alerts.Items) != 1 {
+		t.Fatalf("unexpected alerts: %+v", alerts)
+	}
+	alertPath := path + "/alerts/" + alerts.Items[0].ID
+	var related investigation
+	call("GET", alertPath+"/investigation", "delegate", nil, 200, &related)
+	if len(related.Related) != 1 || related.Related[0].SourceID != "previous" {
+		t.Fatalf("correlation crossed an actor, time, or tenant boundary: %+v", related)
+	}
+	// A late event is eligible by source time as soon as durable intake completes.
+	intake(tokenA, []map[string]any{fixture("late", "shared-actor", now.Add(2*time.Minute), 1)}, "accepted")
+	call("GET", alertPath+"/investigation", "delegate", nil, 200, &related)
+	if len(related.Related) != 2 || related.Related[0].SourceID != "late" {
+		t.Fatalf("late correlation missing: %+v", related)
+	}
+
+	search := path + "/events?q=investigation+fixture&source=identity&to=" + now.Add(time.Minute).Format(time.RFC3339)
+	var firstPage, secondPage page[eventRow]
+	call("GET", search, "delegate", nil, 200, &firstPage)
+	if len(firstPage.Items) != 50 || firstPage.Next == "" {
+		t.Fatalf("unexpected first page: %d %q", len(firstPage.Items), firstPage.Next)
+	}
+	call("GET", search+"&after="+firstPage.Next, "delegate", nil, 200, &secondPage)
+	if len(secondPage.Items) != 6 || secondPage.Next != "" || secondPage.Items[0].ID == firstPage.Next {
+		t.Fatalf("unexpected next page: %d %q", len(secondPage.Items), secondPage.Next)
+	}
+	var matches page[eventRow]
+	call("GET", path+"/events?q=investigation&actor=shared-actor", "events-only", nil, 200, &matches)
+	if len(matches.Items) != 4 {
+		t.Fatalf("unexpected actor search count: %d", len(matches.Items))
+	}
+	for _, item := range matches.Items {
+		if item.AlertID != nil || item.SourceID == "foreign" {
+			t.Fatalf("search leaked a restricted alert or tenant: %+v", item)
+		}
+	}
+	var raw eventEvidence
+	call("GET", path+"/events/"+matches.Items[0].ID, "events-only", nil, 200, &raw)
+	if !strings.Contains(raw.Raw, "marker") || raw.AlertID != nil {
+		t.Fatalf("unexpected event evidence: %+v", raw)
+	}
+	call("GET", path+"/events?from=2020-01-01T00:00:00Z", "delegate", nil, 400, nil)
+
+	call("POST", alertPath+"/case", "delegate", map[string]any{}, 403, nil)
+	var opened caseRow
+	call("POST", alertPath+"/case", "admin", map[string]any{}, 201, &opened)
+	update := map[string]any{"status": "benign", "note": "Scoped analyst confirmed expected activity", "revision": 1}
+	call("PATCH", path+"/cases/"+opened.ID, "delegate", update, 403, nil)
+	call("PATCH", path+"/cases/"+opened.ID, "writer", update, 200, nil)
+	call("PATCH", "tenants/"+b+"/cases/"+opened.ID, "writer", update, 403, nil)
+
+	if auditDSN := os.Getenv("OMNITRIX_TEST_ARCHIVE_DATABASE"); auditDSN != "" {
+		archive, err := pgxpool.New(ctx, auditDSN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer archive.Close()
+		var attempts, mutations int
+		err = archive.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='mssp.access'),
+			count(*) FILTER (WHERE action='case.updated' AND actor='mssp:partner:writer')
+			FROM omnitrix.audit WHERE tenant=$1`, a).Scan(&attempts, &mutations)
+		if err != nil || attempts == 0 || mutations != 1 {
+			t.Fatalf("delegated audit attribution missing: %d, %d, %v", attempts, mutations, err)
+		}
+	}
+}

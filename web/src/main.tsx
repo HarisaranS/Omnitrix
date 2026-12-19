@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
-type Membership = { subject: string; tenant: string; role: "analyst" | "viewer"; native_oidc?: boolean };
+type Membership = { subject: string; tenant: string; role: "analyst" | "viewer" | "delegated"; scopes: string[]; provider?: string; native_oidc?: boolean };
 type Alert = {
   id: string;
   title: string;
@@ -13,13 +13,17 @@ type Alert = {
   rule_id: string;
   rule_version: number;
 };
-type Evidence = Alert & {
+type EventRecord = {
+  id: string;
+  alert_id?: string;
   source: string;
   source_event_id: string;
   received_at: string;
   event: { time: number; actor?: string; message?: string };
   raw?: string;
 };
+type Evidence = Alert & Omit<EventRecord, "id">;
+type Investigation = { actor?: string; window_minutes: number; related: EventRecord[]; truncated: boolean };
 type CaseStatus = "open" | "investigating" | "confirmed" | "benign";
 type Case = {
   id: string;
@@ -32,7 +36,7 @@ type Case = {
   updated_at: string;
 };
 
-type Section = "alerts" | "cases";
+type Section = "alerts" | "cases" | "events";
 type Selection = { section: Section; id: string };
 type Page<T> = { items: T[]; next?: string };
 const statusLabels: Record<CaseStatus, string> = {
@@ -130,7 +134,7 @@ function App() {
             <select id="workspace" value={membership.tenant} onChange={(event) => setTenant(event.target.value)}>
               {memberships?.map((item) => <option key={item.tenant}>{item.tenant}</option>)}
             </select>
-            <span className="role">{membership.role}</span>
+            <span className="role">{membership.provider ? "MSSP · " + membership.provider : membership.role}</span>
             {membership.native_oidc && <button onClick={signOut}>Sign out</button>}
           </div>
         )}
@@ -149,48 +153,73 @@ function App() {
   );
 }
 
+const sections = [
+  { id: "alerts", label: "Alerts", heading: "Alert queue", scope: "alerts:read" },
+  { id: "cases", label: "Cases", heading: "Cases", scope: "cases:read" },
+  { id: "events", label: "Events", heading: "Event search", scope: "events:read" },
+] as const;
+
 function Workspace({ membership }: { membership: Membership }) {
-  const [section, setSection] = useState<Section>("alerts");
+  const permitted = sections.filter((item) => membership.scopes.includes(item.scope));
+  const [active, setActive] = useState<Section>();
   const [selection, setSelection] = useState<Selection>();
   const [refresh, setRefresh] = useState(0);
   const base = "tenants/" + encodeURIComponent(membership.tenant);
-  const alerts = section === "alerts";
-  function navigate(to: Section) {
-    setSection(to);
-    setSelection(undefined);
-  }
+  const current = permitted.find((item) => item.id === active) ?? permitted[0];
+  const maySeeAlert = membership.scopes.includes("alerts:read") && membership.scopes.includes("events:read");
+  const mayWriteCase = membership.scopes.includes("cases:write");
+
+  if (!current) return <p role="status">This workspace has no analyst permissions.</p>;
+  const section = current.id;
+
   function showCase(id: string) {
-    setSection("cases");
+    setActive("cases");
     setSelection({ section: "cases", id });
     setRefresh((count) => count + 1);
+  }
+  function showEvent(id: string) {
+    setSelection({ section: "events", id });
+  }
+  function showAlert(id: string) {
+    setSelection({ section: "alerts", id });
   }
   return (
     <>
       <nav className="sections" aria-label="Analyst tools">
-        <button aria-current={alerts ? "page" : undefined} onClick={() => navigate("alerts")}>Alerts</button>
-        <button aria-current={!alerts ? "page" : undefined} onClick={() => navigate("cases")}>Cases</button>
+        {permitted.map((item) => (
+          <button key={item.id} aria-current={section === item.id ? "page" : undefined}
+            onClick={() => { setActive(item.id); setSelection(undefined); }}>{item.label}</button>
+        ))}
       </nav>
       <div className="heading">
-        <h1>{alerts ? "Alert queue" : "Cases"}</h1>
-        <button onClick={() => setRefresh(refresh + 1)}>Refresh</button>
+        <h1>{current.heading}</h1>
+        {section !== "events" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
-        <Queue key={section} base={base} section={section} refresh={refresh}
-          selected={selection?.section === section ? selection.id : undefined}
-          onSelect={(id) => setSelection({ section, id })} />
+        {section === "events" ? (
+          <EventSearch base={base} selected={selection?.section === "events" ? selection.id : undefined}
+            onSelect={showEvent} onSearch={() => setSelection(undefined)} />
+        ) : (
+          <Queue key={section} base={base} section={section} refresh={refresh}
+            selected={selection?.section === section ? selection.id : undefined}
+            onSelect={section === "cases" ? (id) => setSelection({ section: "cases", id }) : maySeeAlert ? showAlert : undefined} />
+        )}
         {selection && (
           <section className="panel detail" aria-label="Investigation details">
             <div className="detail-toolbar">
-              <span>{selection.section === "alerts" ? "Alert details" : "Case details"}</span>
+              <span>{selection.section === "alerts" ? "Alert details" : selection.section === "cases" ? "Case details" : "Event details"}</span>
               <button onClick={() => setSelection(undefined)}>Close</button>
             </div>
             {selection.section === "alerts" ? (
               <AlertDetail key={selection.id} path={base + "/alerts/" + selection.id} refresh={refresh}
-                writable={membership.role === "analyst"} showCase={showCase} />
-            ) : (
+                writable={mayWriteCase} showCase={showCase} showEvent={showEvent} />
+            ) : selection.section === "cases" ? (
               <CaseDetail key={selection.id} path={base + "/cases/" + selection.id} refresh={refresh}
-                writable={membership.role === "analyst"} saved={() => setRefresh((count) => count + 1)}
-                showAlert={(id) => setSelection({ section: "alerts", id })} />
+                writable={mayWriteCase} saved={() => setRefresh((count) => count + 1)}
+                showAlert={maySeeAlert ? showAlert : undefined} />
+            ) : (
+              <EventDetail key={selection.id} path={base + "/events/" + selection.id}
+                showAlert={maySeeAlert ? showAlert : undefined} />
             )}
           </section>
         )}
@@ -199,22 +228,19 @@ function Workspace({ membership }: { membership: Membership }) {
   );
 }
 
-function Queue({ base, section, refresh, selected, onSelect }: {
-  base: string; section: Section; refresh: number; selected?: string; onSelect: (id: string) => void;
-}) {
-  const path = base + "/" + section;
-  const { data, error } = useRecord<Page<Alert | Case>>(path, refresh);
-  const [extra, setExtra] = useState<{ origin: Page<Alert | Case>; page: Page<Alert | Case> }>();
+function usePage<T>(path: string, refresh: number) {
+  const { data, error } = useRecord<Page<T>>(path, refresh);
+  const [extra, setExtra] = useState<{ origin: Page<T>; page: Page<T> }>();
   const [moreError, setMoreError] = useState("");
   const [loading, setLoading] = useState(false);
   const current = extra && extra.origin === data ? extra.page : data;
-
   async function loadMore() {
     if (!data || !current?.next) return;
     setLoading(true);
     setMoreError("");
     try {
-      const next = await api<Page<Alert | Case>>(path + "?after=" + encodeURIComponent(current.next));
+      const separator = path.includes("?") ? "&" : "?";
+      const next = await api<Page<T>>(path + separator + "after=" + encodeURIComponent(current.next));
       setExtra({ origin: data, page: { items: [...current.items, ...next.items], next: next.next } });
     } catch (failure) {
       setMoreError(message(failure));
@@ -222,17 +248,24 @@ function Queue({ base, section, refresh, selected, onSelect }: {
       setLoading(false);
     }
   }
+  return { current, error: error || moreError, loading, loadMore };
+}
+
+function Queue({ base, section, refresh, selected, onSelect }: {
+  base: string; section: Exclude<Section, "events">; refresh: number; selected?: string; onSelect?: (id: string) => void;
+}) {
+  const { current, error, loading, loadMore } = usePage<Alert | Case>(base + "/" + section, refresh);
 
   if (!current) return <div className="panel notice"><p role={error ? "alert" : "status"}>{error || "Loading queue…"}</p></div>;
 
   return (
     <section className="panel queue" aria-label={section === "alerts" ? "Alert queue" : "Case queue"}>
-      {(error || moreError) && <p className="notice" role="alert">{error || moreError}</p>}
+      {error && <p className="notice" role="alert">{error}</p>}
       {current.items.length === 0 ? <p className="notice">{section === "alerts" ? "No alerts yet." : "No cases yet."}</p> : (
         <ul>
           {current.items.map((item) => (
             <li key={item.id}>
-              <button className="queue-row" aria-pressed={selected === item.id} onClick={() => onSelect(item.id)}>
+              <button className="queue-row" aria-pressed={selected === item.id} disabled={!onSelect} onClick={() => onSelect?.(item.id)}>
                 <span className="queue-copy">
                   <strong>{item.title}</strong>
                   <span>{"status" in item ? statusLabels[item.status] : item.case_id ? "Linked to case" : "Unassigned"}</span>
@@ -251,11 +284,12 @@ function Queue({ base, section, refresh, selected, onSelect }: {
   );
 }
 
-function AlertDetail({ path, refresh, writable, showCase }: {
-  path: string; refresh: number; writable: boolean; showCase: (id: string) => void;
+function AlertDetail({ path, refresh, writable, showCase, showEvent }: {
+  path: string; refresh: number; writable: boolean; showCase: (id: string) => void; showEvent: (id: string) => void;
 }) {
   const { data, error } = useRecord<Evidence>(path, refresh);
   const [opening, setOpening] = useState(false);
+  const [correlate, setCorrelate] = useState(false);
   const [actionError, setActionError] = useState("");
   async function openCase() {
     setOpening(true);
@@ -283,6 +317,10 @@ function AlertDetail({ path, refresh, writable, showCase }: {
       </dl>
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
+      <details onToggle={(event) => setCorrelate(event.currentTarget.open)}>
+        <summary>Related events</summary>
+        {correlate && <RelatedEvents path={path + "/investigation"} refresh={refresh} showEvent={showEvent} />}
+      </details>
       {actionError && <p role="alert">{actionError}</p>}
       {data.case_id ? <button className="primary" onClick={() => showCase(data.case_id!)}>View case</button> :
         writable && <button className="primary" disabled={opening} onClick={openCase}>{opening ? "Opening…" : "Open case"}</button>}
@@ -290,8 +328,102 @@ function AlertDetail({ path, refresh, writable, showCase }: {
   );
 }
 
+function EventRows({ items, selected, onSelect }: {
+  items: EventRecord[]; selected?: string; onSelect: (id: string) => void;
+}) {
+  return (
+    <ul>
+      {items.map((item) => (
+        <li key={item.id}>
+          <button className="queue-row" aria-pressed={item.id === selected} onClick={() => onSelect(item.id)}>
+            <span className="queue-copy">
+              <strong>{item.event.message || item.source_event_id}</strong>
+              <span>{item.event.actor || item.source}</span>
+            </span>
+            <span className="queue-meta"><time>{formatDate(item.event.time)}</time></span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function searchPath(base: string, query = "", source = "", actor = "") {
+  return base + "/events?" + new URLSearchParams({ q: query, source, actor, to: new Date().toISOString() });
+}
+
+function EventSearch({ base, selected, onSelect, onSearch }: {
+  base: string; selected?: string; onSelect: (id: string) => void; onSearch: () => void;
+}) {
+  const [path, setPath] = useState(() => searchPath(base));
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    setPath(searchPath(base, String(values.get("query")), String(values.get("source")), String(values.get("actor"))));
+    onSearch();
+  }
+  return (
+    <section className="panel queue" aria-label="Event search results">
+      <form className="search-form notice" onSubmit={submit}>
+        <label>Actor or message<input name="query" type="search" maxLength={160} /></label>
+        <label>Source<input name="source" maxLength={128} /></label>
+        <label>Exact actor<input name="actor" maxLength={256} /></label>
+        <button type="submit">Search last 24 hours</button>
+      </form>
+      <EventSearchResults key={path} path={path} selected={selected} onSelect={onSelect} />
+    </section>
+  );
+}
+
+function EventSearchResults({ path, selected, onSelect }: {
+  path: string; selected?: string; onSelect: (id: string) => void;
+}) {
+  const { current, error, loading, loadMore } = usePage<EventRecord>(path, 0);
+  return (
+    <>
+      {error && <p className="notice" role="alert">{error}</p>}
+      {!error && !current && <p className="notice" role="status">Loading events…</p>}
+      {current?.items.length === 0 && <p className="notice">No matching events.</p>}
+      {current?.items.length ? <EventRows items={current.items} selected={selected} onSelect={onSelect} /> : null}
+      {current?.next && <div className="notice"><button disabled={loading} onClick={loadMore}>{loading ? "Loading…" : "Load more"}</button></div>}
+    </>
+  );
+}
+
+
+function RelatedEvents({ path, refresh, showEvent }: {
+  path: string; refresh: number; showEvent: (id: string) => void;
+}) {
+  const { data, error } = useRecord<Investigation>(path, refresh);
+  if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading related events…"}</p>;
+  return (
+    <div className="notice">
+      {data.actor ? <p>Actor {data.actor} · ±{data.window_minutes} minutes</p> : <p>This event has no actor to correlate.</p>}
+      {data.actor && data.related.length === 0 && <p>No related events in this window.</p>}
+      {data.related.length > 0 && <div className="queue"><EventRows items={data.related} onSelect={showEvent} /></div>}
+      {data.truncated && <p>Showing the latest 50 related events.</p>}
+    </div>
+  );
+}
+
+function EventDetail({ path, showAlert }: { path: string; showAlert?: (id: string) => void }) {
+  const { data, error } = useRecord<EventRecord>(path, 0);
+  if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading event…"}</p>;
+  const alertID = data.alert_id;
+  return (
+    <div className="detail-body">
+      <h2>{data.source_event_id}</h2>
+      <p>{data.source} · {formatDate(data.event.time)}</p>
+      {data.event.message && <p>{data.event.message}</p>}
+      <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
+      {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
+      {alertID && showAlert && <button onClick={() => showAlert(alertID)}>View alert</button>}
+    </div>
+  );
+}
+
 function CaseDetail({ path, refresh, writable, saved, showAlert }: {
-  path: string; refresh: number; writable: boolean; saved: () => void; showAlert: (id: string) => void;
+  path: string; refresh: number; writable: boolean; saved: () => void; showAlert?: (id: string) => void;
 }) {
   const { data, error, setData } = useRecord<Case>(path, refresh);
   if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading case…"}</p>;
@@ -300,7 +432,7 @@ function CaseDetail({ path, refresh, writable, saved, showAlert }: {
       <Severity level={data.severity} />
       <h2>{data.title}</h2>
       <p className="muted">Updated {formatDate(data.updated_at)}</p>
-      <button onClick={() => showAlert(data.alert_id)}>View alert evidence</button>
+      {showAlert && <button onClick={() => showAlert(data.alert_id)}>View alert evidence</button>}
       {writable ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
         <dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl>
       )}

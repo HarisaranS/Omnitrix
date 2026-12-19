@@ -51,63 +51,102 @@ const backlogLimit = 20000
 
 func (s store) ingest(ctx context.Context, c collector, records []json.RawMessage) ([]intakeResult, error) {
 	results := make([]intakeResult, len(records))
+	ids := make([]string, 0, len(records))
+	documents := make([]string, 0, len(records))
+	raw := make([][]byte, 0, len(records))
+	indices := make([]int, 0, len(records))
+	first := make(map[string]int, len(records))
+	for i, data := range records {
+		result := &results[i]
+		result.Index, result.Status = i, "invalid"
+		var record ingestRecord
+		if !utf8.Valid(data) || decodeStrict(bytes.NewReader(data), &record) != nil ||
+			!identifier.MatchString(record.ID) || len(record.Raw) > 16<<10 {
+			continue
+		}
+		result.ID = record.ID
+		var event normalizedEvent
+		if err := decodeStrict(bytes.NewReader(record.Event), &event); err != nil || !event.valid() {
+			continue
+		}
+		document, err := json.Marshal(event)
+		if err != nil {
+			return nil, err
+		}
+		if _, seen := first[record.ID]; !seen {
+			first[record.ID] = i
+		}
+		ids = append(ids, record.ID)
+		documents = append(documents, string(document))
+		raw = append(raw, []byte(record.Raw))
+		indices = append(indices, i)
+	}
+	if len(ids) == 0 {
+		return results, nil
+	}
+
 	err := s.transaction(ctx, c.Tenant, func(tx pgx.Tx) error {
-		// Serialize capacity checks and concurrent retries within this tenant only.
+		// Keep capacity accounting serialized for this tenant while other tenants proceed independently.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, c.Tenant); err != nil {
 			return err
 		}
-		accepted := 0
-		for i, data := range records {
-			result := &results[i]
-			result.Index = i
-			var record ingestRecord
-			if !utf8.Valid(data) || decodeStrict(bytes.NewReader(data), &record) != nil ||
-				!identifier.MatchString(record.ID) || len(record.Raw) > 16<<10 {
-				result.Status = "invalid"
-				continue
-			}
-			result.ID = record.ID
-			var event normalizedEvent
-			if err := decodeStrict(bytes.NewReader(record.Event), &event); err != nil || !event.valid() {
-				result.Status = "invalid"
-				continue
-			}
-			tag, err := tx.Exec(ctx, `INSERT INTO omnitrix.events (tenant, source, source_event_id, normalized, raw)
-				VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant, source, source_event_id) DO NOTHING`,
-				c.Tenant, c.Source, record.ID, event, []byte(record.Raw))
+		rows, err := tx.Query(ctx, `INSERT INTO omnitrix.events (tenant, source, source_event_id, normalized, raw)
+            SELECT $1, $2, id, doc::jsonb, raw FROM (
+                SELECT DISTINCT ON (id) id, doc, raw FROM unnest($3::text[], $4::text[], $5::bytea[])
+                    WITH ORDINALITY AS input(id, doc, raw, ord) ORDER BY id, ord
+            ) AS input
+            ON CONFLICT (tenant, source, source_event_id) DO NOTHING
+            RETURNING source_event_id`, c.Tenant, c.Source, ids, documents, raw)
+		if err != nil {
+			return err
+		}
+		inserted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, id := range inserted {
+			results[first[id]].Status = "accepted"
+		}
+
+		if len(inserted) != len(ids) {
+			rows, err := tx.Query(ctx, `SELECT e.normalized = input.doc::jsonb AND e.raw IS NOT DISTINCT FROM input.raw
+                FROM unnest($3::text[], $4::text[], $5::bytea[]) WITH ORDINALITY AS input(id, doc, raw, ord)
+                JOIN omnitrix.events e ON e.tenant = $1 AND e.source = $2 AND e.source_event_id = input.id
+                ORDER BY input.ord`, c.Tenant, c.Source, ids, documents, raw)
 			if err != nil {
 				return err
 			}
-			if tag.RowsAffected() == 1 {
-				result.Status = "accepted"
-				accepted++
-				continue
-			}
-			var identical bool
-			err = tx.QueryRow(ctx, `SELECT normalized = $4 AND raw IS NOT DISTINCT FROM $5
-				FROM omnitrix.events WHERE tenant = $1 AND source = $2 AND source_event_id = $3`,
-				c.Tenant, c.Source, record.ID, event, []byte(record.Raw)).Scan(&identical)
+			matches, err := pgx.CollectRows(rows, pgx.RowTo[bool])
 			if err != nil {
 				return err
 			}
-			result.Status = "conflict"
-			if identical {
-				result.Status = "duplicate"
+			if len(matches) != len(indices) {
+				return errors.New("intake reconciliation did not return every record")
+			}
+			for n, match := range matches {
+				result := &results[indices[n]]
+				if result.Status == "accepted" {
+					continue
+				}
+				result.Status = "conflict"
+				if match {
+					result.Status = "duplicate"
+				}
 			}
 		}
-		if accepted == 0 {
+		if len(inserted) == 0 {
 			return nil
 		}
 		var pending int
-		err := tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT id FROM omnitrix.events
-			WHERE tenant = $1 AND processed_at IS NULL LIMIT $2) AS pending`, c.Tenant, backlogLimit+1).Scan(&pending)
+		err = tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT id FROM omnitrix.events
+            WHERE tenant = $1 AND processed_at IS NULL LIMIT $2) AS pending`, c.Tenant, backlogLimit+1).Scan(&pending)
 		if err != nil {
 			return err
 		}
 		if pending > backlogLimit {
 			return errBacklog
 		}
-		return audit(ctx, tx, c.Tenant, "collector:"+c.Source, "events.accepted", c.Source, map[string]int{"accepted": accepted})
+		return audit(ctx, tx, c.Tenant, "collector:"+c.Source, "events.accepted", c.Source, map[string]int{"accepted": len(inserted)})
 	})
 	return results, err
 }
@@ -116,7 +155,7 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 	var processed int
 	err := s.transaction(ctx, tenant, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id::text, normalized FROM omnitrix.events
-			WHERE tenant = $1 AND processed_at IS NULL ORDER BY received_at, id LIMIT 64 FOR UPDATE SKIP LOCKED`, tenant)
+			WHERE tenant = $1 AND processed_at IS NULL ORDER BY received_at, id LIMIT 128 FOR UPDATE SKIP LOCKED`, tenant)
 		if err != nil {
 			return err
 		}

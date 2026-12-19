@@ -1,19 +1,21 @@
 # Omnitrix
 
-Omnitrix is a Security Operations Center platform for small teams, enterprise SOCs, and managed security providers. The current implementation receives normalized events, evaluates versioned detections, and lets analysts investigate alerts and record case dispositions. Stage 3 adds an Entra connector, native OIDC sign-in, an external audit exporter, and a PostgreSQL restore drill.
+Omnitrix is a Security Operations Center platform for small teams, enterprise SOCs, and managed security providers. The current implementation receives normalized events, evaluates versioned detections, and lets analysts investigate alerts and record case dispositions. Stage 3 adds an Entra connector, native OIDC sign-in, an external audit exporter, and a PostgreSQL restore drill. Stage 4 adds batched intake, tenant-scoped indexed search, investigation timelines, and scoped MSSP access.
 
 See the [original product blueprint](BLUEPRINT.md) and the [engineering review and release plan](ENGINEERING.md).
 
 ## Run the application
 
-Use PostgreSQL 16, the Go toolchain specified in `go.mod` or a later patched release, and Node.js 22. Run these SQL commands in a dedicated database as its migration administrator. Give the application role an authentication method suitable for your PostgreSQL deployment, such as a SCRAM password set via the interactive `psql` password prompt. The application role must have no additional role memberships.
+Use PostgreSQL 16, the Go toolchain specified in `go.mod` or a later patched release, and Node.js 22. For a fresh installation, run these commands in a dedicated database as a migration administrator authorized to bypass row security during the search backfill. Give the application role an authentication method suitable for your PostgreSQL deployment, such as a SCRAM password set via the interactive `psql` password prompt. The application role must have no additional role memberships.
 
 ```sql
 CREATE ROLE omnitrix_app LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
 ```
 
 ```sh
-psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/001_initial.sql
+psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql
 npm --prefix web ci
 npm --prefix web run build
 go build -trimpath -o omnitrix ./cmd/omnitrix
@@ -65,4 +67,4 @@ The workload sends 100 events/s for one minute and 500 events/s for ten minutes 
 
 ## Release status
 
-The [Stage 3 pilot guide](deploy/PILOT.md) covers the Entra connector, native OIDC gateway, immutable audit archive, deployment jobs and restore drill. Qualify the pilot IdP, Graph tenant and S3 account before a shared production rollout. Audit entries are append-only for the application role in PostgreSQL. The application preserves raw evidence as text when serving it to the console, including numeric values that would otherwise lose precision in a browser.
+The [Stage 4 deployment guide](deploy/GROWTH.md) describes migration, worker sizing, event search, correlation and MSSP grants. The [Stage 3 pilot guide](deploy/PILOT.md) covers the Entra connector, native OIDC gateway, immutable audit archive, deployment jobs and restore drill. Qualify the pilot IdP, Graph tenant and S3 account before a shared production rollout. Audit entries are append-only for the application role in PostgreSQL. The application preserves raw evidence as text when serving it to the console, including numeric values that would otherwise lose precision in a browser.

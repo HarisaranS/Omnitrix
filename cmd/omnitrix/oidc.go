@@ -32,7 +32,7 @@ type identityGateway struct {
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
 	client   *http.Client
-	allowed  map[string]map[string]string
+	allowed  configuration
 	mu       sync.Mutex
 	flows    map[string]loginFlow
 	sessions map[string]loginSession
@@ -81,7 +81,7 @@ func newIdentityGateway(ctx context.Context, client *http.Client, issuer, origin
 			Scopes: []string{oidc.ScopeOpenID}, RedirectURL: strings.TrimSuffix(origin, "/") + "/auth/callback",
 		},
 		verifier: provider.Verifier(&oidc.Config{ClientID: id}),
-		client:   client, allowed: cfg.bySubject,
+		client:   client, allowed: cfg,
 		flows: make(map[string]loginFlow), sessions: make(map[string]loginSession),
 	}, nil
 }
@@ -157,11 +157,18 @@ func (g *identityGateway) callback(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnauthorized, "Invalid authorized party.")
 		return
 	}
-	if len(g.allowed[id.Subject]) == 0 {
+	hasMembership := false
+	now := time.Now()
+	for _, tenant := range g.allowed.Tenants {
+		if g.allowed.access(id.Subject, tenant, now).Role != "" {
+			hasMembership = true
+			break
+		}
+	}
+	if !hasMembership {
 		problem(w, http.StatusForbidden, "No tenant membership is assigned.")
 		return
 	}
-	now := time.Now()
 	expires := id.Expiry
 	if limit := now.Add(time.Hour); expires.After(limit) {
 		expires = limit

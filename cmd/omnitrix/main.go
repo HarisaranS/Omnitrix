@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -27,9 +29,14 @@ func env(name, fallback string) string {
 }
 
 func (s server) worker(ctx context.Context, rules []rule) {
+	s.detectionWorker(ctx, rules, 0)
+}
+
+func (s server) detectionWorker(ctx context.Context, rules []rule, offset int) {
 	for ctx.Err() == nil {
 		busy := false
-		for _, tenant := range s.config.Tenants {
+		for i := range s.config.Tenants {
+			tenant := s.config.Tenants[(i+offset)%len(s.config.Tenants)]
 			if ctx.Err() != nil {
 				return
 			}
@@ -59,9 +66,9 @@ func (s store) validateRole(ctx context.Context) error {
 		return errors.New("connect using the restricted omnitrix_app database role")
 	}
 	var isolated bool
-	err = s.pool.QueryRow(ctx, `SELECT count(*) = 4 AND bool_and(relrowsecurity AND relforcerowsecurity AND
+	err = s.pool.QueryRow(ctx, `SELECT count(*) = 5 AND bool_and(relrowsecurity AND relforcerowsecurity AND
 		NOT pg_has_role(relowner, 'MEMBER')) FROM pg_class
-		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit')`).Scan(&isolated)
+		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms')`).Scan(&isolated)
 	if err != nil || !isolated {
 		return errors.New("database migration or row isolation check failed")
 	}
@@ -103,7 +110,15 @@ func run() error {
 	if err != nil {
 		return errors.New("invalid database connection configuration")
 	}
-	poolConfig.MaxConns = 16
+	connectionCount, err := strconv.Atoi(env("OMNITRIX_DB_CONNECTIONS", "16"))
+	if err != nil || connectionCount < 4 || connectionCount > 256 {
+		return errors.New("OMNITRIX_DB_CONNECTIONS must be between 4 and 256")
+	}
+	workers, err := strconv.Atoi(env("OMNITRIX_DETECTION_WORKERS", "2"))
+	if err != nil || workers < 1 || workers > min(32, connectionCount-2) {
+		return errors.New("OMNITRIX_DETECTION_WORKERS must be between 1 and 32, with two connections available to the API")
+	}
+	poolConfig.MaxConns = int32(connectionCount)
 	poolConfig.ConnConfig.RuntimeParams["statement_timeout"] = "5000"
 	poolConfig.ConnConfig.RuntimeParams["lock_timeout"] = "3000"
 	poolConfig.ConnConfig.RuntimeParams["synchronous_commit"] = "on"
@@ -125,11 +140,10 @@ func run() error {
 	if err := s.db.validateRole(connectCtx); err != nil {
 		return err
 	}
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
-		s.worker(ctx, rules)
-	}()
+	var detectionWorkers sync.WaitGroup
+	for offset := range workers {
+		detectionWorkers.Go(func() { s.detectionWorker(ctx, rules, offset) })
+	}
 	httpServer := &http.Server{
 		Addr:              env("OMNITRIX_LISTEN", "127.0.0.1:8080"),
 		Handler:           http.TimeoutHandler(s.routes(http.FileServer(http.Dir(web))), 15*time.Second, "Request timed out. Retry safely."),
@@ -145,13 +159,13 @@ func run() error {
 	select {
 	case err := <-httpDone:
 		stop()
-		<-workerDone
+		detectionWorkers.Wait()
 		return err
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		err := httpServer.Shutdown(shutdown)
-		<-workerDone
+		detectionWorkers.Wait()
 		return err
 	}
 }
