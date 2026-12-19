@@ -94,8 +94,11 @@ try {
   await page.getByRole("button", { name: /Failed sign-in Benign/i }).click();
   assert.equal(await page.getByLabel("Analyst notes").inputValue(), "Reviewed the source event in the browser flow.");
 
-  await page.setViewportSize({ width: 390, height: 844 });
-  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+    assert(scrollWidth <= width, `Console content is ${scrollWidth}px wide on a ${width}px viewport`);
+  }
   await page.getByLabel("Workspace").selectOption(otherTenant);
   await page.getByText("No alerts yet.").waitFor();
   assert.equal(await alert.count(), 0);

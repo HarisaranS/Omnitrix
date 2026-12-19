@@ -40,7 +40,8 @@ button:disabled { cursor: default; opacity: .65; }
 .brand-mark { color: var(--accent); margin-right: .35rem; }
 .identity, .heading, .detail-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
 .identity label, .role, .muted, .queue-copy > span, time, dt, .detail-toolbar { color: var(--muted); }
-.identity select { max-width: min(22ch, 35vw); }
+.identity { min-width: 0; }
+.identity select { min-width: 0; max-width: min(22ch, 35vw); }
 main { max-width: 1500px; margin: 0 auto; padding: clamp(1rem, 4vw, 3rem); }
 .sections { display: flex; gap: 1.5rem; border-bottom: 1px solid var(--line); margin-bottom: 1.5rem; }
 .sections button { background: transparent; border: 0; padding: .6rem .25rem .75rem; border-radius: 0; color: var(--muted); }
@@ -88,6 +89,8 @@ form button { justify-self: start; }
 textarea { width: 100%; resize: vertical; }
 [role="alert"] { color: #ffc5ce; }
 @media (max-width: 760px) {
+  .topbar { flex-wrap: wrap; }
+  .identity { margin-inline-start: auto; }
   .with-detail { grid-template-columns: minmax(0, 1fr); }
   .with-detail .detail { grid-row: 1; }
   .role { display: none; }
