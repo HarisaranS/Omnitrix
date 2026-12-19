@@ -1,0 +1,19 @@
+[Unit]
+Description=Omnitrix SOC
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=omnitrix
+WorkingDirectory=/opt/omnitrix
+EnvironmentFile=/etc/omnitrix/server.env
+ExecStart=/usr/local/bin/omnitrix
+Restart=on-failure
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

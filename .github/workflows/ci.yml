@@ -24,6 +24,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
+      OMNITRIX_TEST_ARCHIVE_DATABASE: postgres://omnitrix_archive:ci-archive-password@127.0.0.1:5432/omnitrix_test?sslmode=disable
       OMNITRIX_TEST_DATABASE: postgres://omnitrix_app:ci-app-password@127.0.0.1:5432/omnitrix_test?sslmode=disable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -40,15 +41,39 @@ jobs:
           PGPASSWORD: ci-admin-password
         run: |
           psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 \
-            -c "CREATE ROLE omnitrix_app LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-app-password'"
-          psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql
-      - name: Test API, persistence and tenant boundaries
-        run: go test -race -count=1 ./...
+            -c "CREATE ROLE omnitrix_app LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-app-password'" \
+            -c "CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-archive-password'" \
+            -c "CREATE DATABASE omnitrix_restore"
+          psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql -f db/002_audit_archive.sql
+      - name: Test intake, OIDC, archive and tenant boundaries
+        run: go test -race -count=1 -p 1 ./...
+      - name: Drill PostgreSQL backup and restore
+        env:
+          PGPASSWORD: ci-admin-password
+          OMNITRIX_BACKUP_SOURCE: ci-source
+          OMNITRIX_RESTORE_TARGET: ci-restore
+        run: |
+          export PGSERVICEFILE="$RUNNER_TEMP/omnitrix-pg-service.conf"
+          cat > "$PGSERVICEFILE" <<'PGSERVICE'
+          [ci-source]
+          host=127.0.0.1
+          port=5432
+          user=postgres
+          dbname=omnitrix_test
+          [ci-restore]
+          host=127.0.0.1
+          port=5432
+          user=postgres
+          dbname=omnitrix_restore
+          PGSERVICE
+          python3 deploy/restore_drill.py
       - name: Build console and server
         run: |
           npm --prefix web ci
           npm --prefix web run build
           go build -trimpath -o "$RUNNER_TEMP/omnitrix" ./cmd/omnitrix
+          go build -trimpath -o "$RUNNER_TEMP/entra-connector" ./cmd/entra-connector
+          go build -trimpath -o "$RUNNER_TEMP/audit-archive" ./cmd/audit-archive
       - name: Check dependencies
         run: |
           go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...

@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
-type Membership = { subject: string; tenant: string; role: "analyst" | "viewer" };
+type Membership = { subject: string; tenant: string; role: "analyst" | "viewer"; native_oidc?: boolean };
 type Alert = {
   id: string;
   title: string;
@@ -47,6 +47,12 @@ function formatDate(value: string | number) {
   return dateFormat.format(new Date(value));
 }
 
+class APIError extends Error {
+  constructor(message: string, readonly loginURL?: string) {
+    super(message);
+  }
+}
+
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch("/api/v1/" + path, {
     ...options,
@@ -60,7 +66,7 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
     throw new Error("The console could not reach the API. Check your session and try again.");
   }
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error ?? "The request failed.");
+  if (!response.ok) throw new APIError(body.error ?? "The request failed.", body.login_url === "/auth/login" ? body.login_url : undefined);
   return body as T;
 }
 
@@ -71,16 +77,23 @@ function message(error: unknown) {
 function useRecord<T>(path: string, refresh: number) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
+  const [login, setLogin] = useState<string>();
   useEffect(() => {
     const request = new AbortController();
     setError("");
+    setLogin(undefined);
     api<T>(path, { signal: request.signal }).then(
       (value) => { if (!request.signal.aborted) setData(value); },
-      (failure: unknown) => { if (!request.signal.aborted) setError(message(failure)); },
+      (failure: unknown) => {
+        if (request.signal.aborted) return;
+        setData(undefined);
+        setError(message(failure));
+        if (failure instanceof APIError) setLogin(failure.loginURL);
+      },
     );
     return () => request.abort();
   }, [path, refresh]);
-  return { data, error, setData };
+  return { data, error, login, setData };
 }
 
 function Severity({ level }: { level: string }) {
@@ -89,9 +102,22 @@ function Severity({ level }: { level: string }) {
 
 function App() {
   const [retry, setRetry] = useState(0);
-  const { data: memberships, error } = useRecord<Membership[]>("session", retry);
+  const { data: memberships, error, login } = useRecord<Membership[]>("session", retry);
   const [tenant, setTenant] = useState("");
   const membership = memberships?.find((item) => item.tenant === tenant) ?? memberships?.[0];
+
+  const [signOutError, setSignOutError] = useState("");
+  async function signOut() {
+    try {
+      const response = await fetch("/auth/logout", {
+        method: "POST", credentials: "same-origin", headers: { "X-Omnitrix-Request": "analyst-console" },
+      });
+      if (!response.ok) throw new Error("Sign-out failed. Try again.");
+      window.location.assign("/");
+    } catch {
+      setSignOutError("Sign-out failed. Try again.");
+    }
+  }
 
   return (
     <>
@@ -105,14 +131,16 @@ function App() {
               {memberships?.map((item) => <option key={item.tenant}>{item.tenant}</option>)}
             </select>
             <span className="role">{membership.role}</span>
+            {membership.native_oidc && <button onClick={signOut}>Sign out</button>}
           </div>
         )}
       </header>
       <main id="main">
+        {signOutError && <p role="alert">{signOutError}</p>}
         {membership ? <Workspace key={membership.tenant} membership={membership} /> : (
           <section className="panel notice">
             <h1>Analyst console</h1>
-            {error ? <><p role="alert">{error}</p><button onClick={() => setRetry(retry + 1)}>Try again</button></>
+            {error ? <><p role="alert">{error}</p>{login ? <a href={login}>Sign in</a> : <button onClick={() => setRetry(retry + 1)}>Try again</button>}</>
               : <p role="status">Loading your workspaces…</p>}
           </section>
         )}

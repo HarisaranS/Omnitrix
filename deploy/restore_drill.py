@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Take a consistent PostgreSQL backup and verify it in an empty database."""
+
+import hashlib
+import os
+import re
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import mkdtemp
+import time
+
+TABLES = {
+    "events": "tenant,id",
+    "alerts": "tenant,id",
+    "cases": "tenant,id",
+    "audit": "id",
+    "audit_archived": "audit_id",
+}
+
+
+def db_env(service):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,63}", service):
+        raise RuntimeError("use libpq service names for the source and target")
+    env = dict(os.environ, PGSERVICE=service, PGCONNECT_TIMEOUT="10")
+    env.pop("PGDATABASE", None)
+    return env
+
+
+def query(connection, sql):
+    return subprocess.check_output(
+        ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", sql],
+        env=db_env(connection),
+        text=True,
+    ).strip()
+
+
+def fingerprints(connection, snapshot=None):
+    results = {}
+    for table, order in TABLES.items():
+        command = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", "SET TIME ZONE 'UTC'"]
+        if snapshot:
+            command += ["-c", "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+                        "-c", f"SET TRANSACTION SNAPSHOT '{snapshot}'"]
+        command += ["-c", f"SELECT to_jsonb(t)::text FROM omnitrix.{table} t ORDER BY {order}"]
+        with subprocess.Popen(command, env=db_env(connection), stdout=subprocess.PIPE) as process:
+            digest = hashlib.sha256()
+            count = 0
+            for row in process.stdout:
+                digest.update(row)
+                count += 1
+            if process.wait() != 0:
+                raise RuntimeError(f"could not fingerprint {table}")
+            results[table] = (count, digest.hexdigest())
+    return results
+
+
+def main():
+    source = os.environ["OMNITRIX_BACKUP_SOURCE"]
+    target = os.environ["OMNITRIX_RESTORE_TARGET"]
+    output = Path(mkdtemp(prefix="omnitrix-restore-", dir=os.environ.get("OMNITRIX_BACKUP_DIR")))
+    backup = output / "backup.dump"
+    if query(target, "SELECT to_regnamespace('omnitrix') IS NULL") != "t":
+        raise RuntimeError("restore target already contains an Omnitrix schema")
+    if query(target, """
+        SELECT NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('public','information_schema')
+            AND nspname NOT LIKE 'pg_%')
+        AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)
+    """) != "t":
+        raise RuntimeError("restore target must be an empty disposable database")
+
+    started = time.monotonic()
+    with subprocess.Popen(
+        ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"],
+        env=db_env(source), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as owner:
+        try:
+            owner.stdin.write("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSELECT pg_export_snapshot();\n")
+            owner.stdin.flush()
+            snapshot = owner.stdout.readline().strip()
+            if not snapshot or any(ch not in "0123456789ABCDEFabcdef-" for ch in snapshot):
+                raise RuntimeError("could not export the source snapshot")
+            subprocess.run(
+                ["pg_dump", "--format=custom", "--schema=omnitrix", "--snapshot", snapshot, "--file", str(backup)],
+                env=db_env(source), check=True,
+            )
+            expected = fingerprints(source, snapshot)
+        finally:
+            owner.stdin.close()
+    backup_seconds = time.monotonic() - started
+
+    started = time.monotonic()
+    subprocess.run(
+        ["pg_restore", "--exit-on-error", "--single-transaction", "--dbname", "service=" + target, str(backup)],
+        env=db_env(target), check=True,
+    )
+    actual = fingerprints(target)
+    if actual != expected:
+        raise RuntimeError(f"restore mismatch: {[table for table in TABLES if actual[table] != expected[table]]}")
+    checks = query(target, """
+        SELECT count(*) = 4 AND bool_and(relrowsecurity AND relforcerowsecurity)
+          FROM pg_class WHERE relnamespace = 'omnitrix'::regnamespace
+            AND relname IN ('events', 'alerts', 'cases', 'audit')
+    """)
+    privileges = query(target, """
+        SELECT has_table_privilege('omnitrix_archive','omnitrix.audit','SELECT')
+        AND NOT has_table_privilege('omnitrix_app','omnitrix.audit','SELECT')
+        AND NOT has_table_privilege('omnitrix_archive','omnitrix.events','SELECT')
+    """)
+    if checks != "t" or privileges != "t":
+        raise RuntimeError("restored row security or grants did not match the release requirements")
+    print(f"Backup {backup_seconds:.2f}s. Restore and verify {time.monotonic()-started:.2f}s.")
+    for table, (count, digest) in actual.items():
+        print(f"{table} rows={count} sha256={digest}")
+    print(f"Backup retained in {backup}")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except (KeyError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(f"Restore drill failed: {type(error).__name__}", file=sys.stderr)
+        if isinstance(error, RuntimeError):
+            print(error, file=sys.stderr)
+        sys.exit(1)

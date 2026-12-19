@@ -1,6 +1,6 @@
 # Omnitrix
 
-Omnitrix is a Security Operations Center platform for small teams, enterprise SOCs, and managed security providers. The current implementation receives normalized events, evaluates versioned detections, and lets analysts investigate alerts and record case dispositions.
+Omnitrix is a Security Operations Center platform for small teams, enterprise SOCs, and managed security providers. The current implementation receives normalized events, evaluates versioned detections, and lets analysts investigate alerts and record case dispositions. Stage 3 adds an Entra connector, native OIDC sign-in, an external audit exporter, and a PostgreSQL restore drill.
 
 See the [original product blueprint](BLUEPRINT.md) and the [engineering review and release plan](ENGINEERING.md).
 
@@ -65,4 +65,4 @@ The workload sends 100 events/s for one minute and 500 events/s for ten minutes 
 
 ## Release status
 
-The first workflow is suitable for local verification and pilot development. Before a shared production deployment, qualify the actual identity gateway, run the workload and restore gates in [ENGINEERING.md](ENGINEERING.md), and provision external audit retention, operational monitoring, and source-specific connectors. Audit entries are append-only for the application role in PostgreSQL. The application preserves raw evidence as text when serving it to the console, including numeric values that would otherwise lose precision in a browser.
+The [Stage 3 pilot guide](deploy/PILOT.md) covers the Entra connector, native OIDC gateway, immutable audit archive, deployment jobs and restore drill. Qualify the pilot IdP, Graph tenant and S3 account before a shared production rollout. Audit entries are append-only for the application role in PostgreSQL. The application preserves raw evidence as text when serving it to the console, including numeric values that would otherwise lose precision in a browser.

@@ -1,0 +1,18 @@
+[Unit]
+Description=Omnitrix %i scheduled task
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=omnitrix-%i
+EnvironmentFile=/etc/omnitrix/%i.env
+ExecStart=/usr/local/bin/%i
+StateDirectory=omnitrix-%i
+StateDirectoryMode=0700
+TimeoutStartSec=10min
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

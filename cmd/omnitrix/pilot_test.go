@@ -1,0 +1,235 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/HarisaranS/Omnitrix/internal/entra"
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/oauth2"
+)
+
+func TestPilotIdentityFlow(t *testing.T) {
+	dsn := os.Getenv("OMNITRIX_TEST_DATABASE")
+	if dsn == "" {
+		t.Skip("set OMNITRIX_TEST_DATABASE for the pilot integration")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	rules, err := loadRules("../../rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "integration-entra-collector-fixture-only"
+	tenant := "pilot-" + time.Now().UTC().Format("20060102T150405.000000000")
+	memberships := map[string]map[string]string{"pilot-subject": {tenant: "analyst"}}
+	cfg := configuration{
+		Tenants: []string{tenant}, bySubject: memberships,
+		byDigest: map[[sha256.Size]byte]collector{
+			sha256.Sum256([]byte(token)): {Tenant: tenant, Source: "entra"},
+		},
+	}
+	s := server{db: store{pool}, config: cfg, proxySecret: "unused-header-in-native-mode"}
+	app := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.routes(http.NotFoundHandler()).ServeHTTP(w, r)
+	}))
+	app.StartTLS()
+	defer app.Close()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, new(jose.SignerOptions).WithHeader("kid", "fixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := ""
+	type grant struct{ nonce, challenge string }
+	var grantMu sync.Mutex
+	grants := map[string]grant{}
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			reply(w, 200, map[string]any{"issuer": issuer, "authorization_endpoint": issuer + "/authorize",
+				"token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys",
+				"id_token_signing_alg_values_supported": []string{"RS256"},
+				"token_endpoint_auth_methods_supported": []string{"client_secret_basic"}})
+		case "/keys":
+			reply(w, 200, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "fixture", Algorithm: string(jose.RS256)}}})
+		case "/authorize":
+			q := r.URL.Query()
+			if q.Get("redirect_uri") != app.URL+"/auth/callback" || q.Get("code_challenge_method") != "S256" ||
+				q.Get("nonce") == "" || q.Get("code_challenge") == "" {
+				http.Error(w, "invalid authorize request", http.StatusBadRequest)
+				return
+			}
+			code := opaqueToken()
+			grantMu.Lock()
+			grants[code] = grant{q.Get("nonce"), q.Get("code_challenge")}
+			grantMu.Unlock()
+			http.Redirect(w, r, app.URL+"/auth/callback?"+url.Values{"state": {q.Get("state")}, "code": {code}}.Encode(), 303)
+		case "/token":
+			id, secret, ok := r.BasicAuth()
+			if err := r.ParseForm(); err != nil || !ok || id != "pilot-client" || secret != "pilot-client-fixture" {
+				t.Log("fixture rejected token request authentication")
+				http.Error(w, "invalid token exchange", http.StatusUnauthorized)
+				return
+			}
+			code := r.Form.Get("code")
+			grantMu.Lock()
+			grant, ok := grants[code]
+			delete(grants, code)
+			grantMu.Unlock()
+			if !ok || grant.challenge != oauth2.S256ChallengeFromVerifier(r.Form.Get("code_verifier")) {
+				t.Log("fixture rejected token request verifier")
+				http.Error(w, "invalid PKCE verifier", http.StatusUnauthorized)
+				return
+			}
+			signed, err := jwt.Signed(signer).Claims(jwt.Claims{
+				Issuer: issuer, Subject: "pilot-subject", Audience: jwt.Audience{"pilot-client"},
+				Expiry: jwt.NewNumericDate(time.Now().Add(time.Hour)), IssuedAt: jwt.NewNumericDate(time.Now()),
+			}).Claims(map[string]any{"nonce": grant.nonce}).Serialize()
+			if err != nil {
+				t.Logf("fixture signing error: %v", err)
+				http.Error(w, "fixture signing failed", 500)
+				return
+			}
+			reply(w, 200, map[string]string{"token_type": "Bearer", "access_token": "fixture-token", "id_token": signed})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer provider.Close()
+	issuer = provider.URL
+	provider.Client().CheckRedirect = noRedirect
+	app.Client().CheckRedirect = noRedirect
+	s.identity, err = newIdentityGateway(ctx, provider.Client(), issuer, app.URL, "pilot-client", "pilot-client-fixture", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(client *http.Client, method, endpoint, body string, cookie *http.Cookie, want int) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, endpoint, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Omnitrix-Subject", "pilot-subject")
+		req.Header.Set("X-Omnitrix-Proxy-Secret", s.proxySecret)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		if method != http.MethodGet {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Omnitrix-Request", "analyst-console")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		if resp.StatusCode != want {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("%s %s returned %d, expected %d: %s", method, req.URL.Path, resp.StatusCode, want, body)
+		}
+		return resp
+	}
+	call(app.Client(), "GET", app.URL+"/api/v1/session", "", nil, 401)
+	login := call(app.Client(), "GET", app.URL+"/auth/login", "", nil, 303)
+	state := login.Cookies()[0]
+	if !state.Secure || !state.HttpOnly || state.SameSite != http.SameSiteLaxMode {
+		t.Fatal("OIDC flow cookie lacks required attributes")
+	}
+	auth := call(provider.Client(), "GET", login.Header.Get("Location"), "", nil, 303)
+	callbackURL := auth.Header.Get("Location")
+	call(app.Client(), "GET", callbackURL, "", nil, 401)
+	callback := call(app.Client(), "GET", callbackURL, "", state, 303)
+	call(app.Client(), "GET", callbackURL, "", state, 401)
+	var session *http.Cookie
+	for _, cookie := range callback.Cookies() {
+		if cookie.Name == sessionCookie && cookie.Value != "" {
+			session = cookie
+		}
+	}
+	if session == nil || !session.Secure || !session.HttpOnly {
+		t.Fatal("missing protected session")
+	}
+	call(app.Client(), "GET", app.URL+"/api/v1/session", "", session, 200)
+
+	now := time.Now().UTC()
+	var graphServer *httptest.Server
+	graphServer = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1.0/auditLogs/signIns" || !strings.Contains(r.URL.Query().Get("$filter"), "createdDateTime") {
+			http.Error(w, "bad Graph query", 400)
+			return
+		}
+		graphEvent := func(id string, code int) map[string]any {
+			return map[string]any{"id": id, "createdDateTime": now.Add(-10 * time.Minute), "userId": "fixture-user",
+				"status": map[string]int{"errorCode": code}, "userPrincipalName": "excluded@example.invalid"}
+		}
+		if r.URL.Query().Get("$skiptoken") == "next" {
+			reply(w, 200, map[string]any{"value": []any{graphEvent("graph-success", 0)}})
+			return
+		}
+		next := *r.URL
+		q := next.Query()
+		q.Set("$skiptoken", "next")
+		next.RawQuery = q.Encode()
+		reply(w, 200, map[string]any{"value": []any{graphEvent("graph-failure", 50126)}, "@odata.nextLink": graphServer.URL + next.String()})
+	}))
+	defer graphServer.Close()
+	endpoint, _ := url.Parse(graphServer.URL + "/v1.0/auditLogs/signIns")
+	connector := entra.Connector{Graph: graphServer.Client(), Intake: app.Client(), Endpoint: endpoint,
+		IntakeURL: app.URL + "/api/v1/ingest/events", IntakeToken: token}
+	checkpoint := filepath.Join(t.TempDir(), "checkpoint")
+	for range 2 {
+		if err := entra.CollectWindow(ctx, connector, checkpoint, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if processed, err := s.db.process(ctx, tenant, rules); err != nil || processed != 2 {
+		t.Fatalf("detection worker processed %d records: %v", processed, err)
+	}
+	path := app.URL + "/api/v1/tenants/" + tenant
+	var alerts page[alertRow]
+	list := call(app.Client(), "GET", path+"/alerts", "", session, 200)
+	if err := json.NewDecoder(list.Body).Decode(&alerts); err != nil || len(alerts.Items) != 1 {
+		t.Fatalf("expected one failed-sign-in alert: %+v, %v", alerts, err)
+	}
+	alertPath := path + "/alerts/" + alerts.Items[0].ID
+	evidence := call(app.Client(), "GET", alertPath, "", session, 200)
+	var detail alertDetail
+	if err := json.NewDecoder(evidence.Body).Decode(&detail); err != nil || detail.SourceID != "graph-failure" ||
+		!strings.Contains(detail.Raw, "50126") || strings.Contains(detail.Raw, "excluded@example.invalid") {
+		t.Fatalf("unexpected Entra evidence: %+v, %v", detail, err)
+	}
+	opened := call(app.Client(), "POST", alertPath+"/case", "{}", session, 201)
+	var c caseRow
+	if err := json.NewDecoder(opened.Body).Decode(&c); err != nil {
+		t.Fatal(err)
+	}
+	call(app.Client(), "PATCH", path+"/cases/"+c.ID, `{"status":"benign","note":"Reviewed Entra fixture","revision":1}`, session, 200)
+	call(app.Client(), "POST", app.URL+"/auth/logout", "", session, 200)
+	call(app.Client(), "GET", path+"/alerts", "", session, 401)
+}

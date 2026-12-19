@@ -83,8 +83,12 @@ func run() error {
 		return fmt.Errorf("rules: %w", err)
 	}
 	proxySecret := os.Getenv("OMNITRIX_PROXY_SECRET")
-	if len(proxySecret) < 32 || os.Getenv("DATABASE_URL") == "" {
-		return errors.New("set DATABASE_URL and an OMNITRIX_PROXY_SECRET of at least 32 characters")
+	issuer := os.Getenv("OMNITRIX_OIDC_ISSUER")
+	if os.Getenv("DATABASE_URL") == "" || (issuer == "" && len(proxySecret) < 32) {
+		return errors.New("set DATABASE_URL and configure OIDC or a trusted identity proxy")
+	}
+	if issuer == "" && (os.Getenv("OMNITRIX_PUBLIC_ORIGIN") != "" || os.Getenv("OMNITRIX_OIDC_CLIENT_ID") != "" || os.Getenv("OMNITRIX_OIDC_CLIENT_SECRET") != "") {
+		return errors.New("incomplete OIDC configuration")
 	}
 	web := env("OMNITRIX_WEB", "web/dist")
 	if _, err := os.Stat(filepath.Join(web, "index.html")); err != nil {
@@ -109,6 +113,15 @@ func run() error {
 	}
 	defer pool.Close()
 	s := server{db: store{pool}, config: cfg, proxySecret: proxySecret}
+	if issuer != "" {
+		identityCtx, done := context.WithTimeout(ctx, 10*time.Second)
+		defer done()
+		s.identity, err = newIdentityGateway(identityCtx, &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect},
+			issuer, os.Getenv("OMNITRIX_PUBLIC_ORIGIN"), os.Getenv("OMNITRIX_OIDC_CLIENT_ID"), os.Getenv("OMNITRIX_OIDC_CLIENT_SECRET"), cfg)
+		if err != nil {
+			return err
+		}
+	}
 	if err := s.db.validateRole(connectCtx); err != nil {
 		return err
 	}

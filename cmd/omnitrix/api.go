@@ -18,12 +18,14 @@ type server struct {
 	db          store
 	config      configuration
 	proxySecret string
+	identity    *identityGateway
 }
 
 type session struct {
-	Subject string `json:"subject"`
-	Tenant  string `json:"tenant"`
-	Role    string `json:"role"`
+	Subject    string `json:"subject"`
+	Tenant     string `json:"tenant"`
+	Role       string `json:"role"`
+	NativeOIDC bool   `json:"native_oidc,omitempty"`
 }
 
 func reply(w http.ResponseWriter, status int, data any) {
@@ -50,6 +52,11 @@ func dbError(w http.ResponseWriter, err error) {
 
 func (s server) routes(static http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	if s.identity != nil {
+		mux.HandleFunc("GET /auth/login", s.identity.login)
+		mux.HandleFunc("GET /auth/callback", s.identity.callback)
+		mux.HandleFunc("POST /auth/logout", s.identity.logout)
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -86,6 +93,9 @@ func (s server) routes(static http.Handler) http.Handler {
 }
 
 func (s server) subject(r *http.Request) string {
+	if s.identity != nil {
+		return s.identity.subject(r)
+	}
 	subjects := r.Header.Values("X-Omnitrix-Subject")
 	secrets := r.Header.Values("X-Omnitrix-Proxy-Secret")
 	if s.proxySecret == "" || len(subjects) != 1 || len(secrets) != 1 ||
@@ -99,6 +109,10 @@ func (s server) session(w http.ResponseWriter, r *http.Request) {
 	subject := s.subject(r)
 	memberships := s.config.bySubject[subject]
 	if subject == "" {
+		if s.identity != nil {
+			reply(w, http.StatusUnauthorized, map[string]string{"error": "Sign in to Omnitrix.", "login_url": "/auth/login"})
+			return
+		}
 		problem(w, http.StatusUnauthorized, "Sign in through the identity gateway.")
 		return
 	}
@@ -108,7 +122,7 @@ func (s server) session(w http.ResponseWriter, r *http.Request) {
 	}
 	list := make([]session, 0, len(memberships))
 	for tenant, role := range memberships {
-		list = append(list, session{subject, tenant, role})
+		list = append(list, session{subject, tenant, role, s.identity != nil})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Tenant < list[j].Tenant })
 	reply(w, http.StatusOK, list)
@@ -136,7 +150,7 @@ func (s server) authorize(write bool, next func(http.ResponseWriter, *http.Reque
 			problem(w, http.StatusNotFound, "Record not found.")
 			return
 		}
-		next(w, r, session{subject, tenant, role})
+		next(w, r, session{subject, tenant, role, s.identity != nil})
 	}
 }
 

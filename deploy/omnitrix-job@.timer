@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule Omnitrix %i
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+RandomizedDelaySec=10s
+Unit=omnitrix-job@%i.service
+
+[Install]
+WantedBy=timers.target

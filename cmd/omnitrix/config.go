@@ -11,6 +11,8 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strings"
+	"unicode"
 )
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
@@ -85,7 +87,7 @@ func parseConfig(data []byte) (configuration, error) {
 	}
 	cfg.bySubject = make(map[string]map[string]string)
 	for _, entry := range cfg.Memberships {
-		if !identifier.MatchString(entry.Subject) || !tenants[entry.Tenant] || (entry.Role != "analyst" && entry.Role != "viewer") {
+		if entry.Subject == "" || len(entry.Subject) > 255 || strings.ContainsFunc(entry.Subject, unicode.IsControl) || !tenants[entry.Tenant] || (entry.Role != "analyst" && entry.Role != "viewer") {
 			return cfg, errors.New("invalid membership")
 		}
 		if cfg.bySubject[entry.Subject] == nil {
