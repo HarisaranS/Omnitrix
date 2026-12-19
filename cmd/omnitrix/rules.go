@@ -1,0 +1,152 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+type normalizedEvent struct {
+	SchemaVersion string `json:"schema_version"`
+	Time          int64  `json:"time"`
+	ClassUID      int    `json:"class_uid"`
+	ActivityID    *int   `json:"activity_id"`
+	StatusID      *int   `json:"status_id"`
+	Actor         string `json:"actor,omitempty"`
+	Message       string `json:"message,omitempty"`
+}
+
+func (event normalizedEvent) valid() bool {
+	return event.SchemaVersion == "1.3.0" &&
+		event.Time > 0 && event.Time <= 253402300799999 &&
+		event.ClassUID > 0 && event.ActivityID != nil && *event.ActivityID >= 0 &&
+		event.StatusID != nil && *event.StatusID >= 0 &&
+		len(event.Actor) <= 256 && len(event.Message) <= 4096 &&
+		!strings.ContainsRune(event.Actor, 0) && !strings.ContainsRune(event.Message, 0)
+}
+
+type selectionValue int
+
+func (value *selectionValue) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
+		return errors.New("selection values must be integers")
+	}
+	var number int
+	if err := node.Decode(&number); err != nil {
+		return err
+	}
+	*value = selectionValue(number)
+	return nil
+}
+
+type rule struct {
+	ID      string `yaml:"id"`
+	Title   string `yaml:"title"`
+	Level   string `yaml:"level"`
+	Version int    `yaml:"-"`
+	Source  struct {
+		Category string `yaml:"category"`
+	} `yaml:"logsource"`
+	Detection struct {
+		Condition string                     `yaml:"condition"`
+		Selection map[string]*selectionValue `yaml:"selection"`
+	} `yaml:"detection"`
+}
+
+func parseRule(data []byte, version int) (rule, error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	var parsed rule
+	if err := decoder.Decode(&parsed); err != nil {
+		return parsed, err
+	}
+	if err := decoder.Decode(new(yaml.Node)); err != io.EOF {
+		return parsed, errors.New("expected exactly one rule document")
+	}
+	if !uuidPattern.MatchString(parsed.ID) || strings.TrimSpace(parsed.Title) == "" || len(parsed.Title) > 200 ||
+		strings.ContainsRune(parsed.Title, 0) || version < 1 || version > 2147483647 ||
+		parsed.Source.Category != "authentication" || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
+		return parsed, errors.New("invalid or unsupported rule metadata, logsource or condition")
+	}
+	switch parsed.Level {
+	case "low", "medium", "high", "critical":
+	default:
+		return parsed, errors.New("unsupported severity")
+	}
+	for field, value := range parsed.Detection.Selection {
+		switch field {
+		case "class_uid", "activity_id", "status_id":
+			if value == nil || *value < 0 || (field == "class_uid" && *value != 3002) {
+				return parsed, fmt.Errorf("invalid selection value for %q", field)
+			}
+		default:
+			return parsed, fmt.Errorf("unsupported selection field %q", field)
+		}
+	}
+	parsed.Version = version
+	return parsed, nil
+}
+
+func loadRules(dir string) ([]rule, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.yml"))
+	if err != nil {
+		return nil, err
+	}
+	if len(paths) == 0 {
+		return nil, errors.New("no detection rules found")
+	}
+	var rules []rule
+	seen := map[string]bool{}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		versionFile, err := os.ReadFile(strings.TrimSuffix(path, ".yml") + ".version")
+		if err != nil {
+			return nil, err
+		}
+		version, err := strconv.Atoi(strings.TrimSpace(string(versionFile)))
+		if err != nil {
+			return nil, fmt.Errorf("%s: invalid rule version", path)
+		}
+		rule, err := parseRule(data, version)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if seen[rule.ID] {
+			return nil, fmt.Errorf("%s: duplicate rule ID", path)
+		}
+		seen[rule.ID] = true
+		rules = append(rules, rule)
+	}
+	return rules, nil
+}
+
+func (rule rule) matches(event normalizedEvent) bool {
+	if event.ClassUID != 3002 || event.ActivityID == nil || event.StatusID == nil {
+		return false
+	}
+	for field, value := range rule.Detection.Selection {
+		var actual int
+		switch field {
+		case "class_uid":
+			actual = event.ClassUID
+		case "activity_id":
+			actual = *event.ActivityID
+		case "status_id":
+			actual = *event.StatusID
+		}
+		if actual != int(*value) {
+			return false
+		}
+	}
+	return true
+}

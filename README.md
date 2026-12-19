@@ -1,5 +1,68 @@
 # Omnitrix
 
-Omnitrix is a proposed Security Operations Center platform for small teams, enterprise SOCs, and managed security providers. The first release focuses on reliable event intake, detections, and analyst investigations.
+Omnitrix is a Security Operations Center platform for small teams, enterprise SOCs, and managed security providers. The current implementation receives normalized events, evaluates versioned detections, and lets analysts investigate alerts and record case dispositions.
 
-This repository currently contains the [product blueprint](BLUEPRINT.md) and the [engineering review and release plan](ENGINEERING.md).
+See the [original product blueprint](BLUEPRINT.md) and the [engineering review and release plan](ENGINEERING.md).
+
+## Run the application
+
+Use PostgreSQL 16, Go 1.25 or later with current security patches, and Node.js 22. Run these SQL commands in a dedicated database as its migration administrator. Give the application role an authentication method suitable for your PostgreSQL deployment, such as a SCRAM password set via the interactive `psql` password prompt. The application role must have no additional role memberships.
+
+```sql
+CREATE ROLE omnitrix_app LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
+```
+
+```sh
+psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/001_initial.sql
+npm --prefix web ci
+npm --prefix web run build
+go build -trimpath -o omnitrix ./cmd/omnitrix
+cp config.example.json config.local.json
+```
+
+Replace the subject with the immutable subject emitted by a trusted identity gateway. Generate a random collector token with `openssl rand -hex 32` and use its SHA-256 hex digest in the config. Set `OMNITRIX_PROXY_SECRET` to a separate random secret shared with the gateway. Set `DATABASE_URL` to the restricted role's connection string and run `./omnitrix`. The app binds to `127.0.0.1:8080` by default. Optional settings are `OMNITRIX_CONFIG`, `OMNITRIX_RULES`, `OMNITRIX_WEB`, and `OMNITRIX_LISTEN`.
+
+### Identity gateway
+
+Serve the console and its analyst API on the same HTTPS origin through a gateway that authenticates users with a configured identity provider. Keep the Go listener private. Strip any incoming `X-Omnitrix-Subject` and `X-Omnitrix-Proxy-Secret` headers and inject them only after authentication. The subject must come from one trusted issuer or be namespaced by the gateway to avoid collisions. Forward only validated requests and apply request limits at the gateway. The dedicated collector endpoint uses bearer authentication and needs its own rate limits. Keep collector credentials and the gateway secret out of logs.
+
+Memberships are configured per tenant. An analyst can open and update cases. A viewer can read queues, cases, and evidence. Configuration and rule changes take effect on process restart. A single shared PostgreSQL deployment provides row isolation for these profiles. The database role is trusted to set transaction scope, so keep it private to the application.
+
+### Submit an event
+
+```sh
+curl --fail-with-body https://soc.example.net/api/v1/ingest/events \
+  -H "Authorization: Bearer $COLLECTOR_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"records":[{"id":"idp-123","event":{"schema_version":"1.3.0","time":1760000000000,"class_uid":3002,"activity_id":1,"status_id":2},"raw":{"message":"Failed sign-in"}}]}'
+```
+
+The first normalized schema is an [OCSF 1.3.0](https://schema.ocsf.io/1.3.0/classes/authentication)-aligned subset with a Unix timestamp in milliseconds and required numeric class, activity and status IDs. The collector supplies mapped values. It may include bounded `actor` and `message` strings and a separate optional raw JSON value. Each request accepts at most 100 records and 1 MiB. Successful batches return indexed `accepted`, `duplicate`, `conflict`, or `invalid` results. Reuse the same record ID and raw bytes on retries. If the request times out or returns 503, retry the batch. The queue and event data share one durable PostgreSQL transaction. Ensure `fsync` is enabled and provision durable storage in the database deployment.
+
+Rules are loaded from `rules/*.yml` with an adjacent `.version` file. This release supports the Sigma authentication logsource with a single AND selection on numeric `class_uid`, `activity_id`, and `status_id` equality. Unsupported operators or conditions fail startup. Increment the version when a rule's behavior changes. Publish one rule set across all workers before restarting processing. Queued events use the rule set available when they are processed.
+
+### Verify
+
+Use a disposable PostgreSQL database with the migration applied and `OMNITRIX_TEST_DATABASE` set to the app role's connection string. The flow tests create uniquely named fixtures and leave them in that database. Unit tests can also be run without PostgreSQL.
+
+```sh
+go test -race -count=1 ./...
+go build -trimpath -o omnitrix ./cmd/omnitrix
+cd web
+npx playwright install chromium
+OMNITRIX_BINARY=../omnitrix npm run test:e2e
+```
+
+The browser test supplies synthetic gateway headers and checks the built UI with the actual API and worker. Set `OMNITRIX_CHROME` to use an installed Chromium executable.
+
+To run the pilot workload against the disposable database, use:
+
+```sh
+OMNITRIX_RUN_LOAD=1 go test -timeout 14m -count=1 -v -run '^TestPilotLoad$' ./cmd/omnitrix
+```
+
+The workload sends 100 events/s for one minute and 500 events/s for ten minutes with approximately 1 KB records, a 10% high-severity rule match rate, and 20 concurrent analyst sessions alternating between the alert queue and case details. It checks accepted counts, detection counts, and p95 latency. Record the infrastructure and workload assumptions with any reported results.
+
+## Release status
+
+The first workflow is suitable for local verification and pilot development. Before a shared production deployment, qualify the actual identity gateway, run the workload and restore gates in [ENGINEERING.md](ENGINEERING.md), and provision external audit retention, operational monitoring, and source-specific connectors. Audit entries are append-only for the application role in PostgreSQL. The application preserves raw evidence as text when serving it to the console, including numeric values that would otherwise lose precision in a browser.

@@ -1,0 +1,151 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func errorType(err error) string {
+	return fmt.Sprintf("%T", err)
+}
+
+func env(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func (s server) worker(ctx context.Context, rules []rule) {
+	for ctx.Err() == nil {
+		busy := false
+		for _, tenant := range s.config.Tenants {
+			if ctx.Err() != nil {
+				return
+			}
+			taskCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			count, err := s.db.process(taskCtx, tenant, rules)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.Error("detection batch failed", "tenant", tenant, "type", errorType(err))
+			}
+			busy = busy || (err == nil && count > 0)
+		}
+		if !busy {
+			select {
+			case <-ctx.Done():
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}
+}
+
+func (s store) validateRole(ctx context.Context) error {
+	var unsafe bool
+	err := s.pool.QueryRow(ctx, `SELECT current_user <> 'omnitrix_app' OR rolsuper OR rolbypassrls OR rolinherit OR
+        EXISTS (SELECT FROM pg_auth_members WHERE member = pg_roles.oid)
+        FROM pg_roles WHERE rolname = current_user`).Scan(&unsafe)
+	if err != nil || unsafe {
+		return errors.New("connect using the restricted omnitrix_app database role")
+	}
+	var isolated bool
+	err = s.pool.QueryRow(ctx, `SELECT count(*) = 4 AND bool_and(relrowsecurity AND relforcerowsecurity AND
+		NOT pg_has_role(relowner, 'MEMBER')) FROM pg_class
+		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit')`).Scan(&isolated)
+	if err != nil || !isolated {
+		return errors.New("database migration or row isolation check failed")
+	}
+	var durable bool
+	err = s.pool.QueryRow(ctx, `SELECT current_setting('fsync') = 'on' AND current_setting('synchronous_commit') <> 'off'`).Scan(&durable)
+	if err != nil || !durable {
+		return errors.New("database durability check failed")
+	}
+	return nil
+}
+
+func run() error {
+	cfg, err := loadConfig(env("OMNITRIX_CONFIG", "config.local.json"))
+	if err != nil {
+		return fmt.Errorf("configuration: %w", err)
+	}
+	rules, err := loadRules(env("OMNITRIX_RULES", "rules"))
+	if err != nil {
+		return fmt.Errorf("rules: %w", err)
+	}
+	proxySecret := os.Getenv("OMNITRIX_PROXY_SECRET")
+	if len(proxySecret) < 32 || os.Getenv("DATABASE_URL") == "" {
+		return errors.New("set DATABASE_URL and an OMNITRIX_PROXY_SECRET of at least 32 characters")
+	}
+	web := env("OMNITRIX_WEB", "web/dist")
+	if _, err := os.Stat(filepath.Join(web, "index.html")); err != nil {
+		return errors.New("build the analyst console before launching")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	connectCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	poolConfig, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return errors.New("invalid database connection configuration")
+	}
+	poolConfig.MaxConns = 16
+	poolConfig.ConnConfig.RuntimeParams["statement_timeout"] = "5000"
+	poolConfig.ConnConfig.RuntimeParams["lock_timeout"] = "3000"
+	poolConfig.ConnConfig.RuntimeParams["synchronous_commit"] = "on"
+	pool, err := pgxpool.NewWithConfig(connectCtx, poolConfig)
+	if err != nil {
+		return errors.New("could not initialize database pool")
+	}
+	defer pool.Close()
+	s := server{db: store{pool}, config: cfg, proxySecret: proxySecret}
+	if err := s.db.validateRole(connectCtx); err != nil {
+		return err
+	}
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		s.worker(ctx, rules)
+	}()
+	httpServer := &http.Server{
+		Addr:              env("OMNITRIX_LISTEN", "127.0.0.1:8080"),
+		Handler:           http.TimeoutHandler(s.routes(http.FileServer(http.Dir(web))), 15*time.Second, "Request timed out. Retry safely."),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+	httpDone := make(chan error, 1)
+	go func() { httpDone <- httpServer.ListenAndServe() }()
+	slog.Info("Omnitrix started", "listen", httpServer.Addr)
+	select {
+	case err := <-httpDone:
+		stop()
+		<-workerDone
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := httpServer.Shutdown(shutdown)
+		<-workerDone
+		return err
+	}
+}
+
+func main() {
+	if err := run(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		slog.Error("Omnitrix stopped", "error", err)
+		os.Exit(1)
+	}
+}

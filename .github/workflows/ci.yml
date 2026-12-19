@@ -1,0 +1,62 @@
+name: Verify Omnitrix
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: omnitrix_test
+          POSTGRES_PASSWORD: ci-admin-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d omnitrix_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      OMNITRIX_TEST_DATABASE: postgres://omnitrix_app:ci-app-password@127.0.0.1:5432/omnitrix_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.x'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Apply schema
+        env:
+          PGPASSWORD: ci-admin-password
+        run: |
+          psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE omnitrix_app LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-app-password'"
+          psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql
+      - name: Test API, persistence and tenant boundaries
+        run: go test -race -count=1 ./...
+      - name: Build console and server
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          go build -trimpath -o "$RUNNER_TEMP/omnitrix" ./cmd/omnitrix
+      - name: Check dependencies
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+          npm --prefix web audit --audit-level=high
+      - name: Test analyst workflow in Chromium
+        env:
+          OMNITRIX_BINARY: ${{ runner.temp }}/omnitrix
+        run: |
+          cd web
+          npx playwright install --with-deps chromium
+          npm run test:e2e

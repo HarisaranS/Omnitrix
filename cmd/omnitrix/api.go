@@ -1,0 +1,417 @@
+package main
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"mime"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type server struct {
+	db          store
+	config      configuration
+	proxySecret string
+}
+
+type session struct {
+	Subject string `json:"subject"`
+	Tenant  string `json:"tenant"`
+	Role    string `json:"role"`
+}
+
+func reply(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		slog.Debug("response interrupted")
+	}
+}
+
+func problem(w http.ResponseWriter, status int, message string) {
+	reply(w, status, map[string]string{"error": message})
+}
+
+func dbError(w http.ResponseWriter, err error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		problem(w, http.StatusNotFound, "Record not found.")
+		return
+	}
+	// Database error detail can contain event content. Keep it out of operational logs.
+	slog.Error("database request failed", "type", errorType(err))
+	problem(w, http.StatusServiceUnavailable, "Storage is temporarily unavailable.")
+}
+
+func (s server) routes(static http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.db.pool.Ping(r.Context()); err != nil {
+			dbError(w, err)
+			return
+		}
+		reply(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+	mux.HandleFunc("POST /api/v1/ingest/events", s.ingest)
+	mux.HandleFunc("GET /api/v1/session", s.session)
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts", s.authorize(false, s.alerts))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}", s.authorize(false, s.alert))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/alerts/{id}/case", s.authorize(true, s.openCase))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases", s.authorize(false, s.cases))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}", s.authorize(false, s.caseDetail))
+	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/cases/{id}", s.authorize(true, s.updateCase))
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusNotFound, "Endpoint not found.")
+	})
+	mux.Handle("GET /{$}", static)
+	mux.HandleFunc("GET /assets/{asset}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		static.ServeHTTP(w, r)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (s server) subject(r *http.Request) string {
+	subjects := r.Header.Values("X-Omnitrix-Subject")
+	secrets := r.Header.Values("X-Omnitrix-Proxy-Secret")
+	if s.proxySecret == "" || len(subjects) != 1 || len(secrets) != 1 ||
+		subtle.ConstantTimeCompare([]byte(secrets[0]), []byte(s.proxySecret)) != 1 {
+		return ""
+	}
+	return subjects[0]
+}
+
+func (s server) session(w http.ResponseWriter, r *http.Request) {
+	subject := s.subject(r)
+	memberships := s.config.bySubject[subject]
+	if subject == "" {
+		problem(w, http.StatusUnauthorized, "Sign in through the identity gateway.")
+		return
+	}
+	if len(memberships) == 0 {
+		problem(w, http.StatusForbidden, "No tenant membership is assigned.")
+		return
+	}
+	list := make([]session, 0, len(memberships))
+	for tenant, role := range memberships {
+		list = append(list, session{subject, tenant, role})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Tenant < list[j].Tenant })
+	reply(w, http.StatusOK, list)
+}
+
+func (s server) authorize(write bool, next func(http.ResponseWriter, *http.Request, session)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		subject := s.subject(r)
+		if subject == "" {
+			problem(w, http.StatusUnauthorized, "Sign in through the identity gateway.")
+			return
+		}
+		tenant := r.PathValue("tenant")
+		role := s.config.bySubject[subject][tenant]
+		if role == "" || (write && role != "analyst") {
+			problem(w, http.StatusForbidden, "Your membership does not permit this request.")
+			return
+		}
+		// A cross-origin browser cannot send this header without a successful preflight.
+		if write && r.Header.Get("X-Omnitrix-Request") != "analyst-console" {
+			problem(w, http.StatusForbidden, "Missing analyst request header.")
+			return
+		}
+		if id := r.PathValue("id"); id != "" && !uuidPattern.MatchString(id) {
+			problem(w, http.StatusNotFound, "Record not found.")
+			return
+		}
+		next(w, r, session{subject, tenant, role})
+	}
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || contentType != "application/json" {
+		problem(w, http.StatusUnsupportedMediaType, "Use application/json.")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	if err := decodeStrict(r.Body, dst); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			problem(w, http.StatusRequestEntityTooLarge, "Request exceeds the size limit.")
+		} else {
+			problem(w, http.StatusBadRequest, "Invalid JSON request.")
+		}
+		return false
+	}
+	return true
+}
+
+func (s server) ingest(w http.ResponseWriter, r *http.Request) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || len(token) < 32 || len(token) > 256 || len(r.Header.Values("Authorization")) != 1 {
+		problem(w, http.StatusUnauthorized, "Invalid collector credential.")
+		return
+	}
+	collector, ok := s.config.byDigest[sha256.Sum256([]byte(token))]
+	if !ok {
+		problem(w, http.StatusUnauthorized, "Invalid collector credential.")
+		return
+	}
+	var input struct {
+		Records []json.RawMessage `json:"records"`
+	}
+	if !readJSON(w, r, 1<<20, &input) {
+		return
+	}
+	if len(input.Records) == 0 || len(input.Records) > 100 {
+		problem(w, http.StatusBadRequest, "Send between 1 and 100 records per batch.")
+		return
+	}
+	results, err := s.db.ingest(r.Context(), collector, input.Records)
+	if errors.Is(err, errBacklog) {
+		w.Header().Set("Retry-After", "5")
+		problem(w, http.StatusServiceUnavailable, "Tenant backlog is full. Retry the batch.")
+		return
+	}
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, results)
+}
+
+type page[T any] struct {
+	Items []T    `json:"items"`
+	Next  string `json:"next,omitempty"`
+}
+
+const pageSize = 50
+
+func cursor(w http.ResponseWriter, r *http.Request) (string, bool) {
+	after := r.URL.Query().Get("after")
+	if after != "" && !uuidPattern.MatchString(after) {
+		problem(w, http.StatusBadRequest, "Invalid pagination cursor.")
+		return "", false
+	}
+	return after, true
+}
+
+func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
+	after, ok := cursor(w, r)
+	if !ok {
+		return
+	}
+	result := page[alertRow]{Items: []alertRow{}}
+	ctx := r.Context()
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT a.id::text, a.title, a.severity, c.id::text, a.created_at, a.rule_id::text, a.rule_version
+			FROM omnitrix.alerts a LEFT JOIN omnitrix.cases c ON (a.tenant, a.id) = (c.tenant, c.alert_id)
+			WHERE a.tenant = $1 AND ($2 = '' OR (a.created_at, a.id) <
+				(SELECT created_at, id FROM omnitrix.alerts WHERE tenant = $1 AND id = nullif($2, '')::uuid))
+			ORDER BY a.created_at DESC, a.id DESC LIMIT $3`, p.Tenant, after, pageSize+1)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var item alertRow
+			if err := rows.Scan(&item.ID, &item.Title, &item.Severity, &item.CaseID, &item.CreatedAt, &item.RuleID, &item.RuleVersion); err != nil {
+				return err
+			}
+			result.Items = append(result.Items, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	if len(result.Items) > pageSize {
+		result.Next = result.Items[pageSize-1].ID
+		result.Items = result.Items[:pageSize]
+	}
+	reply(w, http.StatusOK, result)
+}
+
+func (s server) alert(w http.ResponseWriter, r *http.Request, p session) {
+	var item alertDetail
+	ctx := r.Context()
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		var raw []byte
+		err := tx.QueryRow(ctx, `SELECT a.id::text, a.title, a.severity, c.id::text, a.created_at, a.rule_id::text, a.rule_version,
+			e.id::text, e.source, e.source_event_id, e.received_at, e.normalized, e.raw
+			FROM omnitrix.alerts a
+			JOIN omnitrix.events e ON (a.tenant, a.event_id) = (e.tenant, e.id)
+			LEFT JOIN omnitrix.cases c ON (a.tenant, a.id) = (c.tenant, c.alert_id)
+			WHERE a.tenant = $1 AND a.id = $2`, p.Tenant, r.PathValue("id")).
+			Scan(&item.ID, &item.Title, &item.Severity, &item.CaseID, &item.CreatedAt, &item.RuleID, &item.RuleVersion,
+				&item.EventID, &item.Source, &item.SourceID, &item.ReceivedAt, &item.Event, &raw)
+		if err != nil {
+			return err
+		}
+		item.Raw = string(raw)
+		return audit(ctx, tx, p.Tenant, "user:"+p.Subject, "evidence.read", item.EventID, map[string]string{"alert_id": item.ID})
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, item)
+}
+
+const caseSelect = `SELECT c.id::text, c.alert_id::text, a.title, a.severity, c.status, c.note, c.revision, c.updated_at
+	FROM omnitrix.cases c JOIN omnitrix.alerts a ON (c.tenant, c.alert_id) = (a.tenant, a.id)`
+
+func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
+	after, ok := cursor(w, r)
+	if !ok {
+		return
+	}
+	result := page[caseRow]{Items: []caseRow{}}
+	ctx := r.Context()
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, caseSelect+` WHERE c.tenant = $1 AND ($2 = '' OR (c.created_at, c.id) <
+			(SELECT created_at, id FROM omnitrix.cases WHERE tenant = $1 AND id = nullif($2, '')::uuid))
+			ORDER BY c.created_at DESC, c.id DESC LIMIT $3`, p.Tenant, after, pageSize+1)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			item, err := scanCase(rows)
+			if err != nil {
+				return err
+			}
+			result.Items = append(result.Items, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	if len(result.Items) > pageSize {
+		result.Next = result.Items[pageSize-1].ID
+		result.Items = result.Items[:pageSize]
+	}
+	reply(w, http.StatusOK, result)
+}
+
+func (s server) caseDetail(w http.ResponseWriter, r *http.Request, p session) {
+	var item caseRow
+	ctx := r.Context()
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		var err error
+		item, err = scanCase(tx.QueryRow(ctx, caseSelect+" WHERE c.tenant = $1 AND c.id = $2", p.Tenant, r.PathValue("id")))
+		return err
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, item)
+}
+
+func (s server) openCase(w http.ResponseWriter, r *http.Request, p session) {
+	var input struct{}
+	if !readJSON(w, r, 256, &input) {
+		return
+	}
+	var item caseRow
+	status := http.StatusOK
+	alertID := r.PathValue("id")
+	ctx := r.Context()
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `INSERT INTO omnitrix.cases (tenant, alert_id)
+			SELECT tenant, id FROM omnitrix.alerts WHERE tenant = $1 AND id = $2
+			ON CONFLICT (tenant, alert_id) DO NOTHING`, p.Tenant, alertID)
+		if err != nil {
+			return err
+		}
+		item, err = scanCase(tx.QueryRow(ctx, caseSelect+" WHERE c.tenant = $1 AND c.alert_id = $2", p.Tenant, alertID))
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		status = http.StatusCreated
+		return audit(ctx, tx, p.Tenant, "user:"+p.Subject, "case.opened", item.ID, map[string]string{"alert_id": alertID})
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, status, item)
+}
+
+var errRevision = errors.New("case revision changed")
+
+func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
+	var input struct {
+		Status   string `json:"status"`
+		Note     string `json:"note"`
+		Revision int    `json:"revision"`
+	}
+	if !readJSON(w, r, 32<<10, &input) {
+		return
+	}
+	switch input.Status {
+	case "open", "investigating", "confirmed", "benign":
+	default:
+		problem(w, http.StatusBadRequest, "Invalid case status.")
+		return
+	}
+	if input.Revision < 1 || input.Revision >= 2147483647 || len([]rune(input.Note)) > 4000 || strings.ContainsRune(input.Note, 0) ||
+		((input.Status == "confirmed" || input.Status == "benign") && strings.TrimSpace(input.Note) == "") {
+		problem(w, http.StatusBadRequest, "A valid revision and disposition note are required.")
+		return
+	}
+	var item caseRow
+	id := r.PathValue("id")
+	ctx := r.Context()
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		var previous string
+		var revision int
+		err := tx.QueryRow(ctx, `SELECT status, revision FROM omnitrix.cases WHERE tenant = $1 AND id = $2 FOR UPDATE`,
+			p.Tenant, id).Scan(&previous, &revision)
+		if err != nil {
+			return err
+		}
+		if revision != input.Revision {
+			return errRevision
+		}
+		_, err = tx.Exec(ctx, `UPDATE omnitrix.cases
+			SET status = $3, note = $4, revision = revision + 1, updated_at = clock_timestamp()
+			WHERE tenant = $1 AND id = $2`, p.Tenant, id, input.Status, input.Note)
+		if err != nil {
+			return err
+		}
+		item, err = scanCase(tx.QueryRow(ctx, caseSelect+" WHERE c.tenant = $1 AND c.id = $2", p.Tenant, id))
+		if err != nil {
+			return err
+		}
+		return audit(ctx, tx, p.Tenant, "user:"+p.Subject, "case.updated", id, map[string]any{
+			"previous_status": previous, "status": item.Status, "revision": item.Revision,
+		})
+	})
+	if errors.Is(err, errRevision) {
+		problem(w, http.StatusConflict, "This case changed. Reload it before saving.")
+		return
+	}
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, item)
+}

@@ -1,0 +1,13 @@
+{
+  "tenants": ["example"],
+  "collectors": [
+    {
+      "tenant": "example",
+      "source": "identity",
+      "sha256": "REPLACE_WITH_THE_HEX_SHA256_OF_A_RANDOM_COLLECTOR_TOKEN"
+    }
+  ],
+  "memberships": [
+    { "subject": "example-subject", "tenant": "example", "role": "analyst" }
+  ]
+}

@@ -1,0 +1,11 @@
+title: Failed sign-in
+id: 819439c8-8be0-4d61-8616-b305f7215ab2
+logsource:
+  category: authentication
+detection:
+  selection:
+    class_uid: 3002
+    activity_id: 1
+    status_id: 2
+  condition: selection
+level: medium
