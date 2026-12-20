@@ -22,7 +22,7 @@ func TestCollectWindow(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	var mu sync.Mutex
 	var graphCalls int
-	var wrongTenant bool
+	var wrongTenant, denied bool
 	var intakeIDs []string
 	var states []collector.Report
 	var graphOrigin string
@@ -37,6 +37,10 @@ func TestCollectWindow(t *testing.T) {
 			t.Error("missing Graph endpoint or filter")
 		}
 		graphCalls++
+		if denied {
+			http.Error(w, "provider error detail", http.StatusForbidden)
+			return
+		}
 		if graphCalls == 1 {
 			w.Header().Set("Retry-After", "1")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -109,6 +113,12 @@ func TestCollectWindow(t *testing.T) {
 	if err = CollectWindow(context.Background(), c, state, now.Add(2*time.Minute)); err == nil || err.Error() != "defender_tenant" {
 		t.Fatalf("expected tenant mismatch, got %v", err)
 	}
+	mu.Lock()
+	denied = true
+	mu.Unlock()
+	if err = CollectWindow(context.Background(), c, state, now.Add(3*time.Minute)); err == nil || err.Error() != "defender_access" {
+		t.Fatalf("expected Defender permission denial, got %v", err)
+	}
 	after, err := os.ReadFile(state)
 	if err != nil || string(after) != string(checkpoint) {
 		t.Fatalf("checkpoint advanced on rejected tenant: %q, %v", after, err)
@@ -123,6 +133,7 @@ func TestCollectWindow(t *testing.T) {
 		{State: "healthy", Attempt: 2},
 		{State: "healthy", Attempt: 1},
 		{State: "error", ErrorCode: "defender_tenant", Attempt: 1},
+		{State: "error", ErrorCode: "defender_access", Attempt: 1},
 	}
 	if !reflect.DeepEqual(states, want) {
 		t.Fatalf("health reports: got %+v, want %+v", states, want)

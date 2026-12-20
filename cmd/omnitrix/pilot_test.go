@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,7 +274,13 @@ func TestPilotIdentityFlow(t *testing.T) {
 
 	now := time.Now().UTC()
 	var graphServer *httptest.Server
+	var graphDenied atomic.Bool
+	graphDenied.Store(true)
 	graphServer = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if graphDenied.Load() {
+			http.Error(w, "provider error detail", http.StatusForbidden)
+			return
+		}
 		if r.URL.Path != "/v1.0/auditLogs/signIns" || !strings.Contains(r.URL.Query().Get("$filter"), "createdDateTime") {
 			http.Error(w, "bad Graph query", 400)
 			return
@@ -296,11 +304,37 @@ func TestPilotIdentityFlow(t *testing.T) {
 	connector := entra.Connector{Graph: graphServer.Client(), Intake: app.Client(), Endpoint: endpoint,
 		IntakeURL: app.URL + "/api/v1/ingest/events", IntakeToken: token}
 	checkpoint := filepath.Join(t.TempDir(), "checkpoint")
+	if err := entra.CollectWindow(ctx, connector, checkpoint, now); err == nil || err.Error() != "entra_access" {
+		t.Fatalf("expected Entra permission denial, got %v", err)
+	}
+	if _, err := os.Stat(checkpoint); !os.IsNotExist(err) {
+		t.Fatalf("permission denial must not advance the checkpoint: %v", err)
+	}
+	assertPoll := func(expectedState, expectedCode string) {
+		t.Helper()
+		err := s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+			var state, code string
+			if err := tx.QueryRow(ctx, `SELECT state, coalesce(error_code,'') FROM omnitrix.collector_health
+				WHERE tenant=$1 AND source='entra'`, tenant).Scan(&state, &code); err != nil {
+				return err
+			}
+			if state != expectedState || code != expectedCode {
+				return fmt.Errorf("unexpected poll status: %q %q", state, code)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertPoll("error", "entra_access")
+	graphDenied.Store(false)
 	for range 2 {
 		if err := entra.CollectWindow(ctx, connector, checkpoint, now); err != nil {
 			t.Fatal(err)
 		}
 	}
+	assertPoll("healthy", "")
 	if err := collectorprotocol.Send(ctx, app.Client(), connector.IntakeURL, cloudToken, []collectorprotocol.Record[map[string]string]{{
 		ID: "aws-api-event", Normalized: map[string]any{"schema_version": "1.3.0", "time": now.Add(-9 * time.Minute).UnixMilli(),
 			"class_uid": 6003, "activity_id": 0, "status_id": 1, "actor": cloudActor, "message": "iam.amazonaws.com ListRoles"},

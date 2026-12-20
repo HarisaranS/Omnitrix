@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/HarisaranS/Omnitrix/internal/collector"
+	"golang.org/x/oauth2"
 )
 
 var eventID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
@@ -26,6 +27,24 @@ type signIn struct {
 	Status    struct {
 		ErrorCode *int `json:"errorCode"`
 	} `json:"status"`
+}
+
+type pollError string
+
+func (e pollError) Error() string { return string(e) }
+
+func graphFailure(status int) pollError {
+	switch status {
+	case 400, 401, 403:
+		return "entra_access"
+	case 429:
+		return "entra_throttled"
+	default:
+		if status >= 500 || status == 408 {
+			return "entra_unavailable"
+		}
+		return "entra_response"
+	}
 }
 
 type Connector struct {
@@ -56,7 +75,11 @@ func (c Connector) collect(ctx context.Context, since, until time.Time) (int, er
 		}
 		response, err := c.Graph.Do(req)
 		if err != nil {
-			return delivered, errors.New("Graph connection failed")
+			var oauth *oauth2.RetrieveError
+			if errors.As(err, &oauth) && oauth.Response != nil {
+				return delivered, graphFailure(oauth.Response.StatusCode)
+			}
+			return delivered, pollError("entra_unavailable")
 		}
 		var page struct {
 			Events *[]signIn `json:"value"`
@@ -64,7 +87,7 @@ func (c Connector) collect(ctx context.Context, since, until time.Time) (int, er
 		}
 		if response.StatusCode != http.StatusOK {
 			response.Body.Close()
-			return delivered, fmt.Errorf("Graph returned HTTP %d; window will be retried on the next run", response.StatusCode)
+			return delivered, graphFailure(response.StatusCode)
 		}
 		err = json.NewDecoder(io.LimitReader(response.Body, 16<<20)).Decode(&page)
 		response.Body.Close()
@@ -96,7 +119,11 @@ func (c Connector) collect(ctx context.Context, since, until time.Time) (int, er
 				})
 			}
 			if err := collector.Send(ctx, c.Intake, c.IntakeURL, c.IntakeToken, records); err != nil {
-				return delivered, err
+				var status collector.HTTPError
+				if errors.Is(err, collector.ErrRejected) || (errors.As(err, &status) && status < 500 && status != 429 && status != 408) {
+					return delivered, pollError("intake_rejected")
+				}
+				return delivered, pollError("intake_unavailable")
 			}
 			delivered += len(records)
 		}
@@ -114,6 +141,25 @@ func (c Connector) collect(ctx context.Context, since, until time.Time) (int, er
 }
 
 func CollectWindow(ctx context.Context, c Connector, state string, now time.Time) error {
+	target, err := url.Parse(c.IntakeURL)
+	if err != nil {
+		return err
+	}
+	target.Path, target.RawPath = "/api/v1/ingest/status", ""
+	report := func(state, code string) error {
+		return collector.SendReport(ctx, c.Intake, target.String(), c.IntakeToken, collector.Report{State: state, ErrorCode: code, Attempt: 1})
+	}
+	err = collectWindow(ctx, c, state, now)
+	if err == nil {
+		return report("healthy", "")
+	}
+	code := pollError("entra_response")
+	_ = errors.As(err, &code)
+	_ = report("error", string(code))
+	return err
+}
+
+func collectWindow(ctx context.Context, c Connector, state string, now time.Time) error {
 	lock, err := collector.LockCheckpoint(state)
 	if err != nil {
 		return err
@@ -124,7 +170,7 @@ func CollectWindow(ctx context.Context, c Connector, state string, now time.Time
 	if data, err := os.ReadFile(state); err == nil {
 		cursor, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
 		if err != nil || cursor.After(latest) {
-			return errors.New("checkpoint is invalid or ahead of the collection clock")
+			return pollError("checkpoint")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -138,7 +184,7 @@ func CollectWindow(ctx context.Context, c Connector, state string, now time.Time
 		return err
 	}
 	if err := collector.SaveCheckpoint(state, until); err != nil {
-		return err
+		return pollError("checkpoint")
 	}
 	log.Printf("Entra window delivered %d records through %s", count, until.Format(time.RFC3339))
 	return nil

@@ -24,3 +24,11 @@ Send telemetry to `POST /api/v1/ingest/events` over HTTPS with the collector tok
 ## Verify the pipeline
 
 Use **Verify pipeline → Send pipeline test**. This queues a synthetic failed sign-in on the reserved `onboarding-test` source. The standard intake stores it, the detection worker evaluates it, and the failed-sign-in rule produces an ordinary alert. The test panel links to the stored event and alert. Search for **Omnitrix onboarding test** in Events. Repeated requests in the same minute reuse the test event. Send actual telemetry from the configured runner to verify its credentials, provider access, and source freshness.
+
+## Verify a provider connector
+
+In **Setup → Connectors**, choose Entra, CloudTrail, or Defender and follow its provider permission guidance. Register a source and save its one-time collector token in the secret manager. Keep provider credentials on the collector runner. The secret reference in Omnitrix identifies where the runner should obtain its collector token. Configure and start the corresponding runner using the [Entra](PILOT.md), [CloudTrail](CLOUDTRAIL.md), or [Defender](DEFENDER.md) deployment guide.
+
+Run one scheduled poll, then select **Refresh connector verification**. The runner checks provider access by making the actual collection request with its configured credentials. A successful empty poll confirms the polling path, while **Waiting for first event** remains until Omnitrix durably accepts telemetry. A failed poll reports a bounded error category. Cross-check recurring failures and last successful collection in **Operations**. Omnitrix does not start jobs or retrieve provider credentials from the secret reference.
+
+Open **First retained event** to inspect the underlying data. If that event matched a rule, **Alert from first event** opens its alert once detection finishes. For an approved provider test event expected to match a rule, verify detection from the corresponding event even if the first retained event was ordinary activity. Both links reflect retained data and may change after retention removes older events. The pipeline test in Setup remains available as a separate synthetic check.

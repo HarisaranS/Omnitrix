@@ -119,7 +119,8 @@ func (r Report) Valid() bool {
 		return false
 	}
 	switch r.ErrorCode {
-	case "defender_unavailable", "defender_throttled", "defender_access", "defender_response", "defender_tenant",
+	case "entra_access", "entra_throttled", "entra_unavailable", "entra_response",
+		"defender_unavailable", "defender_throttled", "defender_access", "defender_response", "defender_tenant",
 		"aws_unavailable", "aws_throttled", "aws_access", "aws_response", "intake_unavailable", "intake_rejected", "checkpoint":
 		return true
 	default:

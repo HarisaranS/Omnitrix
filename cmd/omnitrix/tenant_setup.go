@@ -48,13 +48,19 @@ type setupMember struct {
 }
 
 type setupCollector struct {
-	Source         string `json:"source"`
-	Provider       string `json:"provider"`
-	Reference      string `json:"secret_ref,omitempty"`
-	DefenderTenant string `json:"defender_tenant_id,omitempty"`
-	StaleMinutes   int    `json:"stale_after_minutes"`
-	Active         bool   `json:"active"`
-	Managed        bool   `json:"managed"`
+	Source         string     `json:"source"`
+	Provider       string     `json:"provider"`
+	Reference      string     `json:"secret_ref,omitempty"`
+	DefenderTenant string     `json:"defender_tenant_id,omitempty"`
+	StaleMinutes   int        `json:"stale_after_minutes"`
+	Active         bool       `json:"active"`
+	Managed        bool       `json:"managed"`
+	PollState      string     `json:"poll_state,omitempty"`
+	PollError      string     `json:"poll_error,omitempty"`
+	PollAt         *time.Time `json:"poll_at,omitempty"`
+	FirstEventID   *string    `json:"first_event_id,omitempty"`
+	FirstEventAt   *time.Time `json:"first_event_at,omitempty"`
+	FirstAlertID   *string    `json:"first_event_alert_id,omitempty"`
 }
 
 type setupTest struct {
@@ -112,6 +118,38 @@ func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session
 				return err
 			}
 			result.Connectors = append(result.Connectors, item)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		names := make([]string, len(result.Connectors))
+		for i, item := range result.Connectors {
+			names[i] = item.Source
+		}
+		rows, err = tx.Query(ctx, `SELECT s.ordinality, coalesce(h.state,''), coalesce(h.error_code,''), h.reported_at,
+			e.id::text,e.received_at,
+			(SELECT a.id::text FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=e.id ORDER BY a.created_at,a.id LIMIT 1)
+			FROM unnest($2::text[]) WITH ORDINALITY s(source,ordinality)
+			LEFT JOIN omnitrix.collector_health h ON h.tenant=$1 AND h.source=s.source
+			LEFT JOIN LATERAL (
+				SELECT candidate.id,candidate.received_at FROM omnitrix.events candidate
+				WHERE candidate.tenant=$1 AND candidate.source=s.source
+				ORDER BY candidate.received_at,candidate.id LIMIT 1
+			) e ON true`, p.Tenant, names)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var index int
+			var status setupCollector
+			if err := rows.Scan(&index, &status.PollState, &status.PollError, &status.PollAt,
+				&status.FirstEventID, &status.FirstEventAt, &status.FirstAlertID); err != nil {
+				rows.Close()
+				return err
+			}
+			item := &result.Connectors[index-1]
+			item.PollState, item.PollError, item.PollAt = status.PollState, status.PollError, status.PollAt
+			item.FirstEventID, item.FirstEventAt, item.FirstAlertID = status.FirstEventID, status.FirstEventAt, status.FirstAlertID
 		}
 		if err := rows.Err(); err != nil {
 			return err

@@ -382,7 +382,10 @@ function NotificationInbox({ base, refresh, changed, openCase }: {
 type SetupMember = { subject: string; role: string; managed: boolean };
 type SetupConnector = {
   source: string; provider: string; defender_tenant_id?: string; secret_ref?: string; stale_after_minutes: number; active: boolean; managed: boolean;
+  poll_state?: ConnectorPollState; poll_error?: string; poll_at?: string;
+  first_event_id?: string; first_event_at?: string; first_event_alert_id?: string;
 };
+type ConnectorPollState = "healthy" | "retrying" | "error";
 type SetupState = {
   team: SetupMember[]; connectors: SetupConnector[];
   test?: { event_id: string; alert_id?: string; pending: boolean };
@@ -417,7 +420,7 @@ function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
       <button onClick={() => setStep("connectors")}>Continue to connectors</button>
     </>}
     {data && step === "connectors" && <>
-      <SetupConnectors path={path} connectors={data.connectors} changed={changed} />
+      <SetupConnectors tenant={tenant} path={path} connectors={data.connectors} changed={changed} />
       <button onClick={() => setStep("verify")}>Continue to verification</button>
     </>}
     {data && step === "verify" &&
@@ -461,8 +464,14 @@ function SetupTeam({ path, team, changed }: { path: string; team: SetupMember[];
   </>;
 }
 
-function SetupConnectors({ path, connectors, changed }: {
-  path: string; connectors: SetupConnector[]; changed: () => void;
+const providerSetup: Record<string, { binary: string; permission: string; guide: string }> = {
+  entra: { binary: "entra-connector", permission: "Grant the tenant-specific Entra application Microsoft Graph AuditLog.Read.All and administrator consent.", guide: "Entra deployment guide (deploy/PILOT.md)" },
+  cloudtrail: { binary: "cloudtrail-connector", permission: "Use an AWS workload role in the configured account with cloudtrail:LookupEvents. Select the Region containing the management events.", guide: "CloudTrail deployment guide (deploy/CLOUDTRAIL.md)" },
+  defender: { binary: "defender-connector", permission: "Grant the Microsoft tenant application Microsoft Graph SecurityAlert.Read.All and administrator consent.", guide: "Defender deployment guide (deploy/DEFENDER.md)" },
+};
+
+function SetupConnectors({ path, tenant, connectors, changed }: {
+  tenant: string; path: string; connectors: SetupConnector[]; changed: () => void;
 }) {
   const [credential, setCredential] = useState<{ source: string; token: string }>();
   const [editing, setEditing] = useState<SetupConnector>();
@@ -497,6 +506,7 @@ function SetupConnectors({ path, connectors, changed }: {
         </select></label>
         {providerChoice === "defender" && <label>Microsoft Entra tenant ID<input name="defender_tenant" required maxLength={36} /></label>}
       </>}
+      {!editing && providerSetup[providerChoice] && <p>{providerSetup[providerChoice].permission}</p>}
       <label>Secret reference<input name="reference" placeholder="secret://workspace/collector" defaultValue={editing?.secret_ref} required maxLength={209} /></label>
       <label>Stale after minutes<input name="freshness" type="number" min={1} max={10080} required defaultValue={editing?.stale_after_minutes ?? 60} /></label>
       <button disabled={busy}>{editing ? "Save connector settings" : "Register connector"}</button>
@@ -508,12 +518,22 @@ function SetupConnectors({ path, connectors, changed }: {
       <label>Collector token<input value={credential.token} readOnly autoComplete="off" spellCheck={false} /></label>
       <button onClick={() => setCredential(undefined)}>Hide token</button>
     </section>}
+    <button onClick={changed}>Refresh connector verification</button>
     <ul className="entity-events" aria-label="Workspace connectors">
       {connectors.map((item) => <li key={(item.managed ? "managed:" : "deployment:") + item.source}>
         <strong>{item.source} · {item.provider}</strong>
         <span>{item.active ? "Credential active" : "Credential revoked"} · Stale after {item.stale_after_minutes} minutes</span>
         {item.defender_tenant_id && <span>Microsoft tenant {item.defender_tenant_id}</span>}
         {item.secret_ref && <code>{item.secret_ref}</code>}
+        {item.active && providerSetup[item.provider] && <p>Configure the <code>{providerSetup[item.provider]?.binary}</code> job with the saved collector token and provider credentials. Run it once to check access, then schedule recurring collection. See {providerSetup[item.provider]?.guide}.</p>}
+        {item.poll_state ? <span>Last provider poll · {connectorStates[item.poll_state]}{item.poll_at && " · " + formatDate(item.poll_at)}
+          {item.poll_error && " · " + (connectorErrors[item.poll_error] ?? "Check the collector job")}
+        </span> : item.active && providerSetup[item.provider] && <span>Waiting for provider poll</span>}
+        {item.first_event_id ? <div className="form-actions">
+          <a href={evidenceURL(tenant, "event", item.first_event_id)}>First retained event</a>
+          {item.first_event_at && <time>{formatDate(item.first_event_at)}</time>}
+          {item.first_event_alert_id && <a href={evidenceURL(tenant, "alert", item.first_event_alert_id)}>Alert from first event</a>}
+        </div> : item.active && <span>Waiting for first event</span>}
         {item.managed && <div className="form-actions">
           <button disabled={busy} onClick={() => setEditing(item)}>Edit {item.source}</button>
           <button disabled={busy} onClick={() => void save("rotate", item.source)}>Rotate {item.source} token</button>
@@ -1048,6 +1068,10 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  entra_access: "Entra application credentials, permission, or consent need attention",
+  entra_throttled: "Microsoft Graph rate limit reached; the next scheduled poll will retry",
+  entra_unavailable: "Microsoft Graph is temporarily unavailable",
+  entra_response: "Microsoft Graph returned an unexpected sign-in response",
   defender_unavailable: "Microsoft Graph request unavailable",
   defender_throttled: "Microsoft Graph rate limit reached",
   defender_access: "Defender application credentials or permissions need attention",

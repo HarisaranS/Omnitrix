@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
 import { testSetup } from "./setup.mjs";
+import { testConnectorLifecycle } from "./connector-lifecycle.mjs";
 import { testCaseCoordination } from "./case-coordination.mjs";
 import { testDetections } from "./detections.mjs";
 import { awsActor, entraActor, testCloudTrail } from "./cloudtrail.mjs";
@@ -397,6 +398,7 @@ try {
   assert.equal(denied.status, 404);
   await cloudLink.click();
   await page.getByRole("button", { name: "View alert", exact: true }).waitFor();
+  await testConnectorLifecycle({ url, tenant, otherTenant, secret, page });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {
