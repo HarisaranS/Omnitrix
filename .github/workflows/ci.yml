@@ -45,7 +45,7 @@ jobs:
             -c "CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-archive-password'" \
             -c "CREATE DATABASE omnitrix_restore" \
             -c "CREATE DATABASE omnitrix_encrypted_restore"
-          psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql
+          psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql -f db/021_endpoint_timeline.sql
       - name: Test intake, OIDC, archive, response, Copilot, compliance and tenant boundaries
         run: go test -race -count=1 -p 1 ./...
       - name: Install PostgreSQL 16 backup clients
@@ -79,7 +79,7 @@ jobs:
         env:
           PGPASSWORD: ci-admin-password
           OMNITRIX_BACKUP_SOURCE: ci-source
-          OMNITRIX_BACKUP_SCHEMA_VERSION: "20"
+          OMNITRIX_BACKUP_SCHEMA_VERSION: "21"
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           export PGSERVICEFILE="$RUNNER_TEMP/omnitrix-pg-service.conf"

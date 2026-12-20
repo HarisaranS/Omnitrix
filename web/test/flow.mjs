@@ -28,6 +28,8 @@ const entraToken = randomBytes(32).toString("hex");
 const otherBrowserToken = randomBytes(32).toString("hex");
 const otherEntraToken = randomBytes(32).toString("hex");
 const secret = randomBytes(32).toString("hex");
+const foreignDefenderToken = randomBytes(32).toString("hex");
+const providerTenant = "7ae06694-2d9f-4e85-9a77-56306ac1111d";
 const config = join(temp, "config.json");
 
 let browser, app;
@@ -40,9 +42,13 @@ try {
       { tenant, source: "entra", sha256: createHash("sha256").update(entraToken).digest("hex") },
       { tenant: otherTenant, source: "browser-fixture", sha256: createHash("sha256").update(otherBrowserToken).digest("hex") },
       { tenant: otherTenant, source: "entra", sha256: createHash("sha256").update(otherEntraToken).digest("hex") },
+      { tenant: otherTenant, source: "defender-browser", defender_tenant_id: providerTenant,
+        sha256: createHash("sha256").update(foreignDefenderToken).digest("hex") },
     ],
     entities: [{ tenant, id: "pilot-analyst", aliases: [
       { source: "entra", actor: entraActor }, { source: "aws-cloudtrail", actor: awsActor },
+      { source: "defender-browser", device_id: "endpoint-01", provider_tenant_id: providerTenant },
+      { source: "defender-browser", device_id: "endpoint-02", provider_tenant_id: providerTenant },
     ] }],
     case_integrations: { case_origin: "https://soc.example.invalid", tenants: [{ tenant, jira: {
       site: "https://example.atlassian.net", cloud_id: "2a4485a8-02bf-44d7-b4ef-af330e9911c5",
@@ -312,21 +318,23 @@ try {
   await page.getByRole("button", { name: "Continue to connectors" }).click();
   await page.getByLabel("Source name").fill("defender-browser");
   await page.getByLabel("Connector type").selectOption("defender");
-  const providerTenant = "7ae06694-2d9f-4e85-9a77-56306ac1111d";
   await page.getByLabel("Microsoft Entra tenant ID").fill(providerTenant);
   await page.getByLabel("Secret reference").fill("secret://fixture/defender");
   await page.getByRole("button", { name: "Register connector" }).click();
   const defenderToken = await page.getByRole("textbox", { name: "Collector token", exact: true }).inputValue();
-  const sendEndpoint = async (id, providerTenantID, name, time) => {
+  const sendEndpoint = async (id, providerTenantID, name, time, {
+    token: endpointToken = defenderToken, finding = "mde-browser-alert", deviceIDs = ["endpoint-01", "endpoint-02"],
+    title = "Defender browser fixture",
+  } = {}) => {
     const response = await fetch(url + "/api/v1/ingest/events", {
       method: "POST",
-      headers: { Authorization: "Bearer " + defenderToken, "Content-Type": "application/json" },
+      headers: { Authorization: "Bearer " + endpointToken, "Content-Type": "application/json" },
       body: JSON.stringify({ records: [{ id, event: {
         schema_version: "1.3.0", time, class_uid: 2004, activity_id: 1, status_id: 1,
-        message: "Defender browser fixture", endpoint: {
-          alert_id: "mde-browser-alert", provider_tenant_id: providerTenantID, title: "Defender browser fixture",
+        message: title, endpoint: {
+          alert_id: finding, provider_tenant_id: providerTenantID, title,
           severity: "high", status: "new", updated_at: new Date(time).toISOString(),
-          devices: [{ id: "endpoint-01", name, platform: "Windows" }],
+          devices: deviceIDs.map((id, index) => ({ id, name: index === 0 ? name : name + "-secondary", platform: "Windows" })),
         },
       } }] }),
     });
@@ -342,6 +350,10 @@ try {
   assert.equal((await sendEndpoint("mde-latest", providerTenant, "endpoint-latest", endpointTime + 100)).status, "accepted");
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
   const defenderAlert = page.getByRole("button", { name: /Defender endpoint alert/i });
+  for (let attempt = 0; attempt < 30 && !(await defenderAlert.isVisible()); attempt++) {
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await setTimeout(200);
+  }
   await defenderAlert.waitFor();
   assert.equal(await defenderAlert.count(), 1);
   await defenderAlert.click();
@@ -353,8 +365,40 @@ try {
   await page.getByText("endpoint-latest", { exact: true }).waitFor();
   await page.getByRole("region", { name: "Defender observations" }).getByRole("link").first().click();
   await page.getByRole("heading", { name: "mde-latest", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Cases", exact: true }).click();
+  await page.getByRole("button", { name: /Defender endpoint alert Open/i }).click();
+  assert.equal((await sendEndpoint("mde-foreign", providerTenant, "endpoint-latest", endpointTime, {
+    token: foreignDefenderToken, title: "Foreign Defender observation",
+  })).status, "accepted");
+  assert.equal((await sendEndpoint("mde-name-only", providerTenant, "endpoint-latest", endpointTime, {
+    finding: "mde-unrelated", deviceIDs: ["endpoint-other"], title: "Unrelated same-name device",
+  })).status, "accepted");
+  assert.equal((await sendEndpoint("mde-old", providerTenant, "old-endpoint", endpointTime - 32 * 60000, {
+    finding: "mde-old-finding", title: "Outside correlation window",
+  })).status, "accepted");
+  await page.getByText("Entity timeline", { exact: true }).click();
+  const unified = page.getByRole("list", { name: "Entity events, newest first" });
+  await unified.getByRole("link", { name: "Entra sign-in", exact: true }).waitFor();
+  const timelineLinks = await unified.getByRole("link").allTextContents();
+  assert.deepEqual(timelineLinks, ["Defender browser fixture", "Defender browser fixture", "signin.amazonaws.com ConsoleLogin", "Entra sign-in"]);
+  await unified.getByText(/endpoint-latest · endpoint-01/).waitFor();
+  const cloudLink = unified.getByRole("link", { name: "signin.amazonaws.com ConsoleLogin", exact: true });
+  const cloudID = new URL(await cloudLink.getAttribute("href"), url).searchParams.get("id");
+  const headers = { "X-Omnitrix-Proxy-Secret": secret, "X-Omnitrix-Subject": "browser-analyst" };
+  const cloud = await fetch(url + "/api/v1/tenants/" + tenant + "/events/" + cloudID, { headers });
+  assert.equal(cloud.status, 200);
+  const cloudAlert = (await cloud.json()).alert_id;
+  assert(cloudAlert);
+  const cloudTimeline = await fetch(url + "/api/v1/tenants/" + tenant + "/alerts/" + cloudAlert + "/investigation", { headers });
+  assert.equal(cloudTimeline.status, 200);
+  const cloudRelated = (await cloudTimeline.json()).related.map((item) => item.source_event_id);
+  assert.deepEqual(cloudRelated, ["mde-latest", "mde-first", "entra-sign-in"]);
+  const denied = await fetch(url + "/api/v1/tenants/" + otherTenant + "/alerts/" + cloudAlert + "/investigation", { headers });
+  assert.equal(denied.status, 404);
+  await cloudLink.click();
+  await page.getByRole("button", { name: "View alert", exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and Defender evidence");
+  console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {
   try {
     await browser?.close();

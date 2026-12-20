@@ -26,6 +26,7 @@ type Evidence = Alert & Omit<EventRecord, "id">;
 type Investigation = {
   actor?: string;
   entity_id?: string;
+  entity_ids?: string[];
   seed: EventRecord;
   window_minutes: number;
   related: EventRecord[];
@@ -1533,11 +1534,14 @@ function TimelineEntries({ path, tenant, refresh, showEvent }: {
   const { data, error } = useRecord<Investigation>(path, refresh);
   if (error || !data) return <p role={error ? "alert" : "status"}>{error || "Loading entity timeline…"}</p>;
   const events = [data.seed, ...data.related].sort((a, b) => b.event.time - a.event.time);
+  const entities = data.entity_ids ?? (data.entity_id ? [data.entity_id] : []);
+  const endpoint = data.seed.event.endpoint;
   return <div>
-    {data.entity_id ? <p><strong>{data.entity_id}</strong> · Configured identity aliases</p> :
-      data.actor ? <p>Actor {data.actor} · Same-source matches</p> : <p>No actor was recorded for the alert event.</p>}
+    {entities.length > 0 ? <p><strong>{entities.join(", ")}</strong> · Configured entity aliases</p> :
+      endpoint ? <p>{endpoint.devices?.some((device) => device.id) ? "Same-source Defender device matches" : "No Defender device ID was recorded for the alert event."}</p> :
+        data.actor ? <p>Actor {data.actor} · Same-source matches</p> : <p>No actor was recorded for the alert event.</p>}
     <p className="muted">±{data.window_minutes} minutes around the alert event</p>
-    {data.actor && data.related.length === 0 && <p>No related events in this window.</p>}
+    {data.related.length === 0 && <p>No related events in this window.</p>}
     <ol className="entity-events" aria-label="Entity events, newest first">
       {events.map((item) => (
         <li key={item.id}>
@@ -1547,7 +1551,10 @@ function TimelineEntries({ path, tenant, refresh, showEvent }: {
               event.preventDefault();
               showEvent(item.id);
             }}>{item.event.message || item.source_event_id}</a>
-          <span>{item.source} · {item.event.actor || item.source_event_id}</span>
+          <span>{item.source} · {item.event.endpoint ? "Device observation" : "Identity activity"}</span>
+          {item.event.endpoint ?
+            item.event.endpoint.devices?.map((device, index) => <span key={index}>{[device.name, device.id].filter(Boolean).join(" · ")}</span>) :
+            <span>{item.event.actor || item.source_event_id}</span>}
           <time>{formatDate(item.event.time)}{item.id === data.seed.id ? " · Alert event" : ""}</time>
         </li>
       ))}

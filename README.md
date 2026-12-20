@@ -32,7 +32,7 @@ CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql \
-  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql
+  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql -f db/021_endpoint_timeline.sql
 npm --prefix web ci
 npm --prefix web run build
 go build -trimpath -o omnitrix ./cmd/omnitrix
@@ -104,7 +104,7 @@ Cases support tenant-scoped assignment, handoffs, SLA deadlines, and an in-app e
 
 The **Rules** workspace manages tenant-owned draft versions, historical dry runs, approvals, and alert suppression. [Detection workflow and setup](deploy/DETECTIONS.md)
 
-The **Entity timeline** in alerts and cases shows evidence across configured Entra and CloudTrail identities. [Configure investigation aliases](deploy/INVESTIGATION.md)
+The **Entity timeline** in alerts and cases shows evidence across configured Defender devices, Entra identities, and CloudTrail principals. [Configure investigation aliases](deploy/INVESTIGATION.md)
 
 The **Compliance** tab generates scoped SOC 2 and ISO 27001 evidence reports and downloads them as HTML. The API also supplies JSON. [Deployment and report scope](deploy/COMPLIANCE.md)
 

@@ -31,7 +31,7 @@ Use a backup artifact from trusted storage and a separate empty database reserve
 python3 deploy/postgres_release.py rehearse \
   --artifact /secure/backups/omnitrix-backup-directory \
   --target-service rehearsal --target-database omnitrix_rehearsal \
-  --scratch /secure/restore-scratch --through 20
+  --scratch /secure/restore-scratch --through 21
 ```
 
 The command checks the target database name and emptiness, verifies the archive checksum and decryption, restores in one transaction, and applies contiguous forward migrations from the recorded backup version. Only the rehearsal target receives changes. Keep it isolated from production provider credentials and outbound integrations. If a migration fails, inspect the clone and repeat in a fresh target. Some migrations build indexes concurrently and run outside an enclosing transaction.
