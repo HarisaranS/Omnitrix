@@ -1133,6 +1133,7 @@ const connectorErrors: Record<string, string> = {
   falcon_unavailable: "CrowdStrike Falcon is temporarily unavailable",
   falcon_throttled: "CrowdStrike Falcon rate limit reached",
   falcon_scope: "CrowdStrike Falcon returned an alert outside the configured customer",
+  sentinel_alert_response: "Microsoft Sentinel returned an incomplete or unexpected alert query response",
   sentinel_access: "Microsoft Sentinel reader permissions or credentials need attention",
   sentinel_response: "Microsoft Sentinel returned an unexpected incident response",
   sentinel_unavailable: "Microsoft Sentinel is temporarily unavailable",

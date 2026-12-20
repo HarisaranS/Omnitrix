@@ -132,4 +132,4 @@ The [SentinelOne connector](deploy/SENTINELONE.md) imports account-bound endpoin
 
 The [CrowdStrike Falcon connector](deploy/FALCON.md) imports tenant-bound Falcon alerts as OCSF-based findings.
 
-The [Microsoft Sentinel connector](deploy/SENTINEL.md) imports Azure workspace incidents as OCSF-based findings.
+The [Microsoft Sentinel connector](deploy/SENTINEL.md) imports Azure workspace incidents and individual alerts as OCSF-based findings.

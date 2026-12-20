@@ -1,0 +1,9 @@
+title: Microsoft Sentinel alert
+id: bfb13381-e430-4c9e-ac61-4bc1e6e02fc4
+logsource:
+  category: sentinel_alert
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

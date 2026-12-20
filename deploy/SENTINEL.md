@@ -14,4 +14,10 @@ The connector reads incidents from one Microsoft Sentinel workspace through the 
 | `SENTINEL_STATE_DIR` | Existing persistent directory writable by the job account |
 | `OMNITRIX_INGEST_URL`, `OMNITRIX_COLLECTOR_TOKEN_FILE` | HTTPS intake and workspace-bound collector credential |
 
-The poll uses a five-minute lag and 15-minute overlap. It advances the checkpoint only after all pages are durably acknowledged. Retries use stable snapshot IDs, and provider incident IDs deduplicate alerts across revisions. Pagination and incident IDs must stay under the configured ARM workspace. The connector does not import individual Sentinel alert entities, change case disposition, or write to Sentinel.
+The poll uses a five-minute lag and 15-minute overlap. It advances the checkpoint only after all pages are durably acknowledged. Retries use stable snapshot IDs, and provider incident IDs deduplicate alerts across revisions. Pagination and incident IDs must stay under the configured ARM workspace.
+
+## Individual alerts
+
+Run a second scheduled invocation with `SENTINEL_FEED=alerts`, a dedicated Omnitrix source and token, and a persistent state directory. Register its `sentinel_workspace` with the same ARM workspace resource ID. The default invocation continues collecting incidents. Grant the Entra application workspace metadata read and Log Analytics query access to the `SecurityAlert` table. The job resolves the workspace GUID through ARM and queries just that workspace using the Azure Monitor Logs v1 API. [Workspace metadata API](https://learn.microsoft.com/en-us/rest/api/loganalytics/workspaces/get?view=rest-loganalytics-2025-02-01) · [SecurityAlert table](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/SecurityAlert)
+
+The alert feed includes individual SecurityAlert records regardless of incident membership. It maps the system alert ID, display name, severity, status, and generation time to the OCSF Detection Finding profile. It polls by Log Analytics ingestion time, so an old alert arriving late can still be collected. It checkpoints separately from incidents and splits busy windows before acknowledging them. Partial query responses and exhausted query limits keep the window pending. Repeated snapshots are deduplicated by content, and one Omnitrix alert is created per source, workspace, and system alert ID.

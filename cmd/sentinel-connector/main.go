@@ -35,12 +35,25 @@ func run() error {
 	defer cancel()
 	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	const arm = "https://management.azure.com"
-	cfg := clientcredentials.Config{ClientID: id, ClientSecret: secret, TokenURL: "https://login.microsoftonline.com/" + tenant + "/oauth2/v2.0/token",
-		Scopes: []string{arm + "/.default"}, AuthStyle: oauth2.AuthStyleInParams}
-	api := cfg.Client(context.WithValue(ctx, oauth2.HTTPClient, client))
-	api.Timeout, api.CheckRedirect = client.Timeout, client.CheckRedirect
+	newAPI := func(audience string) *http.Client {
+		cfg := clientcredentials.Config{ClientID: id, ClientSecret: secret, TokenURL: "https://login.microsoftonline.com/" + tenant + "/oauth2/v2.0/token",
+			Scopes: []string{audience + "/.default"}, AuthStyle: oauth2.AuthStyleInParams}
+		api := cfg.Client(context.WithValue(ctx, oauth2.HTTPClient, client))
+		api.Timeout, api.CheckRedirect = client.Timeout, client.CheckRedirect
+		return api
+	}
+	mode := os.Getenv("SENTINEL_FEED")
 	origin, _ := url.Parse(arm)
-	return sentinel.Collect(ctx, sentinel.Connector{API: api, Intake: client, Origin: origin, IntakeURL: target, Workspace: workspace, Token: token}, dir, time.Now())
+	c := sentinel.Connector{API: newAPI(arm), Intake: client, Origin: origin, IntakeURL: target, Workspace: workspace, Token: token}
+	switch mode {
+	case "", "incidents":
+		return sentinel.Collect(ctx, c, dir, time.Now())
+	case "alerts":
+		logs, _ := url.Parse("https://api.loganalytics.azure.com")
+		return sentinel.CollectAlerts(ctx, sentinel.AlertConnector{Connector: c, LogsAPI: newAPI("https://api.loganalytics.io"), LogsOrigin: logs}, dir, time.Now())
+	default:
+		return errors.New("SENTINEL_FEED must be incidents or alerts")
+	}
 }
 func main() {
 	if err := run(); err != nil {
