@@ -29,12 +29,14 @@ type collector struct {
 	Digest         string `json:"sha256"`
 	StaleMinutes   int    `json:"stale_after_minutes,omitempty"`
 	DefenderTenant string `json:"defender_tenant_id,omitempty"`
+	M365Tenant     string `json:"m365_tenant_id,omitempty"`
 }
 
 type sourcePolicy struct {
 	Source         string
 	StaleMinutes   int
 	DefenderTenant string
+	M365Tenant     string
 }
 
 type membership struct {
@@ -136,7 +138,7 @@ func parseConfig(data []byte) (configuration, error) {
 	}
 	cfg.byDigest = make(map[[sha256.Size]byte]collector)
 	policies := map[string]map[string]int{}
-	defenderTenants := map[[2]string]string{}
+	bindings := map[[2]string][2]string{}
 	for _, entry := range cfg.Collectors {
 		digest, err := hex.DecodeString(entry.Digest)
 		if err != nil || len(digest) != sha256.Size || !tenants[entry.Tenant] || (!identifier.MatchString(entry.Source) || entry.Source == setupTestSource) {
@@ -150,11 +152,16 @@ func parseConfig(data []byte) (configuration, error) {
 			return cfg, errors.New("invalid Microsoft tenant ID for collector")
 		}
 		entry.DefenderTenant = strings.ToLower(entry.DefenderTenant)
-		sourceKey := [2]string{entry.Tenant, entry.Source}
-		if previous, exists := defenderTenants[sourceKey]; exists && previous != entry.DefenderTenant {
-			return cfg, errors.New("collector credentials for the same source must share the Defender tenant binding")
+		if entry.M365Tenant != "" && (!defender.TenantID.MatchString(entry.M365Tenant) || entry.DefenderTenant != "") {
+			return cfg, errors.New("Microsoft 365 collectors require a single valid Microsoft tenant binding")
 		}
-		defenderTenants[sourceKey] = entry.DefenderTenant
+		entry.M365Tenant = strings.ToLower(entry.M365Tenant)
+		sourceKey := [2]string{entry.Tenant, entry.Source}
+		binding := [2]string{entry.DefenderTenant, entry.M365Tenant}
+		if previous, exists := bindings[sourceKey]; exists && previous != binding {
+			return cfg, errors.New("collector credentials for the same source must share their Microsoft tenant binding")
+		}
+		bindings[sourceKey] = binding
 		if entry.StaleMinutes < 0 || entry.StaleMinutes > 10080 {
 			return cfg, errors.New("collector threshold must be between 1 and 10080 minutes, or omitted")
 		}
@@ -173,7 +180,7 @@ func parseConfig(data []byte) (configuration, error) {
 	cfg.sources = make(map[string][]sourcePolicy)
 	for tenant, sources := range policies {
 		for _, source := range slices.Sorted(maps.Keys(sources)) {
-			cfg.sources[tenant] = append(cfg.sources[tenant], sourcePolicy{Source: source, StaleMinutes: sources[source], DefenderTenant: defenderTenants[[2]string{tenant, source}]})
+			cfg.sources[tenant] = append(cfg.sources[tenant], sourcePolicy{Source: source, StaleMinutes: sources[source], DefenderTenant: bindings[[2]string{tenant, source}][0], M365Tenant: bindings[[2]string{tenant, source}][1]})
 		}
 	}
 	if err := cfg.indexEntities(policies); err != nil {

@@ -1109,6 +1109,11 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  m365_access: "Microsoft 365 audit app permissions or subscription need attention",
+  m365_response: "Microsoft 365 returned an unexpected audit response",
+  m365_unavailable: "Microsoft 365 audit feed is unavailable",
+  m365_throttled: "Microsoft 365 audit feed rate limit reached",
+  m365_tenant: "Microsoft 365 audit record did not match the configured tenant",
   entra_access: "Entra application credentials, permission, or consent need attention",
   entra_throttled: "Microsoft Graph rate limit reached; the next scheduled poll will retry",
   entra_unavailable: "Microsoft Graph is temporarily unavailable",

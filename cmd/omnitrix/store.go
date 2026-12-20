@@ -64,7 +64,7 @@ func lockIntake(ctx context.Context, tx pgx.Tx, tenant string) error {
 }
 
 func (s store) ingest(ctx context.Context, c collector, records []json.RawMessage) ([]intakeResult, error) {
-	batch, err := prepareIntake(records, c.DefenderTenant)
+	batch, err := prepareIntake(records, c)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ type preparedIntake struct {
 	first     map[string]int
 }
 
-func prepareIntake(records []json.RawMessage, defenderTenant string) (preparedIntake, error) {
+func prepareIntake(records []json.RawMessage, credential collector) (preparedIntake, error) {
 	results := make([]intakeResult, len(records))
 	ids := make([]string, 0, len(records))
 	documents := make([]string, 0, len(records))
@@ -112,11 +112,16 @@ func prepareIntake(records []json.RawMessage, defenderTenant string) (preparedIn
 		}
 		var event normalizedEvent
 		err = decodeStrict(bytes.NewReader(record.Event), &event)
-		if event.Endpoint != nil && (defenderTenant == "" || !strings.EqualFold(defenderTenant, event.Endpoint.TenantID)) {
+		if event.Endpoint != nil && (credential.DefenderTenant == "" || !strings.EqualFold(credential.DefenderTenant, event.Endpoint.TenantID)) {
 			result.Status, result.ID = "tenant_mismatch", ""
 			continue
 		}
-		if err != nil || !event.valid() || (defenderTenant != "" && event.Endpoint == nil) {
+		if (event.M365Tenant != "" || credential.M365Tenant != "") &&
+			(credential.M365Tenant == "" || !strings.EqualFold(credential.M365Tenant, event.M365Tenant)) {
+			result.Status, result.ID = "tenant_mismatch", ""
+			continue
+		}
+		if err != nil || !event.valid() || (credential.DefenderTenant != "" && event.Endpoint == nil) {
 			continue
 		}
 		document, err := json.Marshal(event)

@@ -115,6 +115,7 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/omnitrix" ./cmd/omnitrix
           go build -trimpath -o "$RUNNER_TEMP/defender-connector" ./cmd/defender-connector
           go build -trimpath -o "$RUNNER_TEMP/cloudtrail-connector" ./cmd/cloudtrail-connector
+          go build -trimpath -o "$RUNNER_TEMP/m365-connector" ./cmd/m365-connector
           go build -trimpath -o "$RUNNER_TEMP/entra-connector" ./cmd/entra-connector
           go build -trimpath -o "$RUNNER_TEMP/syslog-gateway" ./cmd/syslog-gateway
           go build -trimpath -o "$RUNNER_TEMP/journald-connector" ./cmd/journald-connector

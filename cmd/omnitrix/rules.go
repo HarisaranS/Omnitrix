@@ -19,6 +19,7 @@ import (
 )
 
 type normalizedEvent struct {
+	M365Tenant    string                 `json:"m365_tenant_id,omitempty"`
 	SchemaVersion string                 `json:"schema_version"`
 	Time          int64                  `json:"time"`
 	ClassUID      int                    `json:"class_uid"`
@@ -49,6 +50,9 @@ func (event normalizedEvent) valid() bool {
 	if event.EmailGateway != nil && (!event.EmailGateway.Valid() || event.ClassUID != emailgateway.EmailClass ||
 		event.ActivityID == nil || *event.ActivityID != emailgateway.ScanActivity ||
 		event.StatusID == nil || *event.StatusID != emailgateway.BlockedStatus) {
+		return false
+	}
+	if event.M365Tenant != "" && !defender.TenantID.MatchString(event.M365Tenant) {
 		return false
 	}
 	return event.SchemaVersion == "1.3.0" &&
