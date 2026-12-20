@@ -40,13 +40,17 @@ type Case = {
   status: CaseStatus;
   note: string;
   revision: number;
+  assigned_to?: string;
+  sla_deadline?: string;
+  sla_escalated_at?: string;
+  sla_status: "pending" | "within_sla" | "overdue" | "met" | "missed";
   disposition_held?: boolean;
   priority_review?: boolean;
   updated_at: string;
 };
 
-type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules";
-type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules"> | "audit"; id: string };
+type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules" | "notifications";
+type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules" | "notifications"> | "audit"; id: string };
 type Page<T> = { items: T[]; next?: string };
 const statusLabels: Record<CaseStatus, string> = {
   open: "Open",
@@ -178,6 +182,7 @@ function App() {
 
 const sections = [
   { id: "alerts", label: "Alerts", heading: "Alert queue", scope: "alerts:read" },
+  { id: "notifications", label: "Notifications", heading: "Case notifications", scope: "cases:coordinate" },
   { id: "cases", label: "Cases", heading: "Cases", scope: "cases:read" },
   { id: "events", label: "Events", heading: "Event search", scope: "events:read" },
   { id: "rules", label: "Rules", heading: "Detection rules", scope: "rules:read" },
@@ -214,7 +219,9 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
       <nav className="sections" aria-label="Analyst tools">
         {permitted.map((item) => (
           <button key={item.id} aria-current={section === item.id ? "page" : undefined}
-            onClick={() => { setActive(item.id); setSelection(undefined); }}>{item.label}</button>
+            onClick={() => { setActive(item.id); setSelection(undefined); }}>
+            {item.label}{item.id === "notifications" && <NotificationIndicator base={base} refresh={refresh} />}
+          </button>
         ))}
       </nav>
       <div className="heading">
@@ -222,7 +229,9 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
         {section !== "events" && section !== "compliance" && section !== "rules" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
-        {section === "compliance" ? <CompliancePanel base={base} /> : section === "rules" ? (
+        {section === "compliance" ? <CompliancePanel base={base} /> : section === "notifications" ? (
+          <NotificationInbox base={base} refresh={refresh} changed={() => setRefresh((count) => count + 1)} openCase={showCase} />
+        ) : section === "rules" ? (
           <DetectionPanel base={base} membership={membership} />
         ) : section === "operations" ? (
           <OperationsPanel base={base} refresh={refresh} />
@@ -245,7 +254,7 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
                 writable={mayWriteCase} showCase={showCase} showEvent={showEvent} />
             ) : selection.section === "cases" ? (
               <CaseDetail key={selection.id} path={base + "/cases/" + selection.id} refresh={refresh}
-                writable={mayWriteCase} membership={membership} showEvent={maySeeAlert ? showEvent : undefined} saved={() => setRefresh((count) => count + 1)}
+                writable={mayWriteCase} base={base} membership={membership} showEvent={maySeeAlert ? showEvent : undefined} saved={() => setRefresh((count) => count + 1)}
                 showAlert={maySeeAlert ? showAlert : undefined} />
             ) : selection.section === "audit" ? (
               <AuditDetail path={base + "/compliance/audit/" + selection.id} />
@@ -303,6 +312,145 @@ function downloadReport(report: ComplianceReport) {
   link.download = "omnitrix-" + report.framework + "-evidence.html";
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const slaLabels: Record<Case["sla_status"], string> = {
+  pending: "SLA pending", within_sla: "Within SLA", overdue: "SLA overdue", met: "SLA met", missed: "SLA missed",
+};
+const notificationLabels = { assigned: "Case assigned", handoff: "Case handed off", sla_breached: "SLA deadline missed" };
+
+type CaseNotification = {
+  id: string; case_id: string; title: string; kind: keyof typeof notificationLabels; created_at: string; read_at?: string;
+};
+
+function NotificationIndicator({ base, refresh }: { base: string; refresh: number }) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((count) => count + 1), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const { data } = useRecord<{ unread: boolean }>(base + "/notifications/unread", tick + refresh);
+  return data?.unread ? <span className="notification-dot" aria-label="Unread notifications" /> : null;
+}
+
+function NotificationInbox({ base, refresh, changed, openCase }: {
+  base: string; refresh: number; changed: () => void; openCase: (id: string) => void;
+}) {
+  const { current, error, loading, loadMore } = usePage<CaseNotification>(base + "/notifications", refresh);
+  const [updateError, setUpdateError] = useState("");
+  const [marking, setMarking] = useState("");
+  async function markRead(id: string) {
+    setMarking(id);
+    setUpdateError("");
+    try {
+      await api(base + "/notifications/" + id + "/read", { method: "POST", body: "{}" });
+      changed();
+    } catch (err) {
+      setUpdateError(message(err));
+    } finally {
+      setMarking("");
+    }
+  }
+  return <section className="panel notice" aria-label="Case notifications">
+    {error && <p role="alert">{error}</p>}
+    {updateError && <p role="alert">{updateError}</p>}
+    {!current && !error && <p role="status">Loading notifications…</p>}
+    {current?.items.length === 0 && <p>No case notifications.</p>}
+    {current && <ul className="entity-events">
+      {current.items.map((item) => <li key={item.id}>
+        <strong>{notificationLabels[item.kind]}</strong>
+        <time>{formatDate(item.created_at)} · {item.read_at ? "Read" : "Unread"}</time>
+        <div className="form-actions">
+          <button onClick={() => openCase(item.case_id)}>{item.title}</button>
+          {!item.read_at && <button disabled={!!marking} onClick={() => void markRead(item.id)}>Mark as read</button>}
+        </div>
+      </li>)}
+    </ul>}
+    {current?.next && <button disabled={loading} onClick={loadMore}>Load more notifications</button>}
+  </section>;
+}
+
+type CaseAssignment = {
+  revision: number; actor: string; previous_owner?: string; new_owner?: string; note: string; created_at: string;
+};
+
+function CaseAssignments({ path, base, item, refresh, canAssign, saved }: {
+  path: string; base: string; item: Case; refresh: number; canAssign: boolean; saved: (item: Case) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const active = item.status === "open" || item.status === "investigating";
+  return <>
+    <dl>
+      <dt>Assignee</dt><dd>{item.assigned_to || "Unassigned"}</dd>
+      <dt>SLA deadline</dt><dd>{item.sla_deadline ? formatDate(item.sla_deadline) : "Pending"} · {slaLabels[item.sla_status]}</dd>
+      {item.sla_escalated_at && <><dt>Escalated</dt><dd>{formatDate(item.sla_escalated_at)}</dd></>}
+    </dl>
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Assignment and handoffs</summary>
+      {open && <>
+        {canAssign && active && <CaseAssignmentForm key={item.revision} path={path} base={base} item={item} saved={saved} />}
+        <AssignmentHistory path={path} refresh={refresh} />
+      </>}
+    </details>
+  </>;
+}
+
+function CaseAssignmentForm({ path, base, item, saved }: {
+  path: string; base: string; item: Case; saved: (item: Case) => void;
+}) {
+  const [filter, setFilter] = useState("");
+  const [assignee, setAssignee] = useState(item.assigned_to ?? "");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const roster = useRecord<{ items: string[]; truncated: boolean }>(base + "/case-assignees?q=" + encodeURIComponent(filter), 0);
+  const options = new Set([...(assignee ? [assignee] : []), ...(roster.data?.items ?? [])]);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      saved(await api<Case>(path + "/assignment", { method: "PATCH",
+        body: JSON.stringify({ assignee, note, revision: item.revision }) }));
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form className="search-form notice" onSubmit={submit}>
+    <label>Filter analyst IDs<input type="search" value={filter} maxLength={255} onChange={(event) => setFilter(event.target.value)} /></label>
+    {roster.data?.truncated && <p>Enter a prefix to narrow the analyst list.</p>}
+    <label>Case assignee<select value={assignee} onChange={(event) => setAssignee(event.target.value)}>
+      <option value="">Unassigned</option>
+      {[...options].map((name) => <option key={name}>{name}</option>)}
+    </select></label>
+    <label>Handoff note<textarea value={note} onChange={(event) => setNote(event.target.value)} maxLength={1000}
+      required={!!item.assigned_to && assignee !== item.assigned_to} /></label>
+    <button disabled={busy || assignee === (item.assigned_to ?? "") || !!roster.error}>Save assignment</button>
+    {(error || roster.error) && <p role="alert">{error || roster.error}</p>}
+  </form>;
+}
+
+function AssignmentHistory({ path, refresh }: { path: string; refresh: number }) {
+  const [before, setBefore] = useState<number>();
+  const { data, error } = useRecord<{ items: CaseAssignment[]; next?: number }>(
+    path + "/assignments" + (before ? "?before=" + before : ""), refresh);
+  return <section aria-label="Assignment history">
+    <h3>Assignment history</h3>
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading assignment history…</p>}
+    {data?.items.length === 0 && <p>No assignment changes yet.</p>}
+    {data && <ul className="entity-events">
+      {data.items.map((entry) => <li key={entry.revision}>
+        <strong>{entry.previous_owner || "Unassigned"} → {entry.new_owner || "Unassigned"}</strong>
+        <time>{formatDate(entry.created_at)} · {entry.actor}</time>
+        {entry.note && <p>{entry.note}</p>}
+      </li>)}
+    </ul>}
+    {before && <button onClick={() => setBefore(undefined)}>Latest assignments</button>}
+    {data?.next && <button onClick={() => setBefore(data.next)}>Older assignments</button>}
+  </section>;
 }
 
 type DetectionDefinition = {
@@ -659,6 +807,8 @@ function Queue({ base, section, refresh, selected, onSelect }: {
                 </span>
                 <span className="queue-meta">
                   <Severity level={item.severity} />
+                  {"sla_status" in item && item.sla_status === "overdue" && <span>SLA overdue</span>}
+                  {"assigned_to" in item && item.assigned_to && <span>{item.assigned_to}</span>}
                   <time>{"updated_at" in item ? formatDate(item.updated_at) : formatDate(item.created_at)}</time>
                 </span>
               </button>
@@ -829,8 +979,8 @@ function EventDetail({ path, showAlert }: { path: string; showAlert?: (id: strin
   );
 }
 
-function CaseDetail({ path, refresh, writable, saved, showAlert, membership, showEvent }: {
-  path: string; refresh: number; writable: boolean; saved: () => void; membership: Membership; showAlert?: (id: string) => void; showEvent?: (id: string) => void;
+function CaseDetail({ path, base, refresh, writable, saved, showAlert, membership, showEvent }: {
+  path: string; base: string; refresh: number; writable: boolean; saved: () => void; membership: Membership; showAlert?: (id: string) => void; showEvent?: (id: string) => void;
 }) {
   const { data, error, setData } = useRecord<Case>(path, refresh);
   if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading case…"}</p>;
@@ -845,6 +995,8 @@ function CaseDetail({ path, refresh, writable, saved, showAlert, membership, sho
       {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
         <dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl>
       )}
+      <CaseAssignments path={path} base={base} item={data} refresh={refresh}
+        canAssign={membership.scopes.includes("cases:coordinate")} saved={(updated) => { setData(updated); saved(); }} />
       {showEvent && <EntityTimeline path={"tenants/" + encodeURIComponent(membership.tenant) + "/alerts/" + data.alert_id + "/investigation"}
         tenant={membership.tenant} refresh={refresh} showEvent={showEvent} />}
       {showEvent && <CopilotPanel path={path + "/copilot"} revision={data.revision} writable={writable} showEvent={showEvent} />}

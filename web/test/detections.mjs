@@ -46,6 +46,7 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await page.getByRole("button", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: "New rule", exact: true }).click();
   await page.getByLabel("Rule title").fill(title);
+  await page.getByLabel("Severity").selectOption("high");
   await page.getByLabel("Event class").selectOption("6003");
   await page.getByLabel("Status ID", { exact: true }).fill("2");
   await page.getByLabel("Exact source (optional)").fill("browser-fixture");

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
+import { testCaseCoordination } from "./case-coordination.mjs";
 import { testDetections } from "./detections.mjs";
 import { awsActor, entraActor, testCloudTrail } from "./cloudtrail.mjs";
 
@@ -42,9 +43,11 @@ try {
     entities: [{ tenant, id: "pilot-analyst", aliases: [
       { source: "entra", actor: entraActor }, { source: "aws-cloudtrail", actor: awsActor },
     ] }],
+    case_slas: [{ tenant, minutes_by_severity: { high: 1 }, escalation_recipients: ["browser-analyst"] }],
     memberships: [
       { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
       { subject: "browser-reviewer", tenant, role: "analyst", detection_scopes: ["rules:review"], response_scopes: ["response:review"] },
+      { subject: "foreign-only", tenant: otherTenant, role: "analyst" },
       { subject: "browser-analyst", tenant: otherTenant, role: "analyst", detection_scopes: ["rules:author"] },
     ],
     delegations: [{
@@ -237,6 +240,7 @@ try {
   }
   await testCloudTrail({ binary: cloudTrailBinary, temp, url, token: cloudTrailToken, page, tenant, otherTenant, analystHeaders });
   await testDetections({ page, reviewer, secret, url, tenant, otherTenant, token, otherToken: otherBrowserToken });
+  await testCaseCoordination({ page, reviewer, tenant, otherTenant, secret, url });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, and scoped delegation");
 } finally {

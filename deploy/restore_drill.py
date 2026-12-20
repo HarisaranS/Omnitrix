@@ -15,6 +15,8 @@ TABLES = {
     "event_terms": "tenant,term,received_at,event_id",
     "alerts": "tenant,id",
     "cases": "tenant,id",
+    "case_assignments": "tenant,case_id,revision",
+    "case_notifications": "tenant,id",
     "responses": "tenant,id",
     "copilot_summaries": "tenant,id",
     "copilot_feedback": "tenant,summary_id,actor",
@@ -103,9 +105,10 @@ def main():
     if actual != expected:
         raise RuntimeError(f"restore mismatch: {[table for table in TABLES if actual[table] != expected[table]]}")
     checks = query(target, """
-        SELECT count(*) = 10 AND bool_and(relrowsecurity AND relforcerowsecurity)
+        SELECT count(*) = 12 AND bool_and(relrowsecurity AND relforcerowsecurity)
           FROM pg_class WHERE relnamespace = 'omnitrix'::regnamespace
-            AND relname IN ('events', 'event_terms', 'alerts', 'cases', 'audit', 'responses', 'copilot_summaries', 'copilot_feedback', 'oidc_flows', 'oidc_sessions')
+            AND relname IN ('events', 'event_terms', 'alerts', 'cases', 'audit', 'responses', 'copilot_summaries', 'copilot_feedback', 'oidc_flows', 'oidc_sessions',
+                'case_assignments', 'case_notifications')
     """)
     privileges = query(target, """
         SELECT has_table_privilege('omnitrix_archive','omnitrix.audit','SELECT')

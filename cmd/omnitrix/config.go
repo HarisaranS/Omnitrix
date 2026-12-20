@@ -55,6 +55,7 @@ const (
 	eventsRead      = "events:read"
 	casesRead       = "cases:read"
 	casesWrite      = "cases:write"
+	caseCoordinate  = "cases:coordinate"
 	responseRequest = "response:request"
 	responseReview  = "response:review"
 	detectionRead   = "rules:read"
@@ -65,6 +66,9 @@ const (
 )
 
 type configuration struct {
+	CaseSLAs        []caseSLAPolicy `json:"case_slas,omitempty"`
+	casePolicies    map[string]caseSLAPolicy
+	caseAnalysts    map[string][]string
 	Tenants         []string       `json:"tenants"`
 	Collectors      []collector    `json:"collectors"`
 	Memberships     []membership   `json:"memberships"`
@@ -198,6 +202,9 @@ func parseConfig(data []byte) (configuration, error) {
 			cfg.responseScopes[entry.Subject][entry.Tenant] = entry.ResponseScopes
 		}
 	}
+	if err := cfg.indexCasePolicies(tenants); err != nil {
+		return cfg, err
+	}
 	cfg.delegated = make(map[string]map[string]delegation)
 	for _, grant := range cfg.Delegations {
 		if !identifier.MatchString(grant.Provider) || strings.Contains(grant.Provider, ":") ||
@@ -241,7 +248,7 @@ func (cfg configuration) access(subject, tenant string, now time.Time) session {
 	if p.Role != "" {
 		p.Scopes = []string{alertsRead, eventsRead, casesRead}
 		if p.Role == "analyst" {
-			p.Scopes = append(p.Scopes, casesWrite, operationsRead)
+			p.Scopes = append(p.Scopes, casesWrite, operationsRead, caseCoordinate)
 		}
 		p.Scopes = append(p.Scopes, cfg.responseScopes[subject][tenant]...)
 		p.Scopes = append(p.Scopes, cfg.detectionScopes[subject][tenant]...)

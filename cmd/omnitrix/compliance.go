@@ -47,13 +47,13 @@ var complianceControls = map[string][]evidenceControl{
 	"soc2": {
 		{"CC7.2", "Security monitoring", "event", nil},
 		{"CC7.3", "Security event evaluation", "case", nil},
-		{"CC7.4", "Incident response activity", "audit", []string{"case.opened", "case.updated", "response.approved", "response.executed", "response.rolled_back"}},
+		{"CC7.4", "Incident response activity", "audit", []string{"case.opened", "case.updated", "case.assigned", "case.handed_off", "case.unassigned", "case.sla_escalated", "response.approved", "response.executed", "response.rolled_back"}},
 	},
 	"iso27001": {
 		{"A.8.16", "Monitoring activities", "event", nil},
 		{"A.5.25", "Assessment of security events", "case", nil},
-		{"A.5.26", "Incident response activity", "audit", []string{"case.updated", "response.approved", "response.executed", "response.rolled_back"}},
-		{"A.8.15", "Logging and evidence access", "audit", []string{"events.accepted", "evidence.read", "investigation.read", "events.searched", "mssp.access"}},
+		{"A.5.26", "Incident response activity", "audit", []string{"case.updated", "case.assigned", "case.handed_off", "case.unassigned", "case.sla_escalated", "response.approved", "response.executed", "response.rolled_back"}},
+		{"A.8.15", "Logging and evidence access", "audit", []string{"events.accepted", "case.notification_read", "evidence.read", "investigation.read", "events.searched", "mssp.access"}},
 	},
 }
 

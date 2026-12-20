@@ -85,6 +85,12 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases", s.authorize(s.cases, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}", s.authorize(s.caseDetail, casesRead))
 	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/cases/{id}", s.authorize(s.updateCase, casesWrite))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/case-assignees", s.authorize(s.caseAssignees, caseCoordinate))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/assignments", s.authorize(s.caseAssignmentHistory, casesRead))
+	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/cases/{id}/assignment", s.authorize(s.assignCase, caseCoordinate))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/notifications", s.authorize(s.caseInbox, caseCoordinate))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/notifications/unread", s.authorize(s.caseInboxUnread, caseCoordinate))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/notifications/{id}/read", s.authorize(s.readCaseNotification, caseCoordinate))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/events", s.authorize(s.searchEvents, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/events/{id}", s.authorize(s.eventDetail, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}/investigation", s.authorize(s.investigation, alertsRead, eventsRead))
@@ -371,7 +377,12 @@ const caseSelect = `SELECT c.id::text, c.alert_id::text, a.title, a.severity, c.
     EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(c.tenant,c.id)
         AND r.state='active' AND r.playbook='hold_disposition' AND r.active_until>clock_timestamp()),
     EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(c.tenant,c.id)
-        AND r.state='active' AND r.playbook='priority_review' AND r.active_until>clock_timestamp())
+        AND r.state='active' AND r.playbook='priority_review' AND r.active_until>clock_timestamp()),
+	c.assigned_to, c.sla_deadline, c.sla_escalated_at,
+	CASE WHEN c.sla_deadline IS NULL THEN 'pending'
+	     WHEN c.status IN ('confirmed','benign') THEN
+	       CASE WHEN coalesce(c.resolved_at, c.updated_at) <= c.sla_deadline THEN 'met' ELSE 'missed' END
+	     WHEN c.sla_deadline <= statement_timestamp() THEN 'overdue' ELSE 'within_sla' END
 	FROM omnitrix.cases c JOIN omnitrix.alerts a ON (c.tenant, c.alert_id) = (a.tenant, a.id)`
 
 func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
@@ -434,9 +445,10 @@ func (s server) openCase(w http.ResponseWriter, r *http.Request, p session) {
 	alertID := r.PathValue("id")
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO omnitrix.cases (tenant, alert_id)
-			SELECT tenant, id FROM omnitrix.alerts WHERE tenant = $1 AND id = $2
-			ON CONFLICT (tenant, alert_id) DO NOTHING`, p.Tenant, alertID)
+		tag, err := tx.Exec(ctx, `INSERT INTO omnitrix.cases (tenant, alert_id, sla_deadline)
+			SELECT tenant, id, statement_timestamp() + make_interval(mins => ($3::jsonb->>severity)::int)
+			FROM omnitrix.alerts WHERE tenant = $1 AND id = $2
+			ON CONFLICT (tenant, alert_id) DO NOTHING`, p.Tenant, alertID, s.config.caseMinutes(p.Tenant))
 		if err != nil {
 			return err
 		}
@@ -445,7 +457,7 @@ func (s server) openCase(w http.ResponseWriter, r *http.Request, p session) {
 			return err
 		}
 		status = http.StatusCreated
-		return audit(ctx, tx, p.Tenant, p.actor(), "case.opened", item.ID, map[string]string{"alert_id": alertID})
+		return audit(ctx, tx, p.Tenant, p.actor(), "case.opened", item.ID, map[string]any{"alert_id": alertID, "sla_deadline": item.SLADeadline})
 	})
 	if err != nil {
 		dbError(w, err)
@@ -502,7 +514,10 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 			return errDispositionHeld
 		}
 		_, err = tx.Exec(ctx, `UPDATE omnitrix.cases
-			SET status = $3, note = $4, revision = revision + 1, updated_at = clock_timestamp()
+			SET status = $3, note = $4, revision = revision + 1, updated_at = clock_timestamp(),
+				resolved_at = CASE WHEN $3 IN ('confirmed','benign')
+					THEN CASE WHEN status IN ('confirmed','benign') THEN coalesce(resolved_at,updated_at) ELSE statement_timestamp() END
+					ELSE NULL END
 			WHERE tenant = $1 AND id = $2`, p.Tenant, id, input.Status, input.Note)
 		if err != nil {
 			return err

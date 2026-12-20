@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -321,7 +322,7 @@ func TestGrowthFlow(t *testing.T) {
 	}
 	var afterCopilot caseRow
 	call("GET", casePath, "admin", nil, 200, &afterCopilot)
-	if current != afterCopilot {
+	if !reflect.DeepEqual(current, afterCopilot) {
 		t.Fatal("Copilot modified the case")
 	}
 
@@ -356,6 +357,32 @@ func TestGrowthFlow(t *testing.T) {
 		t.Fatalf("unexpected audit evidence: %+v", record)
 	}
 
+	// Two worker replicas may see the same expired case. Only one can record the escalation.
+	if err := s.db.transaction(ctx, a, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE omnitrix.cases SET status='open',resolved_at=NULL,
+			assigned_to='admin',sla_deadline=statement_timestamp()-interval '1 second'
+			WHERE tenant=$1 AND id=$2`, a, opened.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	workers := make(chan error, 2)
+	for range 2 {
+		go func() { workers <- s.escalateCases(ctx, a) }()
+	}
+	for range 2 {
+		if err := <-workers; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var inbox page[caseNotification]
+	call("GET", path+"/notifications", "admin", nil, 200, &inbox)
+	if len(inbox.Items) != 1 || inbox.Items[0].CaseID != opened.ID || inbox.Items[0].Kind != "sla_breached" {
+		t.Fatalf("expected one SLA notification after competing workers: %+v", inbox)
+	}
+	call("POST", path+"/notifications/"+inbox.Items[0].ID+"/read", "reviewer", struct{}{}, 404, nil)
+	call("GET", path+"/notifications", "delegate", nil, 403, nil)
+
 	if auditDSN := os.Getenv("OMNITRIX_TEST_ARCHIVE_DATABASE"); auditDSN != "" {
 		archive, err := pgxpool.New(ctx, auditDSN)
 		if err != nil {
@@ -381,12 +408,13 @@ func TestGrowthFlow(t *testing.T) {
 			t.Fatalf("unexpected Copilot audit counts: %d, %d, %v", summaries, ratings, err)
 		}
 
-		var attempts, mutations int
+		var attempts, mutations, escalations int
 		err = archive.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='mssp.access'),
-			count(*) FILTER (WHERE action='case.updated' AND actor='mssp:partner:writer')
-			FROM omnitrix.audit WHERE tenant=$1`, a).Scan(&attempts, &mutations)
-		if err != nil || attempts == 0 || mutations != 1 {
-			t.Fatalf("delegated audit attribution missing: %d, %d, %v", attempts, mutations, err)
+			count(*) FILTER (WHERE action='case.updated' AND actor='mssp:partner:writer'),
+			count(*) FILTER (WHERE action='case.sla_escalated')
+			FROM omnitrix.audit WHERE tenant=$1`, a).Scan(&attempts, &mutations, &escalations)
+		if err != nil || attempts == 0 || mutations != 1 || escalations != 1 {
+			t.Fatalf("delegated attribution or escalation audit missing: %d, %d, %d, %v", attempts, mutations, escalations, err)
 		}
 	}
 }

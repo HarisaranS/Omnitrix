@@ -250,20 +250,24 @@ type alertDetail struct {
 }
 
 type caseRow struct {
-	ID              string    `json:"id"`
-	AlertID         string    `json:"alert_id"`
-	Title           string    `json:"title"`
-	Severity        string    `json:"severity"`
-	Status          string    `json:"status"`
-	Note            string    `json:"note"`
-	Revision        int       `json:"revision"`
-	DispositionHeld bool      `json:"disposition_held"`
-	PriorityReview  bool      `json:"priority_review"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID              string     `json:"id"`
+	AlertID         string     `json:"alert_id"`
+	Title           string     `json:"title"`
+	Severity        string     `json:"severity"`
+	Status          string     `json:"status"`
+	Note            string     `json:"note"`
+	Revision        int        `json:"revision"`
+	AssignedTo      *string    `json:"assigned_to,omitempty"`
+	SLADeadline     *time.Time `json:"sla_deadline,omitempty"`
+	SLAEscalatedAt  *time.Time `json:"sla_escalated_at,omitempty"`
+	SLAStatus       string     `json:"sla_status"`
+	DispositionHeld bool       `json:"disposition_held"`
+	PriorityReview  bool       `json:"priority_review"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 func scanCase(row pgx.Row) (caseRow, error) {
 	var item caseRow
-	err := row.Scan(&item.ID, &item.AlertID, &item.Title, &item.Severity, &item.Status, &item.Note, &item.Revision, &item.UpdatedAt, &item.DispositionHeld, &item.PriorityReview)
+	err := row.Scan(&item.ID, &item.AlertID, &item.Title, &item.Severity, &item.Status, &item.Note, &item.Revision, &item.UpdatedAt, &item.DispositionHeld, &item.PriorityReview, &item.AssignedTo, &item.SLADeadline, &item.SLAEscalatedAt, &item.SLAStatus)
 	return item, err
 }
