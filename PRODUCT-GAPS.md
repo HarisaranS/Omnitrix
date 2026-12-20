@@ -23,7 +23,7 @@ The expanded product blueprint identifies the launch baseline in section 21.10, 
 | Connector family | Shipped coverage | Remaining blueprint scope |
 | --- | --- | --- |
 | Cloud | AWS CloudTrail management-event polling | High-volume CloudTrail delivery, Azure activity logs, and Google Cloud audit logs |
-| Identity and collaboration | Microsoft Entra sign-in logs, Microsoft 365 unified audit feed polling, Google Workspace Reports API audit polling, and FortiMail phishing reject Syslog | Okta, and broader email gateway verdicts and vendor coverage |
+| Identity and collaboration | Microsoft Entra sign-in logs, Microsoft 365 unified audit feed polling, Google Workspace Reports API audit polling, Okta System Log polling, and FortiMail phishing reject Syslog | Broader email gateway verdicts and vendor coverage |
 | Endpoint and operating system | Microsoft Defender for Endpoint alerts, Windows Security event 4625, and Linux journald OpenSSH messages | CrowdStrike, SentinelOne, and broader Windows and Linux event coverage |
 | Network | Outbound Syslog with OpenSSH, FortiGate traffic, and BIND 9 QNAME policy blocks | Additional firewall and resolver formats and broader DNS query telemetry |
 | Applications and existing platforms | Authenticated HTTPS batch intake for normalized custom events and case integrations with Slack and Jira | Native Splunk, Sentinel and QRadar intake, external SOAR connectors, and customer-operated connector deployment |

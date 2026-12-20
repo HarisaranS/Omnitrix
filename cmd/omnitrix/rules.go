@@ -14,12 +14,14 @@ import (
 	"github.com/HarisaranS/Omnitrix/internal/dnslog"
 	"github.com/HarisaranS/Omnitrix/internal/emailgateway"
 	"github.com/HarisaranS/Omnitrix/internal/firewall"
+	"github.com/HarisaranS/Omnitrix/internal/oktalog"
 	"github.com/HarisaranS/Omnitrix/internal/workspaceaudit"
 
 	"gopkg.in/yaml.v3"
 )
 
 type normalizedEvent struct {
+	OktaOrg           string                 `json:"okta_org,omitempty"`
 	WorkspaceCustomer string                 `json:"workspace_customer_id,omitempty"`
 	M365Tenant        string                 `json:"m365_tenant_id,omitempty"`
 	SchemaVersion     string                 `json:"schema_version"`
@@ -58,6 +60,9 @@ func (event normalizedEvent) valid() bool {
 		return false
 	}
 	if event.WorkspaceCustomer != "" && !workspaceaudit.CustomerID.MatchString(event.WorkspaceCustomer) {
+		return false
+	}
+	if event.OktaOrg != "" && !oktalog.ValidOrg(event.OktaOrg) {
 		return false
 	}
 	return event.SchemaVersion == "1.3.0" &&

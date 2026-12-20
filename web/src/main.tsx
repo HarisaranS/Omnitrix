@@ -1109,6 +1109,10 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  okta_access: "Okta System Log permissions or API token need attention",
+  okta_response: "Okta returned an unexpected System Log response",
+  okta_unavailable: "Okta System Log is temporarily unavailable",
+  okta_throttled: "Okta System Log rate limit reached",
   gws_access: "Google Workspace delegated permissions need attention",
   gws_response: "Google Workspace returned an unexpected audit response",
   gws_unavailable: "Google Workspace audit API is temporarily unavailable",

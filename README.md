@@ -117,3 +117,5 @@ The [Stage 4 deployment guide](deploy/GROWTH.md) describes migration, worker siz
 The [Microsoft 365 audit connector](deploy/M365-AUDIT.md) imports tenant-bound unified audit activity and feeds explicit failed sign-ins into detection.
 
 The [Google Workspace audit connector](deploy/GOOGLE-WORKSPACE-AUDIT.md) polls customer-bound login, Admin, and Drive reports.
+
+The [Okta System Log connector](deploy/OKTA-SYSTEM-LOG.md) polls org-bound audit activity and feeds explicit failed sign-ins into detection.

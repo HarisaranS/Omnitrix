@@ -121,7 +121,7 @@ func prepareIntake(records []json.RawMessage, credential collector) (preparedInt
 			result.Status, result.ID = "tenant_mismatch", ""
 			continue
 		}
-		if event.WorkspaceCustomer != credential.WorkspaceCustomer {
+		if event.WorkspaceCustomer != credential.WorkspaceCustomer || event.OktaOrg != credential.OktaOrg {
 			result.Status, result.ID = "tenant_mismatch", ""
 			continue
 		}
