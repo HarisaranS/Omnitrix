@@ -40,7 +40,7 @@ Supply file paths through deployment configuration and keep the secret files out
 docker compose -f compose.production.yaml up --build --wait
 ```
 
-Install the Entra collector and AWS-backed audit exporter jobs using the pilot guide. That guide also covers the backup and restore drill. Configure native OIDC on a single web instance because sign-in and browser sessions are currently process-local. The default `all` mode handles API requests, detection, and response expiry in one process. To separate processing, run the web service in `server` mode and scale the `workers` profile. Worker processes open no HTTP listener and receive only the database secret and tenant configuration. Budget aggregate connections across all replicas.
+Install the Entra collector and AWS-backed audit exporter jobs using the pilot guide. That guide also covers the backup and restore drill. Configure every web replica with the same public origin and OIDC settings. The [HA profile](HA.md) shares sign-in and session state through PostgreSQL. The default `all` mode handles API requests, detection, and response expiry in one process. To separate processing, run the web service in `server` mode and scale the `workers` profile. Worker processes open no HTTP listener and receive only the database secret and tenant configuration. Budget aggregate connections across all replicas.
 
 ```sh
 OMNITRIX_MODE=server docker compose -f compose.production.yaml --profile workers up --build --wait --scale worker=2

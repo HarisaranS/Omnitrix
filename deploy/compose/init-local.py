@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Create the private configuration for a loopback-only Omnitrix deployment."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -26,20 +27,32 @@ def password_hash(password):
     return result.stdout.strip().split(":", 1)[1]
 
 
-def write(name, value):
-    with (STATE / name).open("x", encoding="utf-8") as stream:
+def write(directory, name, value):
+    with (directory / name).open("x", encoding="utf-8") as stream:
         stream.write(value + "\n")
 
 
 def main():
     os.umask(0o077)
-    if STATE.exists():
-        print(f"Existing workspace configuration: {STATE}")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--directory", type=Path, default=STATE)
+    parser.add_argument("--refresh-gateway", action="store_true")
+    args = parser.parse_args()
+    directory = args.directory.resolve()
+    existing = directory.exists()
+    if existing and not args.refresh_gateway:
+        print(f"Existing workspace configuration: {directory}")
         return
-    passwords = {name: secrets.token_hex(24) for name in ("analyst", "reviewer")}
+    if existing:
+        passwords = json.loads((directory / "credentials.json").read_text())["users"]
+        proxy_secret = (directory / "proxy-secret").read_text().strip()
+        if len(proxy_secret) != 64 or any(ch not in "0123456789abcdef" for ch in proxy_secret):
+            raise ValueError("invalid existing proxy secret")
+    else:
+        passwords = {name: secrets.token_hex(24) for name in ("analyst", "reviewer")}
+        proxy_secret = secrets.token_hex(32)
     hashes = {name: password_hash(password) for name, password in passwords.items()}
     db_password = secrets.token_hex(32)
-    proxy_secret = secrets.token_hex(32)
     collector = secrets.token_hex(32)
 
     config = {
@@ -65,7 +78,16 @@ http://:8080 {{
         method POST
     }}
     handle @intake {{
-        reverse_proxy app:8080 {{
+        reverse_proxy {{$OMNITRIX_UPSTREAM:app:8080}} {{
+            health_uri /readyz
+            health_interval 2s
+            health_timeout 1s
+            fail_duration 3s
+            lb_try_duration 3s
+            lb_retry_match {{
+                method GET HEAD
+                not path /auth/*
+            }}
             header_up -X-Omnitrix-Subject
             header_up -X-Omnitrix-Proxy-Secret
         }}
@@ -75,28 +97,43 @@ http://:8080 {{
             analyst {hashes["analyst"]}
             reviewer {hashes["reviewer"]}
         }}
-        reverse_proxy app:8080 {{
+        reverse_proxy {{$OMNITRIX_UPSTREAM:app:8080}} {{
+            health_uri /readyz
+            health_interval 2s
+            health_timeout 1s
+            fail_duration 3s
+            lb_try_duration 3s
+            lb_retry_match {{
+                method GET HEAD
+                not path /auth/*
+            }}
             header_up -Authorization
             header_up X-Omnitrix-Subject {{http.auth.user.id}}
             header_up X-Omnitrix-Proxy-Secret {proxy_secret}
         }}
     }}
 }}"""
-    STATE.mkdir(mode=0o700)
-    write("config.json", json.dumps(config, indent=2))
-    write("credentials.json", json.dumps({"users": passwords, "collector_token": collector}, indent=2))
-    write("db-admin-password", secrets.token_hex(32))
-    write("db-app-password", db_password)
-    write("db-archive-password", secrets.token_hex(32))
-    write("database-url", f"postgres://omnitrix_app:{db_password}@db:5432/omnitrix?sslmode=disable")
-    write("proxy-secret", proxy_secret)
-    write("Caddyfile", gateway)
-    write("compose.env", f"OMNITRIX_UID={os.getuid()}\nOMNITRIX_GID={os.getgid()}")
-    print(f"Local credentials saved to {STATE / 'credentials.json'}")
+    if existing:
+        write(directory, "Caddyfile.new", gateway)
+        (directory / "Caddyfile.new").replace(directory / "Caddyfile")
+        print(f"Updated gateway configuration: {directory / 'Caddyfile'}")
+        return
+    directory.mkdir(mode=0o700)
+    write(directory, "config.json", json.dumps(config, indent=2))
+    write(directory, "credentials.json", json.dumps({"users": passwords, "collector_token": collector}, indent=2))
+    write(directory, "db-admin-password", secrets.token_hex(32))
+    write(directory, "db-app-password", db_password)
+    write(directory, "db-archive-password", secrets.token_hex(32))
+    write(directory, "database-url", f"postgres://omnitrix_app:{db_password}@db:5432/omnitrix?sslmode=disable")
+    write(directory, "proxy-secret", proxy_secret)
+    write(directory, "Caddyfile", gateway)
+    safe_path = str(directory).replace("'", "\\'")
+    write(directory, "compose.env", f"OMNITRIX_UID={os.getuid()}\nOMNITRIX_GID={os.getgid()}\nOMNITRIX_LOCAL_DIR='{safe_path}'")
+    print(f"Local credentials saved to {directory / 'credentials.json'}")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, subprocess.CalledProcessError, IndexError):
+    except (OSError, subprocess.CalledProcessError, IndexError, ValueError, KeyError):
         sys.exit("Could not initialize the workspace. Check that Python and htpasswd (Apache utilities) are installed.")

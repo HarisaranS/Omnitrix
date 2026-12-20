@@ -16,6 +16,10 @@ python3 deploy/compose/smoke.py
 
 Open [the local console](http://127.0.0.1:8080). Credentials are created in the private `.omnitrix-local/credentials.json` file. [Local and managed deployment profiles](deploy/DEPLOYMENT.md)
 
+## API and worker failover
+
+The optional HA profile runs two replicas behind health checks and shares native OIDC sign-in state in PostgreSQL. [Configuration and recovery tests](deploy/HA.md)
+
 ## Run the application
 
 Use PostgreSQL 16, the Go toolchain specified in `go.mod` or a later patched release, and Node.js 22. For a fresh installation, run these commands in a dedicated database as a migration administrator authorized to bypass row security during the search backfill. Give the application role an authentication method suitable for your PostgreSQL deployment, such as a SCRAM password set via the interactive `psql` password prompt. The application role must have no additional role memberships.
@@ -28,7 +32,7 @@ CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql \
-  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql
+  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql
 npm --prefix web ci
 npm --prefix web run build
 go build -trimpath -o omnitrix ./cmd/omnitrix

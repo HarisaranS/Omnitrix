@@ -7,6 +7,15 @@
 	respond @internal 404
 
 	reverse_proxy {$OMNITRIX_UPSTREAM:127.0.0.1:8080} {
+		health_uri /readyz
+		health_interval 2s
+		health_timeout 1s
+		fail_duration 3s
+		lb_try_duration 3s
+		lb_retry_match {
+			method GET HEAD
+			not path /auth/*
+		}
 		header_up -X-Omnitrix-Subject
 		header_up -X-Omnitrix-Proxy-Secret
 	}

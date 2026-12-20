@@ -33,7 +33,7 @@ services:
         condition: service_healthy
     networks: [storage]
 
-  app:
+  app: &application
     build: .
     user: "${OMNITRIX_UID:?Initialize a local workspace}:${OMNITRIX_GID:?Initialize a local workspace}"
     environment:
@@ -60,10 +60,16 @@ services:
     restart: unless-stopped
     networks: [storage, edge]
 
+  app-standby:
+    <<: *application
+    profiles: ["ha"]
+
   gateway:
     image: caddy:2-alpine
     user: "${OMNITRIX_UID:?Initialize a local workspace}:${OMNITRIX_GID:?Initialize a local workspace}"
     entrypoint: ["caddy", "run", "--config", "/run/secrets/caddyfile", "--adapter", "caddyfile"]
+    environment:
+      OMNITRIX_UPSTREAM: "${OMNITRIX_UPSTREAM:-app:8080}"
     secrets: [caddyfile]
     ports:
       - "127.0.0.1:${OMNITRIX_PORT:-8080}:8080"
@@ -85,16 +91,16 @@ volumes:
 
 secrets:
   db_admin_password:
-    file: ./.omnitrix-local/db-admin-password
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/db-admin-password"
   db_app_password:
-    file: ./.omnitrix-local/db-app-password
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/db-app-password"
   db_archive_password:
-    file: ./.omnitrix-local/db-archive-password
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/db-archive-password"
   database_url:
-    file: ./.omnitrix-local/database-url
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/database-url"
   proxy_secret:
-    file: ./.omnitrix-local/proxy-secret
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/proxy-secret"
   app_config:
-    file: ./.omnitrix-local/config.json
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/config.json"
   caddyfile:
-    file: ./.omnitrix-local/Caddyfile
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/Caddyfile"

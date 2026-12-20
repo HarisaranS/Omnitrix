@@ -67,9 +67,9 @@ func (s store) validateRole(ctx context.Context) error {
 		return errors.New("connect using the restricted omnitrix_app database role")
 	}
 	var isolated bool
-	err = s.pool.QueryRow(ctx, `SELECT count(*) = 8 AND bool_and(relrowsecurity AND relforcerowsecurity AND
+	err = s.pool.QueryRow(ctx, `SELECT count(*) = 10 AND bool_and(relrowsecurity AND relforcerowsecurity AND
 		NOT pg_has_role(relowner, 'MEMBER')) FROM pg_class
-		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses','copilot_summaries','copilot_feedback')`).Scan(&isolated)
+		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses','copilot_summaries','copilot_feedback','oidc_flows','oidc_sessions')`).Scan(&isolated)
 	if err != nil || !isolated {
 		return errors.New("database migration or row isolation check failed")
 	}
@@ -188,18 +188,18 @@ func run() error {
 		return errors.New("could not initialize database pool")
 	}
 	defer pool.Close()
+	if err := (store{pool}).validateRole(connectCtx); err != nil {
+		return err
+	}
 	s := server{db: store{pool}, config: cfg, proxySecret: proxySecret}
 	if issuer != "" {
 		identityCtx, done := context.WithTimeout(ctx, 10*time.Second)
 		defer done()
 		s.identity, err = newIdentityGateway(identityCtx, &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect},
-			issuer, os.Getenv("OMNITRIX_PUBLIC_ORIGIN"), os.Getenv("OMNITRIX_OIDC_CLIENT_ID"), clientSecret, cfg)
+			issuer, os.Getenv("OMNITRIX_PUBLIC_ORIGIN"), os.Getenv("OMNITRIX_OIDC_CLIENT_ID"), clientSecret, cfg, pool)
 		if err != nil {
 			return err
 		}
-	}
-	if err := s.db.validateRole(connectCtx); err != nil {
-		return err
 	}
 	var detectionWorkers sync.WaitGroup
 	if mode != "server" {

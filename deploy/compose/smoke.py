@@ -23,6 +23,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--origin", default="http://127.0.0.1:8080")
     parser.add_argument("--credentials", type=Path, default=Path(".omnitrix-local/credentials.json"))
+    parser.add_argument("--save-state", type=Path)
+    parser.add_argument("--verify-state", type=Path)
     args = parser.parse_args()
     origin = urlsplit(args.origin)
     if origin.scheme != "http" or origin.hostname != "127.0.0.1" or origin.username or origin.password or origin.path not in ("", "/") or origin.query or origin.fragment:
@@ -55,18 +57,26 @@ def main():
 
     call("session", user=None, status=401)
     assert call("session")[0]["tenant"] == "local"
+    root = "tenants/local"
+    if args.verify_state:
+        stored = json.loads(args.verify_state.read_text(encoding="utf-8"))
+        replay = call("ingest/events", "POST", stored["batch"])
+        assert [row["status"] for row in replay] == ["duplicate", "duplicate"]
+        existing = call(root + "/cases/" + stored["case"])
+        assert existing["status"] == "benign" and existing["revision"] == stored["revision"]
+        print("Verified earlier event acknowledgements and case disposition survived.")
     event_id = "smoke-" + secrets.token_hex(8)
     stamp = time.time_ns() // 1_000_000
-    result = call("ingest/events", "POST", {"records": [
+    batch = {"records": [
         {"id": event_id, "event": {"schema_version": "1.3.0", "time": stamp,
                                   "class_uid": 3002, "activity_id": 1, "status_id": 2,
                                   "actor": event_id, "message": "Omnitrix deployment smoke test"}},
         {"id": event_id + "-related", "event": {"schema_version": "1.3.0", "time": stamp - 1000,
                                                "class_uid": 3002, "activity_id": 1, "status_id": 1,
                                                "actor": event_id}},
-    ]})
+    ]}
+    result = call("ingest/events", "POST", batch)
     assert [row["status"] for row in result] == ["accepted", "accepted"]
-    root = "tenants/local"
     alert = None
     deadline = time.monotonic() + 25
     while alert is None and time.monotonic() < deadline:
@@ -92,6 +102,8 @@ def main():
         report = call(root + "/compliance/reports", "POST", {"framework": framework, "days": 1})
         assert report["tenant"] == "local"
         assert {row["kind"] for section in report["sections"] for row in section["evidence"]} >= {"case", "event", "audit"}
+    if args.save_state:
+        args.save_state.write_text(json.dumps({"case": case["id"], "revision": case["revision"], "batch": batch}), encoding="utf-8")
     print("Verified gateway authentication, ingestion, detection, evidence search, response approval and rollback, case disposition, SOC 2 and ISO 27001 reports.")
 
 

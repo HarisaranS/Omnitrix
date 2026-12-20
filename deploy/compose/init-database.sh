@@ -5,7 +5,7 @@ export PGPASSWORD="$(cat /run/secrets/db_admin_password)"
 schema_state="$(psql -XAt -v ON_ERROR_STOP=1 -c "
   SELECT CASE
     WHEN to_regnamespace('omnitrix') IS NULL THEN 'empty'
-    WHEN EXISTS (SELECT FROM information_schema.columns
+    WHEN to_regclass('omnitrix.oidc_sessions') IS NOT NULL AND EXISTS (SELECT FROM information_schema.columns
       WHERE table_schema='omnitrix' AND table_name='audit' AND column_name='evidence_id') THEN 'ready'
     ELSE 'incomplete'
   END")"

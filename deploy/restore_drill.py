@@ -85,7 +85,8 @@ def main():
             if not snapshot or any(ch not in "0123456789ABCDEFabcdef-" for ch in snapshot):
                 raise RuntimeError("could not export the source snapshot")
             subprocess.run(
-                ["pg_dump", "--format=custom", "--schema=omnitrix", "--snapshot", snapshot, "--file", str(backup)],
+                ["pg_dump", "--format=custom", "--schema=omnitrix", "--exclude-table-data=omnitrix.oidc_flows",
+                "--exclude-table-data=omnitrix.oidc_sessions", "--snapshot", snapshot, "--file", str(backup)],
                 env=db_env(source), check=True,
             )
             expected = fingerprints(source, snapshot)
@@ -102,9 +103,9 @@ def main():
     if actual != expected:
         raise RuntimeError(f"restore mismatch: {[table for table in TABLES if actual[table] != expected[table]]}")
     checks = query(target, """
-        SELECT count(*) = 8 AND bool_and(relrowsecurity AND relforcerowsecurity)
+        SELECT count(*) = 10 AND bool_and(relrowsecurity AND relforcerowsecurity)
           FROM pg_class WHERE relnamespace = 'omnitrix'::regnamespace
-            AND relname IN ('events', 'event_terms', 'alerts', 'cases', 'audit', 'responses', 'copilot_summaries', 'copilot_feedback')
+            AND relname IN ('events', 'event_terms', 'alerts', 'cases', 'audit', 'responses', 'copilot_summaries', 'copilot_feedback', 'oidc_flows', 'oidc_sessions')
     """)
     privileges = query(target, """
         SELECT has_table_privilege('omnitrix_archive','omnitrix.audit','SELECT')
@@ -113,6 +114,12 @@ def main():
         AND NOT has_column_privilege('omnitrix_app','omnitrix.audit','details','SELECT')
         AND NOT has_table_privilege('omnitrix_archive','omnitrix.events','SELECT')
     """)
+    identity_empty = query(target, """
+        SELECT NOT EXISTS (SELECT FROM omnitrix.oidc_flows)
+        AND NOT EXISTS (SELECT FROM omnitrix.oidc_sessions)
+    """)
+    if identity_empty != "t":
+        raise RuntimeError("restore unexpectedly contained active identity state")
     if checks != "t" or privileges != "t":
         raise RuntimeError("restored row security or grants did not match the release requirements")
     print(f"Backup {backup_seconds:.2f}s. Restore and verify {time.monotonic()-started:.2f}s.")

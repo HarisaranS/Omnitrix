@@ -27,7 +27,7 @@ Register a confidential web client at the pilot's fixed issuer. Register the exa
 
 Set `OMNITRIX_OIDC_ISSUER`, `OMNITRIX_OIDC_CLIENT_ID`, `OMNITRIX_OIDC_CLIENT_SECRET`, and `OMNITRIX_PUBLIC_ORIGIN`. Run the app behind the [TLS proxy template](Caddyfile) or an equivalent gateway. Set `OMNITRIX_HOST` in the proxy environment. Keep the application on loopback, restrict health routes to internal monitoring, and give the gateway its own rate limits for sign-in, callback, and collector requests.
 
-Native OIDC uses authorization code with PKCE, issuer and audience verification, nonce and state checks, and secure server-side sessions. A configured OIDC issuer disables trusted-header authentication. The pilot uses one web process because sessions are held in process memory. Restarting the process ends those sessions. Use the provider's sign-out controls when the identity-provider session itself must end.
+Native OIDC uses authorization code with PKCE, issuer and audience verification, nonce and state checks, and secure server-side sessions. A configured OIDC issuer disables trusted-header authentication. The [HA profile](HA.md) stores short-lived sign-in state and session digests in PostgreSQL so web replicas can share a session. Use the provider's sign-out controls when the identity-provider session itself must end.
 
 ## Entra sign-in connector
 

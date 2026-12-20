@@ -1,6 +1,6 @@
 # HTTPS application profile. PostgreSQL, OIDC, and audit storage are provisioned independently.
 services:
-  app:
+  app: &application
     build: .
     user: "${OMNITRIX_UID:-65532}:${OMNITRIX_GID:-65532}"
     environment:
@@ -41,11 +41,15 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
+  app-standby:
+    <<: *application
+    profiles: ["ha"]
+
   gateway:
     image: caddy:2-alpine
     environment:
       OMNITRIX_HOST: "${OMNITRIX_HOST:?Set the public hostname}"
-      OMNITRIX_UPSTREAM: app:8080
+      OMNITRIX_UPSTREAM: "${OMNITRIX_UPSTREAM:-app:8080}"
     ports: ["80:80", "443:443"]
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro

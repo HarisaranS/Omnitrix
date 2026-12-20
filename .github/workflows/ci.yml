@@ -44,7 +44,7 @@ jobs:
             -c "CREATE ROLE omnitrix_app LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-app-password'" \
             -c "CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-archive-password'" \
             -c "CREATE DATABASE omnitrix_restore"
-          psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql
+          psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql
       - name: Test intake, OIDC, archive, response, Copilot, compliance and tenant boundaries
         run: go test -race -count=1 -p 1 ./...
       - name: Install PostgreSQL 16 backup clients
@@ -95,6 +95,8 @@ jobs:
 
   deployment:
     runs-on: ubuntu-24.04
+    env:
+      OMNITRIX_UPSTREAM: "app:8080 app-standby:8080"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Initialize local deployment
@@ -104,13 +106,19 @@ jobs:
             sudo apt-get install -y apache2-utils
           fi
           python3 deploy/compose/init-local.py
-      - name: Start the packaged product
-        run: docker compose --env-file .omnitrix-local/compose.env up --build --wait --wait-timeout 180
-      - name: Exercise the deployed product
-        run: python3 deploy/compose/smoke.py
+      - name: Start redundant replicas
+        run: docker compose --env-file .omnitrix-local/compose.env --profile ha up --build --wait --wait-timeout 180
+      - name: Verify replica failover and PostgreSQL recovery
+        run: |
+          python3 deploy/compose/smoke.py --save-state "$RUNNER_TEMP/omnitrix-state.json"
+          docker compose --env-file .omnitrix-local/compose.env --profile ha stop app
+          python3 deploy/compose/smoke.py --verify-state "$RUNNER_TEMP/omnitrix-state.json"
+          docker compose --env-file .omnitrix-local/compose.env --profile ha restart db
+          docker compose --env-file .omnitrix-local/compose.env --profile ha up --no-deps --wait --wait-timeout 60 app-standby
+          python3 deploy/compose/smoke.py --verify-state "$RUNNER_TEMP/omnitrix-state.json"
       - name: Stop the test deployment
         if: always()
         run: |
           if test -f .omnitrix-local/compose.env; then
-            docker compose --env-file .omnitrix-local/compose.env down
+            docker compose --env-file .omnitrix-local/compose.env --profile ha down
           fi

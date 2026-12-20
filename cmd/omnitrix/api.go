@@ -65,8 +65,13 @@ func (s server) routes(static http.Handler) http.Handler {
 		reply(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.db.pool.Ping(r.Context()); err != nil {
+		var writable bool
+		if err := s.db.pool.QueryRow(r.Context(), `SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'`).Scan(&writable); err != nil {
 			dbError(w, err)
+			return
+		}
+		if !writable {
+			problem(w, http.StatusServiceUnavailable, "The database is read-only.")
 			return
 		}
 		reply(w, http.StatusOK, map[string]string{"status": "ready"})
@@ -108,7 +113,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	})
 }
 
-func (s server) subject(r *http.Request) string {
+func (s server) subject(r *http.Request) (string, error) {
 	if s.identity != nil {
 		return s.identity.subject(r)
 	}
@@ -116,13 +121,17 @@ func (s server) subject(r *http.Request) string {
 	secrets := r.Header.Values("X-Omnitrix-Proxy-Secret")
 	if s.proxySecret == "" || len(subjects) != 1 || len(secrets) != 1 ||
 		subtle.ConstantTimeCompare([]byte(secrets[0]), []byte(s.proxySecret)) != 1 {
-		return ""
+		return "", nil
 	}
-	return subjects[0]
+	return subjects[0], nil
 }
 
 func (s server) session(w http.ResponseWriter, r *http.Request) {
-	subject := s.subject(r)
+	subject, err := s.subject(r)
+	if err != nil {
+		dbError(w, err)
+		return
+	}
 	if subject == "" {
 		if s.identity != nil {
 			reply(w, http.StatusUnauthorized, map[string]string{"error": "Sign in to Omnitrix.", "login_url": "/auth/login"})
@@ -158,7 +167,11 @@ func (p session) actor() string {
 
 func (s server) authorize(next func(http.ResponseWriter, *http.Request, session), scopes ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		subject := s.subject(r)
+		subject, err := s.subject(r)
+		if err != nil {
+			dbError(w, err)
+			return
+		}
 		if subject == "" {
 			problem(w, http.StatusUnauthorized, "Sign in through the identity gateway.")
 			return

@@ -54,7 +54,8 @@ func TestPilotIdentityFlow(t *testing.T) {
 		s.routes(http.NotFoundHandler()).ServeHTTP(w, r)
 	}))
 	app.StartTLS()
-	defer app.Close()
+	defer func() { app.Close() }()
+	publicURL := app.URL
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -79,7 +80,7 @@ func TestPilotIdentityFlow(t *testing.T) {
 			reply(w, 200, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "fixture", Algorithm: string(jose.RS256)}}})
 		case "/authorize":
 			q := r.URL.Query()
-			if q.Get("redirect_uri") != app.URL+"/auth/callback" || q.Get("code_challenge_method") != "S256" ||
+			if q.Get("redirect_uri") != publicURL+"/auth/callback" || q.Get("code_challenge_method") != "S256" ||
 				q.Get("nonce") == "" || q.Get("code_challenge") == "" {
 				http.Error(w, "invalid authorize request", http.StatusBadRequest)
 				return
@@ -88,7 +89,7 @@ func TestPilotIdentityFlow(t *testing.T) {
 			grantMu.Lock()
 			grants[code] = grant{q.Get("nonce"), q.Get("code_challenge")}
 			grantMu.Unlock()
-			http.Redirect(w, r, app.URL+"/auth/callback?"+url.Values{"state": {q.Get("state")}, "code": {code}}.Encode(), 303)
+			http.Redirect(w, r, publicURL+"/auth/callback?"+url.Values{"state": {q.Get("state")}, "code": {code}}.Encode(), 303)
 		case "/token":
 			id, secret, ok := r.BasicAuth()
 			if err := r.ParseForm(); err != nil || !ok || id != "pilot-client" || secret != "pilot-client-fixture" {
@@ -124,7 +125,7 @@ func TestPilotIdentityFlow(t *testing.T) {
 	issuer = provider.URL
 	provider.Client().CheckRedirect = noRedirect
 	app.Client().CheckRedirect = noRedirect
-	s.identity, err = newIdentityGateway(ctx, provider.Client(), issuer, app.URL, "pilot-client", "pilot-client-fixture", cfg)
+	s.identity, err = newIdentityGateway(ctx, provider.Client(), issuer, publicURL, "pilot-client", "pilot-client-fixture", cfg, pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +166,16 @@ func TestPilotIdentityFlow(t *testing.T) {
 	auth := call(provider.Client(), "GET", login.Header.Get("Location"), "", nil, 303)
 	callbackURL := auth.Header.Get("Location")
 	call(app.Client(), "GET", callbackURL, "", nil, 401)
+	// Shut down the login replica and finish the same OIDC flow on a replacement.
+	app.Close()
+	s.identity, err = newIdentityGateway(ctx, provider.Client(), issuer, publicURL, "pilot-client", "pilot-client-fixture", cfg, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app = httptest.NewTLSServer(s.routes(http.NotFoundHandler()))
+	app.Client().CheckRedirect = noRedirect
+	callbackURL = app.URL + strings.TrimPrefix(callbackURL, publicURL)
+
 	callback := call(app.Client(), "GET", callbackURL, "", state, 303)
 	if callback.Header.Get("Location") != target {
 		t.Fatal("evidence link was lost during sign-in")
@@ -179,6 +190,15 @@ func TestPilotIdentityFlow(t *testing.T) {
 	if session == nil || !session.Secure || !session.HttpOnly {
 		t.Fatal("missing protected session")
 	}
+	// Retire the callback replica. Its authenticated cookie must work on the next API replica.
+	app.Close()
+	s.identity, err = newIdentityGateway(ctx, provider.Client(), issuer, publicURL, "pilot-client", "pilot-client-fixture", cfg, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app = httptest.NewTLSServer(s.routes(http.NotFoundHandler()))
+	app.Client().CheckRedirect = noRedirect
+
 	call(app.Client(), "GET", app.URL+"/api/v1/session", "", session, 200)
 
 	now := time.Now().UTC()

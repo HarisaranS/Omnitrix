@@ -4,7 +4,7 @@ The Compliance tab generates tenant-scoped SOC 2 and ISO/IEC 27001 evidence repo
 
 ## Upgrade and access
 
-Apply the migration after the Copilot migration. It assigns stable public evidence IDs to existing audit rows and creates lookup indexes. Schedule a maintenance window for the audit table rewrite on populated databases.
+Apply the migration after the Copilot migration. Apply the [identity failover migration](HA.md) before starting the current release. This migration assigns stable public evidence IDs to existing audit rows and creates lookup indexes. Schedule a maintenance window for the audit table rewrite on populated databases.
 
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/006_compliance.sql

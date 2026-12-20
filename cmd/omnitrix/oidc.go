@@ -3,15 +3,18 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 )
 
@@ -24,19 +27,12 @@ type loginFlow struct {
 	expires         time.Time
 }
 
-type loginSession struct {
-	subject string
-	expires time.Time
-}
-
 type identityGateway struct {
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
 	client   *http.Client
 	allowed  configuration
-	mu       sync.Mutex
-	flows    map[string]loginFlow
-	sessions map[string]loginSession
+	db       identityStore
 }
 
 func httpsURL(raw string) (*url.URL, error) {
@@ -48,7 +44,7 @@ func httpsURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func newIdentityGateway(ctx context.Context, client *http.Client, issuer, origin, id, secret string, cfg configuration) (*identityGateway, error) {
+func newIdentityGateway(ctx context.Context, client *http.Client, issuer, origin, id, secret string, cfg configuration, pool *pgxpool.Pool) (*identityGateway, error) {
 	public, err := httpsURL(origin)
 	if err != nil || (public.Path != "" && public.Path != "/") || id == "" || secret == "" {
 		return nil, errors.New("OIDC requires a public HTTPS origin and client credentials")
@@ -76,6 +72,7 @@ func newIdentityGateway(ctx context.Context, client *http.Client, issuer, origin
 	if _, err := httpsURL(metadata.JWKS); err != nil {
 		return nil, errors.New("invalid OIDC key endpoint")
 	}
+	scope := sha256.Sum256([]byte(issuer + "\x00" + id + "\x00" + strings.TrimSuffix(origin, "/")))
 	return &identityGateway{
 		oauth: oauth2.Config{
 			ClientID: id, ClientSecret: secret, Endpoint: endpoint,
@@ -83,7 +80,7 @@ func newIdentityGateway(ctx context.Context, client *http.Client, issuer, origin
 		},
 		verifier: provider.Verifier(&oidc.Config{ClientID: id}),
 		client:   client, allowed: cfg,
-		flows: make(map[string]loginFlow), sessions: make(map[string]loginSession),
+		db: identityStore{pool: pool, scope: hex.EncodeToString(scope[:])},
 	}, nil
 }
 
@@ -107,19 +104,10 @@ func (g *identityGateway) login(w http.ResponseWriter, r *http.Request) {
 	state := opaqueToken()
 	flow := loginFlow{returnTo: evidenceReturn(r.URL.Query().Get("return_to")), nonce: opaqueToken(),
 		verifier: oauth2.GenerateVerifier(), expires: now.Add(5 * time.Minute)}
-	g.mu.Lock()
-	for id, pending := range g.flows {
-		if !now.Before(pending.expires) {
-			delete(g.flows, id)
-		}
-	}
-	if len(g.flows) >= 2048 {
-		g.mu.Unlock()
-		problem(w, http.StatusServiceUnavailable, "Too many sign-in requests. Try again shortly.")
+	if err := g.db.createFlow(r.Context(), state, flow); err != nil {
+		identityError(w, err)
 		return
 	}
-	g.flows[state] = flow
-	g.mu.Unlock()
 	setIdentityCookie(w, flowCookie, state, flow.expires)
 	http.Redirect(w, r, g.oauth.AuthCodeURL(state, oidc.Nonce(flow.nonce), oauth2.S256ChallengeOption(flow.verifier)), http.StatusSeeOther)
 }
@@ -130,12 +118,18 @@ func (g *identityGateway) callback(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnauthorized, "Invalid sign-in state.")
 		return
 	}
-	g.mu.Lock()
-	flow, exists := g.flows[cookie.Value]
-	delete(g.flows, cookie.Value)
-	g.mu.Unlock()
+	flow, err := g.db.consumeFlow(r.Context(), cookie.Value)
+	if errors.Is(err, pgx.ErrNoRows) {
+		setIdentityCookie(w, flowCookie, "", time.Unix(0, 0))
+		problem(w, http.StatusUnauthorized, "The sign-in request expired or was declined.")
+		return
+	}
+	if err != nil {
+		identityError(w, err)
+		return
+	}
 	setIdentityCookie(w, flowCookie, "", time.Unix(0, 0))
-	if !exists || !time.Now().Before(flow.expires) || r.URL.Query().Get("code") == "" {
+	if r.URL.Query().Get("code") == "" {
 		problem(w, http.StatusUnauthorized, "The sign-in request expired or was declined.")
 		return
 	}
@@ -176,39 +170,32 @@ func (g *identityGateway) callback(w http.ResponseWriter, r *http.Request) {
 		expires = limit
 	}
 	sessionID := opaqueToken()
-	g.mu.Lock()
-	for key, session := range g.sessions {
-		if !now.Before(session.expires) {
-			delete(g.sessions, key)
-		}
+	previous := ""
+	if cookie, err := r.Cookie(sessionCookie); err == nil {
+		previous = cookie.Value
 	}
-	if previous, err := r.Cookie(sessionCookie); err == nil {
-		delete(g.sessions, previous.Value)
-	}
-	if len(g.sessions) >= 10000 {
-		g.mu.Unlock()
-		problem(w, http.StatusServiceUnavailable, "The session limit was reached. Try again shortly.")
+	if err := g.db.createSession(r.Context(), sessionID, id.Subject, previous, expires); err != nil {
+		identityError(w, err)
 		return
 	}
-	g.sessions[sessionID] = loginSession{id.Subject, expires}
-	g.mu.Unlock()
 	setIdentityCookie(w, sessionCookie, sessionID, expires)
 	http.Redirect(w, r, flow.returnTo, http.StatusSeeOther)
 }
 
-func (g *identityGateway) subject(r *http.Request) string {
+func (g *identityGateway) subject(r *http.Request) (string, error) {
 	cookie, err := r.Cookie(sessionCookie)
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	session, present := g.sessions[cookie.Value]
-	if !present || !time.Now().Before(session.expires) {
-		delete(g.sessions, cookie.Value)
-		return ""
+	return g.db.subject(r.Context(), cookie.Value)
+}
+
+func identityError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errIdentityCapacity) {
+		problem(w, http.StatusServiceUnavailable, "The sign-in capacity was reached. Try again shortly.")
+		return
 	}
-	return session.subject
+	dbError(w, err)
 }
 
 func (g *identityGateway) logout(w http.ResponseWriter, r *http.Request) {
@@ -217,9 +204,10 @@ func (g *identityGateway) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cookie, err := r.Cookie(sessionCookie); err == nil {
-		g.mu.Lock()
-		delete(g.sessions, cookie.Value)
-		g.mu.Unlock()
+		if err := g.db.revoke(r.Context(), cookie.Value); err != nil {
+			identityError(w, err)
+			return
+		}
 	}
 	setIdentityCookie(w, sessionCookie, "", time.Unix(0, 0))
 	reply(w, http.StatusOK, map[string]string{"status": "signed out"})
