@@ -28,6 +28,7 @@ import (
 )
 
 type normalizedEvent struct {
+	VisionOneOAT      *visionone.OATEvidence     `json:"vision_one_oat,omitempty"`
 	SentinelOneCloud  *sentinelone.CloudEvidence `json:"sentinelone_cloud_alert,omitempty"`
 	SentinelAlert     *sentinel.AlertEvidence    `json:"sentinel_alert,omitempty"`
 	QRadar            *qradar.Evidence           `json:"qradar_offense,omitempty"`
@@ -55,7 +56,7 @@ type normalizedEvent struct {
 
 func (event normalizedEvent) valid() bool {
 	findings := 0
-	for _, present := range []bool{event.Endpoint != nil, event.Sentinel != nil, event.Falcon != nil, event.SentinelOne != nil, event.CortexXDR != nil, event.VisionOne != nil, event.QRadar != nil, event.SentinelAlert != nil, event.SentinelOneCloud != nil} {
+	for _, present := range []bool{event.Endpoint != nil, event.Sentinel != nil, event.Falcon != nil, event.SentinelOne != nil, event.CortexXDR != nil, event.VisionOne != nil, event.QRadar != nil, event.SentinelAlert != nil, event.SentinelOneCloud != nil, event.VisionOneOAT != nil} {
 		if present {
 			findings++
 		}
@@ -65,6 +66,10 @@ func (event normalizedEvent) valid() bool {
 	}
 	if event.QRadar != nil && (!event.QRadar.Valid() || event.Time != event.QRadar.Updated ||
 		event.ActivityID == nil || *event.ActivityID != event.QRadar.Activity() || event.StatusID == nil || *event.StatusID != 0) {
+		return false
+	}
+	if event.VisionOneOAT != nil && (!event.VisionOneOAT.Valid() || event.Time != event.VisionOneOAT.Detected.UnixMilli() ||
+		event.ActivityID == nil || *event.ActivityID != 1 || event.StatusID == nil || *event.StatusID != 0) {
 		return false
 	}
 	if event.VisionOne != nil && (!event.VisionOne.Valid() || event.Time != event.VisionOne.Updated.UnixMilli() ||
@@ -174,7 +179,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	if !uuidPattern.MatchString(parsed.ID) || strings.TrimSpace(parsed.Title) == "" || len(parsed.Title) > 200 ||
 		strings.ContainsRune(parsed.Title, 0) || version < 1 || version > 2147483647 ||
 		(parsed.Source.Category != "authentication" && parsed.Source.Category != "endpoint_alert" &&
-			parsed.Source.Category != "firewall_traffic" && parsed.Source.Category != "dns_policy" && parsed.Source.Category != "email_gateway" && parsed.Source.Category != "sentinel_incident" && parsed.Source.Category != "sentinel_alert" && parsed.Source.Category != "falcon_alert" && parsed.Source.Category != "sentinelone_threat" && parsed.Source.Category != "sentinelone_cloud_alert" && parsed.Source.Category != "cortex_xdr_issue" && parsed.Source.Category != "vision_one_alert" && parsed.Source.Category != "qradar_offense") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
+			parsed.Source.Category != "firewall_traffic" && parsed.Source.Category != "dns_policy" && parsed.Source.Category != "email_gateway" && parsed.Source.Category != "sentinel_incident" && parsed.Source.Category != "sentinel_alert" && parsed.Source.Category != "falcon_alert" && parsed.Source.Category != "sentinelone_threat" && parsed.Source.Category != "sentinelone_cloud_alert" && parsed.Source.Category != "cortex_xdr_issue" && parsed.Source.Category != "vision_one_alert" && parsed.Source.Category != "vision_one_oat" && parsed.Source.Category != "qradar_offense") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
 		return parsed, errors.New("invalid or unsupported rule metadata, logsource or condition")
 	}
 	switch parsed.Level {
@@ -184,7 +189,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	}
 	expectedClass := 3002
 	switch parsed.Source.Category {
-	case "endpoint_alert", "sentinel_incident", "sentinel_alert", "falcon_alert", "sentinelone_threat", "sentinelone_cloud_alert", "cortex_xdr_issue", "vision_one_alert", "qradar_offense":
+	case "endpoint_alert", "sentinel_incident", "sentinel_alert", "falcon_alert", "sentinelone_threat", "sentinelone_cloud_alert", "cortex_xdr_issue", "vision_one_alert", "vision_one_oat", "qradar_offense":
 		expectedClass = defender.FindingClass
 	case "firewall_traffic":
 		expectedClass = firewall.NetworkClass
@@ -255,6 +260,10 @@ func (rule rule) matches(event normalizedEvent) bool {
 			}
 		case "qradar_offense":
 			if event.QRadar == nil {
+				return false
+			}
+		case "vision_one_oat":
+			if event.VisionOneOAT == nil {
 				return false
 			}
 		case "vision_one_alert":

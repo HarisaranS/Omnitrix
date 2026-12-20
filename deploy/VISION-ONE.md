@@ -15,3 +15,9 @@ The connector reads regional Vision One Workbench v3 alerts and maps them to Omn
 | `OMNITRIX_INGEST_URL`, `OMNITRIX_COLLECTOR_TOKEN_FILE` | HTTPS intake and business-bound collector token |
 
 The collector polls by update time with a five-minute lag and 15-minute overlap. Pagination stays on the regional Workbench endpoint. It advances the checkpoint by up to one hour only after Omnitrix acknowledges all pages. Transient failures and throttling replay the pending window with stable snapshot IDs. Long `Retry-After` delays persist across invocations. A checkpoint older than 30 days or a window exceeding 500 pages surfaces an error in Operations.
+
+## Observed Attack Techniques
+
+Run a second job with `VISION_ONE_FEED=oat` and `VISION_ONE_OAT_CUSTOMER_ID` set to the lowercase `customerId` UUID returned on detections for the business. Register a dedicated source and token with both `vision_one_account` and `vision_one_oat_customer_id`. Give the API key read access to Observed Attack Techniques and Business Profile. Omnitrix verifies the authenticated business before querying and the customer ID on each detection. The default feed continues collecting Workbench alerts. [Trend Micro's OAT connector reference](https://github.com/trendmicro/trendai-sentinel-ccf-data-connector)
+
+OAT tracks its own durable checkpoint by ingestion time so late detections are collected. Its OCSF Detection Finding uses the detection timestamp and retains the detection UUID, risk level, MITRE ATT&CK IDs, and customer ID. The intake and detection pipeline deduplicate by provider UUID within the configured source and customer, including when a repeated copy has a different ingestion timestamp.

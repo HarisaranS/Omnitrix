@@ -46,6 +46,7 @@ type collector struct {
 	SentinelOneCloudSite string `json:"sentinelone_cloud_site_id,omitempty"`
 	CortexXDRHost        string `json:"cortex_xdr_host,omitempty"`
 	VisionOneAccount     string `json:"vision_one_account,omitempty"`
+	VisionOneOATCustomer string `json:"vision_one_oat_customer_id,omitempty"`
 	QRadarAccount        string `json:"qradar_account,omitempty"`
 }
 
@@ -62,6 +63,7 @@ type sourcePolicy struct {
 	SentinelOneCloudSite string
 	CortexXDRHost        string
 	VisionOneAccount     string
+	VisionOneOATCustomer string
 	QRadarAccount        string
 }
 
@@ -223,11 +225,14 @@ func parseConfig(data []byte) (configuration, error) {
 		if entry.SentinelOneCloudSite != "" && (entry.SentinelOneAccount == "" || !sentinelone.ID.MatchString(entry.SentinelOneCloudSite)) {
 			return cfg, errors.New("SentinelOne Cloud Detection collectors require an account and site binding")
 		}
+		if entry.VisionOneOATCustomer != "" && (entry.VisionOneAccount == "" || !visionone.ValidCustomerID(entry.VisionOneOATCustomer)) {
+			return cfg, errors.New("Vision One OAT collectors require a regional business and customer ID binding")
+		}
 		sourceKey := [2]string{entry.Tenant, entry.Source}
 		binding := sourcePolicy{DefenderTenant: entry.DefenderTenant, M365Tenant: entry.M365Tenant,
 			WorkspaceCustomer: entry.WorkspaceCustomer, OktaOrg: entry.OktaOrg, SentinelWorkspace: entry.SentinelWorkspace,
 			FalconCID: entry.FalconCID, SentinelOneAccount: entry.SentinelOneAccount, SentinelOneCloudSite: entry.SentinelOneCloudSite, CortexXDRHost: entry.CortexXDRHost,
-			VisionOneAccount: entry.VisionOneAccount, QRadarAccount: entry.QRadarAccount}
+			VisionOneAccount: entry.VisionOneAccount, VisionOneOATCustomer: entry.VisionOneOATCustomer, QRadarAccount: entry.QRadarAccount}
 		if previous, exists := bindings[sourceKey]; exists && previous != binding {
 			return cfg, errors.New("collector credentials for the same source must share their provider tenant binding")
 		}

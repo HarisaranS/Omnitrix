@@ -174,7 +174,7 @@ func (c Connector) get(ctx context.Context, target *url.URL, limit int64, dst an
 	return nil
 }
 
-func (c Connector) poll(ctx context.Context, from, to time.Time) error {
+func (c Connector) verifyBusiness(ctx context.Context) error {
 	// Regional hosts are shared across businesses. Verify the API key's business before reading alerts.
 	var profile struct {
 		BusinessID string
@@ -186,9 +186,22 @@ func (c Connector) poll(ctx context.Context, from, to time.Time) error {
 	if !strings.EqualFold(profile.BusinessID, expected) {
 		return collector.PollFailure{Code: "vision_one_scope"}
 	}
+	return nil
+}
+
+func (c Connector) poll(ctx context.Context, from, to time.Time) error {
 	q := url.Values{"startDateTime": {from.Format(time.RFC3339)}, "endDateTime": {to.Format(time.RFC3339)},
 		"dateTimeTarget": {"updatedDateTime"}, "orderBy": {"id asc"}}
-	target := c.Origin.ResolveReference(&url.URL{Path: alertsPath, RawQuery: q.Encode()})
+	return pollPages(ctx, c, alertsPath, q, c.record, func(e Evidence) bool {
+		return !e.Updated.Before(from) && e.Updated.Before(to)
+	})
+}
+
+func pollPages[T, E any](ctx context.Context, c Connector, path string, q url.Values, normalize func(T) (collector.Record[E], error), inWindow func(E) bool) error {
+	if err := c.verifyBusiness(ctx); err != nil {
+		return err
+	}
+	target := c.Origin.ResolveReference(&url.URL{Path: path, RawQuery: q.Encode()})
 	seen := map[string]bool{}
 	for range 500 {
 		if seen[target.String()] {
@@ -196,7 +209,7 @@ func (c Connector) poll(ctx context.Context, from, to time.Time) error {
 		}
 		seen[target.String()] = true
 		var page struct {
-			Items    []alert
+			Items    []T
 			NextLink string
 			Count    *int
 			Error    json.RawMessage
@@ -216,17 +229,17 @@ func (c Connector) poll(ctx context.Context, from, to time.Time) error {
 			}
 			next = target.ResolveReference(ref)
 			if next.Scheme != c.Origin.Scheme || next.Host != c.Origin.Host ||
-				next.EscapedPath() != alertsPath || next.User != nil || next.Fragment != "" || next.Opaque != "" {
+				next.EscapedPath() != path || next.User != nil || next.Fragment != "" || next.Opaque != "" {
 				return collector.PollFailure{Code: "vision_one_scope"}
 			}
 		}
-		records := make([]collector.Record[Evidence], 0, len(page.Items))
+		records := make([]collector.Record[E], 0, len(page.Items))
 		for _, item := range page.Items {
-			record, err := c.record(item)
+			record, err := normalize(item)
 			if err != nil {
 				return err
 			}
-			if !record.Raw.Updated.Before(from) && record.Raw.Updated.Before(to) {
+			if inWindow(record.Raw) {
 				records = append(records, record)
 			}
 		}

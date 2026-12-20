@@ -124,7 +124,7 @@ The [Okta System Log connector](deploy/OKTA-SYSTEM-LOG.md) polls org-bound audit
 
 The [IBM QRadar connector](deploy/QRADAR.md) imports domain-bound offenses as OCSF-based findings.
 
-The [Trend Micro Vision One connector](deploy/VISION-ONE.md) imports business-bound Workbench alerts as OCSF-based findings.
+The [Trend Micro Vision One connector](deploy/VISION-ONE.md) imports business-bound Workbench alerts and Observed Attack Techniques as OCSF-based findings.
 
 The [Cortex XDR connector](deploy/CORTEX-XDR.md) imports tenant-bound Cortex XDR 5.x issues as OCSF-based findings.
 

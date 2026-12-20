@@ -34,8 +34,16 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return visionone.Collect(ctx, visionone.Connector{API: client, Intake: client, Origin: origin, IntakeURL: target,
-		Account: account, APIKey: apiKey, IntakeToken: token}, dir, time.Now())
+	c := visionone.Connector{API: client, Intake: client, Origin: origin, IntakeURL: target,
+		Account: account, APIKey: apiKey, IntakeToken: token}
+	switch os.Getenv("VISION_ONE_FEED") {
+	case "", "workbench":
+		return visionone.Collect(ctx, c, dir, time.Now())
+	case "oat":
+		return visionone.CollectOAT(ctx, c, os.Getenv("VISION_ONE_OAT_CUSTOMER_ID"), dir, time.Now())
+	default:
+		return errors.New("VISION_ONE_FEED must be workbench or oat")
+	}
 }
 func main() {
 	if err := run(); err != nil {

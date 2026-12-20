@@ -1,0 +1,9 @@
+title: Trend Micro Vision One OAT detection
+id: 583c0ead-9799-41e8-b823-9395ef776132
+logsource:
+  category: vision_one_oat
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

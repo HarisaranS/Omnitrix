@@ -166,6 +166,7 @@ func (s server) replayFailedRecord(w http.ResponseWriter, r *http.Request, p ses
 			cred.SentinelOneCloudSite = policies[index].SentinelOneCloudSite
 			cred.CortexXDRHost = policies[index].CortexXDRHost
 			cred.VisionOneAccount = policies[index].VisionOneAccount
+			cred.VisionOneOATCustomer = policies[index].VisionOneOATCustomer
 			cred.QRadarAccount = policies[index].QRadarAccount
 		} else {
 			if len(s.config.setupAdmins[p.Tenant]) == 0 {
