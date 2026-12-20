@@ -122,6 +122,8 @@ The [Okta System Log connector](deploy/OKTA-SYSTEM-LOG.md) polls org-bound audit
 
 [Splunk, Wazuh, and CEF ingestion](deploy/SIEM-AND-CEF.md) supports native SIEM pulls and outbound forwarding profiles for endpoint, XDR, and network products.
 
+The [Cortex XSOAR connector](deploy/CORTEX-XSOAR.md) imports tenant-bound incidents as OCSF-based findings.
+
 The [IBM QRadar connector](deploy/QRADAR.md) imports domain-bound offenses as OCSF-based findings.
 
 The [Trend Micro Vision One connector](deploy/VISION-ONE.md) imports business-bound Workbench alerts and Observed Attack Techniques as OCSF-based findings.

@@ -1,0 +1,9 @@
+title: Cortex XSOAR incident
+id: 72cb34b1-3a01-43a1-b982-857f03a45753
+logsource:
+  category: cortex_xsoar_incident
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

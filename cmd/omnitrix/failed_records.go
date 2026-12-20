@@ -45,7 +45,7 @@ func quarantineFailures(ctx context.Context, tx pgx.Tx, c collector, records []j
 			continue
 		}
 		var payload []byte
-		if result.Status == "invalid" && c.DefenderTenant == "" && c.M365Tenant == "" && c.WorkspaceCustomer == "" && c.OktaOrg == "" && c.SentinelWorkspace == "" && c.FalconCID == "" && c.SentinelOneAccount == "" && c.CortexXDRHost == "" && c.VisionOneAccount == "" && c.QRadarAccount == "" && len(records[i]) <= failedPayloadLimit && utf8.Valid(records[i]) {
+		if result.Status == "invalid" && c.DefenderTenant == "" && c.M365Tenant == "" && c.WorkspaceCustomer == "" && c.OktaOrg == "" && c.SentinelWorkspace == "" && c.FalconCID == "" && c.SentinelOneAccount == "" && c.CortexXDRHost == "" && c.CortexXSOARHost == "" && c.VisionOneAccount == "" && c.QRadarAccount == "" && len(records[i]) <= failedPayloadLimit && utf8.Valid(records[i]) {
 			payload = records[i]
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO omnitrix.failed_records(tenant,source,source_event_id,reason,fingerprint,payload)
@@ -165,6 +165,7 @@ func (s server) replayFailedRecord(w http.ResponseWriter, r *http.Request, p ses
 			cred.SentinelOneAccount = policies[index].SentinelOneAccount
 			cred.SentinelOneCloudSite = policies[index].SentinelOneCloudSite
 			cred.CortexXDRHost = policies[index].CortexXDRHost
+			cred.CortexXSOARHost = policies[index].CortexXSOARHost
 			cred.VisionOneAccount = policies[index].VisionOneAccount
 			cred.VisionOneOATCustomer = policies[index].VisionOneOATCustomer
 			cred.QRadarAccount = policies[index].QRadarAccount
