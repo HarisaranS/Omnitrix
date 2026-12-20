@@ -5,10 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -46,7 +49,13 @@ func TestWorkspaceDataPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := server{db: store{pool}, config: cfg, proxySecret: "local-workspace-policy-fixture"}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	storage := &eventArchive{root: root}
+	app := server{db: store{pool}, config: cfg, proxySecret: "local-workspace-policy-fixture", archive: storage}
 	httpServer := httptest.NewServer(app.routes(http.NotFoundHandler()))
 	defer httpServer.Close()
 	req := func(method, path, subject, token, body string) *http.Response {
@@ -151,9 +160,9 @@ func TestWorkspaceDataPolicy(t *testing.T) {
 
 	for _, tenant := range []string{a, b} {
 		err := app.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `INSERT INTO omnitrix.events (tenant,source,source_event_id,normalized,received_at,processed_at)
-				SELECT $1,'fixture',id,$2::jsonb,now()-interval '2 days',CASE WHEN id <> 'pending' THEN now() END
-				FROM unnest(ARRAY['old','pinned','pending','case-linked']) ids(id)`, tenant, event); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO omnitrix.events (tenant,source,source_event_id,normalized,received_at,processed_at,raw)
+				SELECT $1,'fixture',id,$2::jsonb,now()-interval '2 days',CASE WHEN id <> 'pending' THEN now() END,$3
+				FROM unnest(ARRAY['old','pinned','pending','case-linked']) ids(id)`, tenant, event, []byte(`{"number":9007199254740993}`)); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `INSERT INTO omnitrix.alerts (tenant,event_id,rule_id,rule_version,title,severity)
@@ -174,12 +183,15 @@ func TestWorkspaceDataPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := app.db.expireTenantEvents(ctx, a, nil); err == nil {
+		t.Fatal("retention must refuse to delete without cold storage")
+	}
 	for _, target := range []struct {
 		tenant  string
 		expired int64
 		changes int
 	}{{a, 1, 1}, {b, 0, 2}} {
-		count, err := app.db.expireTenantEvents(ctx, target.tenant)
+		count, err := app.db.expireTenantEvents(ctx, target.tenant, storage)
 		if err != nil || count != target.expired {
 			t.Fatalf("retention sweep: got %d, %v, want %d", count, err, target.expired)
 		}
@@ -189,7 +201,7 @@ func TestWorkspaceDataPolicy(t *testing.T) {
 				return err
 			}
 			if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='setup.data_policy_changed'),
-				count(*) FILTER (WHERE action='events.expired') FROM omnitrix.audit`).Scan(&audited, &swept); err != nil {
+				count(*) FILTER (WHERE action='events.archived') FROM omnitrix.audit`).Scan(&audited, &swept); err != nil {
 				return err
 			}
 			if retained != 4-int(target.expired) || audited != target.changes || swept != int(target.expired) {
@@ -204,4 +216,89 @@ func TestWorkspaceDataPolicy(t *testing.T) {
 	if after := read(a, "alice"); after.Usage != meterA.Usage {
 		t.Fatalf("retention changed historic usage: %+v %+v", after.Usage, meterA.Usage)
 	}
+
+	// B's longer policy left its matching source event in hot storage. An
+	// unavailable archive must keep it there even after shortening retention.
+	set(b, "bob", `{"daily_events":0,"daily_bytes":0,"retention_days":1}`)
+	unavailable, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailable.Close()
+	if _, err := app.db.expireTenantEvents(ctx, b, &eventArchive{root: unavailable}); err == nil {
+		t.Fatal("storage failure must stop expiry")
+	}
+	if err := app.db.transaction(ctx, b, func(tx pgx.Tx) error {
+		var retained bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM omnitrix.events WHERE source_event_id='old')`).Scan(&retained)
+		if err == nil && !retained {
+			return errors.New("storage failure removed the hot event")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := app.db.expireTenantEvents(ctx, b, storage); err != nil || count != 1 {
+		t.Fatalf("archive retry: %d, %v", count, err)
+	}
+	if count, err := app.db.expireTenantEvents(ctx, b, storage); err != nil || count != 0 {
+		t.Fatalf("repeated archive: %d, %v", count, err)
+	}
+
+	list := func(tenant, subject string) archiveEntry {
+		t.Helper()
+		response := req("GET", "tenants/"+tenant+"/event-archive", subject, "", "")
+		defer response.Body.Close()
+		var result page[archiveEntry]
+		if err := json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != 200 ||
+			len(result.Items) != 1 || result.Items[0].SourceID != "old" {
+			t.Fatalf("unexpected archive list: %+v, HTTP %d, %v", result, response.StatusCode, err)
+		}
+		return result.Items[0]
+	}
+	entryA, entryB := list(a, "alice"), list(b, "bob")
+	if entryA.ID == entryB.ID {
+		t.Fatal("workspaces exposed the same archive entry")
+	}
+	check(req("GET", "tenants/"+b+"/event-archive", "alice", "", ""), 403)
+	for _, fixture := range []struct {
+		tenant, subject, ownID, foreignID string
+	}{{a, "alice", entryA.ID, entryB.ID}, {b, "bob", entryB.ID, entryA.ID}} {
+		eventPath := "tenants/" + fixture.tenant + "/events/"
+		check(req("GET", eventPath+fixture.foreignID, fixture.subject, "", ""), 404)
+		response := req("GET", eventPath+fixture.ownID, fixture.subject, "", "")
+		var result struct {
+			ID         string    `json:"id"`
+			Raw        string    `json:"raw"`
+			ArchivedAt time.Time `json:"archived_at"`
+		}
+		err := json.NewDecoder(response.Body).Decode(&result)
+		response.Body.Close()
+		if err != nil || response.StatusCode != 200 || result.ID != fixture.ownID ||
+			result.ArchivedAt.IsZero() || result.Raw != `{"number":9007199254740993}` {
+			t.Fatalf("unexpected archive retrieval: %+v, HTTP %d, %v", result, response.StatusCode, err)
+		}
+		err = app.db.transaction(ctx, fixture.tenant, func(tx pgx.Tx) error {
+			var reads int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM omnitrix.audit
+				WHERE action='archive.event_retrieved' AND actor=$1 AND resource=$2`, (session{Subject: fixture.subject}).actor(), fixture.ownID).Scan(&reads); err != nil {
+				return err
+			}
+			if reads != 1 {
+				return fmt.Errorf("expected one scoped archive read audit, got %d", reads)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := fs.ReadDir(root.FS(), a)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("unexpected archive directory contents: %v, %v", files, err)
+	}
+	if err := root.WriteFile(filepath.Join(a, files[0].Name()), []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(req("GET", "tenants/"+a+"/events/"+entryA.ID, "alice", "", ""), 503)
 }

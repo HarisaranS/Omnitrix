@@ -413,6 +413,9 @@ try {
   await page.getByRole("button", { name: "Data policy", exact: true }).click();
   assert.equal(await page.getByLabel("Retention days").inputValue(), "14");
   assert.equal(await page.getByLabel("Daily event quota").inputValue(), "1000");
+  await page.getByRole("button", { name: "Events", exact: true }).click();
+  await page.getByRole("button", { name: "Event archive", exact: true }).click();
+  await page.getByText("No archived events in this workspace.", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

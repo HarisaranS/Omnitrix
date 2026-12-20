@@ -67,9 +67,9 @@ func (s store) validateRole(ctx context.Context) error {
 		return errors.New("connect using the restricted omnitrix_app database role")
 	}
 	var isolated bool
-	err = s.pool.QueryRow(ctx, `SELECT count(*) = 26 AND bool_and(relrowsecurity AND relforcerowsecurity AND
+	err = s.pool.QueryRow(ctx, `SELECT count(*) = 27 AND bool_and(relrowsecurity AND relforcerowsecurity AND
 		NOT pg_has_role(relowner, 'MEMBER')) FROM pg_class
-		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses','copilot_summaries','copilot_feedback','oidc_flows','oidc_sessions','collector_health','detection_versions','case_assignments','case_notifications','case_deliveries','setup_members','setup_collectors','connector_history','source_watch','failed_records','case_activity','jira_sync','jira_comments_seen','jira_comment_outbox','tenant_data_policy','tenant_ingestion_daily')`).Scan(&isolated)
+		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses','copilot_summaries','copilot_feedback','oidc_flows','oidc_sessions','collector_health','detection_versions','case_assignments','case_notifications','case_deliveries','setup_members','setup_collectors','connector_history','source_watch','failed_records','case_activity','jira_sync','jira_comments_seen','jira_comment_outbox','tenant_data_policy','tenant_ingestion_daily','event_archive')`).Scan(&isolated)
 	if err != nil || !isolated {
 		return errors.New("database migration or row isolation check failed")
 	}
@@ -192,6 +192,15 @@ func run() error {
 		return err
 	}
 	s := server{db: store{pool}, config: cfg, proxySecret: proxySecret, integrationHTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect}}
+	if dir := os.Getenv("OMNITRIX_EVENT_ARCHIVE_DIR"); dir != "" {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return errors.New("could not open event archive directory")
+		}
+		defer root.Close()
+		s.archive = &eventArchive{root: root}
+	}
+
 	if issuer != "" {
 		identityCtx, done := context.WithTimeout(ctx, 10*time.Second)
 		defer done()

@@ -124,7 +124,7 @@ func (s server) saveDataPolicy(w http.ResponseWriter, r *http.Request, p session
 	reply(w, http.StatusOK, next)
 }
 
-func (s store) expireTenantEvents(ctx context.Context, tenant string) (int64, error) {
+func (s store) expireTenantEvents(ctx context.Context, tenant string, storage *eventArchive) (int64, error) {
 	var count int64
 	err := s.transaction(ctx, tenant, func(tx pgx.Tx) error {
 		// A separate lock keeps retention off the ingestion path. Policy writes
@@ -138,23 +138,11 @@ func (s store) expireTenantEvents(ctx context.Context, tenant string) (int64, er
 		if err != nil {
 			return err
 		}
-		res, err := tx.Exec(ctx, `DELETE FROM omnitrix.events e USING (
-			SELECT candidate.id FROM omnitrix.events candidate
-			WHERE candidate.tenant=$1 AND candidate.processed_at IS NOT NULL
-			AND candidate.received_at < statement_timestamp() - $2::integer * interval '24 hours'
-			AND NOT EXISTS (SELECT FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=candidate.id)
-			AND NOT EXISTS (SELECT FROM omnitrix.case_activity c WHERE c.tenant=$1 AND c.event_id=candidate.id)
-			ORDER BY candidate.received_at,candidate.id LIMIT 500 FOR UPDATE OF candidate SKIP LOCKED
-		) expired WHERE e.tenant=$1 AND e.id=expired.id`, tenant, days)
-		if err != nil {
-			return err
+		if storage == nil {
+			return errors.New("retention requires event archive storage")
 		}
-		count = res.RowsAffected()
-		if count == 0 {
-			return nil
-		}
-		return audit(ctx, tx, tenant, "system:retention", "events.expired", "",
-			map[string]int64{"events": count, "retention_days": int64(days)})
+		count, err = archiveExpired(ctx, tx, storage, tenant, days)
+		return err
 	})
 	return count, err
 }
@@ -164,8 +152,8 @@ func (s server) dataRetentionWorker(ctx context.Context) {
 		delay := time.Minute
 		for _, tenant := range s.config.Tenants {
 			task, cancel := context.WithTimeout(ctx, 5*time.Second)
-			count, err := s.db.expireTenantEvents(task, tenant)
-			if err == nil && count == 500 {
+			count, err := s.db.expireTenantEvents(task, tenant, s.archive)
+			if err == nil && count == archiveBatch {
 				delay = time.Second
 			}
 			cancel()

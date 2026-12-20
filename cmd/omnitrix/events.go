@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -171,6 +172,10 @@ func (s server) eventDetail(w http.ResponseWriter, r *http.Request, p session) {
 		evidence.Raw = string(raw)
 		return auditRead(ctx, tx, p, "evidence.read", id, map[string]string{"entrypoint": "event_search"})
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.archivedEvent(w, r, p, id)
+		return
+	}
 	if err != nil {
 		dbError(w, err)
 		return

@@ -19,6 +19,7 @@ type EventRecord = {
   source: string;
   source_event_id: string;
   received_at: string;
+  archived_at?: string;
   event: { time: number; actor?: string; message?: string; endpoint?: EndpointEvidence };
   raw?: string;
 };
@@ -456,7 +457,7 @@ function WorkspaceDataPolicy({ path }: { path: string }) {
   return <>
     <h2>Ingestion quotas and retention</h2>
     <p>{data.usage.day} UTC · {data.usage.accepted_events.toLocaleString()} accepted events · {data.usage.accepted_bytes.toLocaleString()} accepted bytes</p>
-    <p>Use 0 for an unlimited daily quota or to disable automatic expiry. Retention removes expired processed events. Alert evidence and events linked to cases are preserved.</p>
+    <p>Use 0 for an unlimited daily quota or to disable automatic expiry. Retention moves expired processed events to cold storage. Alert evidence and events linked to cases are preserved.</p>
     <form key={refresh} className="search-form notice" onSubmit={save}>
       <label>Daily event quota<input type="number" name="daily_events" min={0} max={10000000000} defaultValue={data.policy.daily_events} required /></label>
       <label>Daily byte quota<input type="number" name="daily_bytes" min={0} max={1000000000000000} defaultValue={data.policy.daily_bytes} required /></label>
@@ -1547,6 +1548,7 @@ function EventSearch({ base, selected, onSelect, onSearch }: {
   base: string; selected?: string; onSelect: (id: string) => void; onSearch: () => void;
 }) {
   const [path, setPath] = useState(() => searchPath(base));
+  const [archive, setArchive] = useState(false);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -1555,6 +1557,8 @@ function EventSearch({ base, selected, onSelect, onSearch }: {
   }
   return (
     <section className="panel queue" aria-label="Event search results">
+      <button type="button" aria-pressed={archive} onClick={() => setArchive((value) => !value)}>Event archive</button>
+      {archive ? <ArchivedEventList path={base + "/event-archive"} onSelect={onSelect} /> : <>
       <form className="search-form notice" onSubmit={submit}>
         <label>Actor or message<input name="query" type="search" maxLength={160} /></label>
         <label>Source<input name="source" maxLength={128} /></label>
@@ -1562,8 +1566,29 @@ function EventSearch({ base, selected, onSelect, onSearch }: {
         <button type="submit">Search last 24 hours</button>
       </form>
       <EventSearchResults key={path} path={path} selected={selected} onSelect={onSelect} />
+      </>}
     </section>
   );
+}
+
+type ArchiveEntry = { id: string; source: string; source_event_id: string; received_at: string; archived_at: string };
+
+function ArchivedEventList({ path, onSelect }: { path: string; onSelect: (id: string) => void }) {
+  const { current, error, loading, loadMore } = usePage<ArchiveEntry>(path, 0);
+  return <>
+    <h2>Archived events</h2>
+    {error && <p role="alert">{error}</p>}
+    {loading && <p role="status">Loading archived events…</p>}
+    {current && !current.items.length && <p>No archived events in this workspace.</p>}
+    <ul className="entity-events" aria-label="Archived events">
+      {current?.items.map((item) => <li key={item.id}>
+        <button onClick={() => onSelect(item.id)}>{item.source_event_id}</button>
+        <span>{item.source} · Received {formatDate(item.received_at)}</span>
+        <time>Archived {formatDate(item.archived_at)}</time>
+      </li>)}
+    </ul>
+    {current?.next && <button disabled={loading} onClick={loadMore}>Load more archived events</button>}
+  </>;
 }
 
 function EventSearchResults({ path, selected, onSelect }: {
@@ -1636,6 +1661,7 @@ function EventDetail({ path, tenant, showAlert }: { path: string; tenant: string
       <h2>{data.source_event_id}</h2>
       <p><a href={evidenceURL(tenant, "event", data.id)}>Permanent event link</a></p>
       <p>{data.source} · {formatDate(data.event.time)}</p>
+      {data.archived_at && <p>Retrieved from archive · {formatDate(data.archived_at)}</p>}
       {data.event.message && <p>{data.event.message}</p>}
       {data.event.endpoint && <DefenderEvidence evidence={data.event.endpoint} />}
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>

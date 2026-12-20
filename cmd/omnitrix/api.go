@@ -22,6 +22,7 @@ type server struct {
 	proxySecret     string
 	identity        *identityGateway
 	integrationHTTP *http.Client
+	archive         *eventArchive
 }
 
 type session struct {
@@ -99,6 +100,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/notifications/unread", s.authorize(s.caseInboxUnread, caseCoordinate))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/notifications/{id}/read", s.authorize(s.readCaseNotification, caseCoordinate))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/events", s.authorize(s.searchEvents, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/event-archive", s.authorize(s.listEventArchive, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/events/{id}", s.authorize(s.eventDetail, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}/investigation", s.authorize(s.investigation, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/responses", s.authorize(s.responses, casesRead))
