@@ -1,0 +1,9 @@
+title: IBM QRadar offense
+id: 6cc01d8b-208f-47be-bd8b-33d4197fe8ef
+logsource:
+  category: qradar_offense
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

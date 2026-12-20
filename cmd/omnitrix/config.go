@@ -21,6 +21,7 @@ import (
 	"github.com/HarisaranS/Omnitrix/internal/defender"
 	"github.com/HarisaranS/Omnitrix/internal/falcon"
 	"github.com/HarisaranS/Omnitrix/internal/oktalog"
+	"github.com/HarisaranS/Omnitrix/internal/qradar"
 	"github.com/HarisaranS/Omnitrix/internal/sentinel"
 	"github.com/HarisaranS/Omnitrix/internal/sentinelone"
 	"github.com/HarisaranS/Omnitrix/internal/visionone"
@@ -44,6 +45,7 @@ type collector struct {
 	SentinelOneAccount string `json:"sentinelone_account_id,omitempty"`
 	CortexXDRHost      string `json:"cortex_xdr_host,omitempty"`
 	VisionOneAccount   string `json:"vision_one_account,omitempty"`
+	QRadarAccount      string `json:"qradar_account,omitempty"`
 }
 
 type sourcePolicy struct {
@@ -58,6 +60,7 @@ type sourcePolicy struct {
 	SentinelOneAccount string
 	CortexXDRHost      string
 	VisionOneAccount   string
+	QRadarAccount      string
 }
 
 type membership struct {
@@ -208,11 +211,18 @@ func parseConfig(data []byte) (configuration, error) {
 			entry.FalconCID != "" || entry.SentinelOneAccount != "" || entry.CortexXDRHost != "") {
 			return cfg, errors.New("Vision One collectors require a single valid regional business binding")
 		}
+		if entry.QRadarAccount != "" {
+			_, _, ok := qradar.Scope(entry.QRadarAccount)
+			if !ok || entry.DefenderTenant != "" || entry.M365Tenant != "" || entry.WorkspaceCustomer != "" || entry.OktaOrg != "" ||
+				entry.SentinelWorkspace != "" || entry.FalconCID != "" || entry.SentinelOneAccount != "" || entry.CortexXDRHost != "" || entry.VisionOneAccount != "" {
+				return cfg, errors.New("QRadar collectors require a single valid console and domain binding")
+			}
+		}
 		sourceKey := [2]string{entry.Tenant, entry.Source}
 		binding := sourcePolicy{DefenderTenant: entry.DefenderTenant, M365Tenant: entry.M365Tenant,
 			WorkspaceCustomer: entry.WorkspaceCustomer, OktaOrg: entry.OktaOrg, SentinelWorkspace: entry.SentinelWorkspace,
 			FalconCID: entry.FalconCID, SentinelOneAccount: entry.SentinelOneAccount, CortexXDRHost: entry.CortexXDRHost,
-			VisionOneAccount: entry.VisionOneAccount}
+			VisionOneAccount: entry.VisionOneAccount, QRadarAccount: entry.QRadarAccount}
 		if previous, exists := bindings[sourceKey]; exists && previous != binding {
 			return cfg, errors.New("collector credentials for the same source must share their provider tenant binding")
 		}

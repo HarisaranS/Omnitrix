@@ -1109,6 +1109,11 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  qradar_access: "IBM QRadar offense read permissions or credentials need attention",
+  qradar_response: "IBM QRadar returned an unexpected offense response",
+  qradar_unavailable: "IBM QRadar is temporarily unavailable",
+  qradar_throttled: "IBM QRadar rate limit reached",
+  qradar_scope: "IBM QRadar console or offense domain differs from the configured scope",
   vision_one_access: "Trend Micro Vision One read permissions or credentials need attention",
   vision_one_response: "Trend Micro Vision One returned an unexpected response",
   vision_one_unavailable: "Trend Micro Vision One is temporarily unavailable",

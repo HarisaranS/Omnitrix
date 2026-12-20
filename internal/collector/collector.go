@@ -106,7 +106,8 @@ func (r Report) Valid() bool {
 		return false
 	}
 	switch r.ErrorCode {
-	case "vision_one_access", "vision_one_response", "vision_one_unavailable", "vision_one_throttled", "vision_one_scope",
+	case "qradar_access", "qradar_response", "qradar_unavailable", "qradar_throttled", "qradar_scope",
+		"vision_one_access", "vision_one_response", "vision_one_unavailable", "vision_one_throttled", "vision_one_scope",
 		"cortex_xdr_access", "cortex_xdr_response", "cortex_xdr_unavailable", "cortex_xdr_throttled",
 		"sentinelone_access", "sentinelone_response", "sentinelone_unavailable", "sentinelone_throttled", "sentinelone_scope",
 		"falcon_access", "falcon_response", "falcon_unavailable", "falcon_throttled", "falcon_scope",
