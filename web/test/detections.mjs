@@ -45,9 +45,19 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   async function coverage(workspace, expected) {
     const response = await call(owner, workspace + "/dashboard");
     assert.equal(response.status, 200);
-    const { attack_coverage: rows } = await response.json();
+    const { attack_coverage: rows, attack_matrix: matrix } = await response.json();
+    const cloudAccounts = matrix.techniques.find(({ id }) => id === "T1078.004");
+    assert(cloudAccounts.tactics.includes("initial-access"));
+    assert(cloudAccounts.tactics.includes("persistence"));
+    assert.equal(new Set(matrix.techniques.map(({ id }) => id)).size, matrix.techniques.length);
     assert.deepEqual(rows.filter(({ id }) => id === "T1078.004").map(({ rules }) => rules), expected);
-    assert.equal(rows.find(({ id }) => id === "T1566")?.rules, 1);
+    const phishing = rows.find(({ id }) => id === "T1566");
+    assert.equal(phishing.rules, 1);
+    assert.equal(phishing.active_rules[0].origin, "repository");
+    const active = rows.find(({ id }) => id === "T1078.004")?.active_rules ?? [];
+    assert.deepEqual(active.map(({ title, version, origin }) => [title, version, origin]),
+      expected.length ? [[title, 1, "workspace"]] : []);
+    assert.equal(rows.some(({ active_rules }) => active_rules.some((rule) => rule.title === title)), expected.length > 0);
   }
 
   await page.getByLabel("Workspace").selectOption(tenant);
@@ -98,10 +108,30 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await coverage(tenant, [1]);
   await coverage(otherTenant, []);
   await page.getByRole("button", { name: "Dashboards", exact: true }).click();
-  await page.getByText("Mapped techniques", { exact: true }).click();
-  const technique = page.getByRole("region", { name: "ATT&CK techniques" }).getByRole("link", { name: "T1078.004" });
+  const heatmap = page.getByRole("group", { name: "Tactic coverage heatmap" });
+  await heatmap.getByRole("button", { name: /^Initial Access / }).click();
+  const techniqueTable = page.getByRole("region", { name: "ATT&CK techniques" });
+  const technique = techniqueTable.getByRole("link", { name: "T1078.004", exact: true });
   await technique.waitFor();
   assert.equal(await technique.getAttribute("href"), "https://attack.mitre.org/techniques/T1078/004/");
+  const cloudRow = techniqueTable.getByRole("row").filter({ has: page.getByRole("link", { name: "T1078.004", exact: true }) });
+  await cloudRow.getByText("1 active rule", { exact: true }).click();
+  await cloudRow.getByText(title, { exact: true }).waitFor();
+  await cloudRow.getByText("v1 · high · Workspace · browser-fixture", { exact: true }).waitFor();
+  await page.getByLabel("Technique coverage", { exact: true }).selectOption("uncovered");
+  await techniqueTable.getByText("Uncovered", { exact: true }).first().waitFor();
+  assert.equal(await technique.count(), 0);
+  await page.getByLabel("Technique coverage", { exact: true }).selectOption("mapped");
+  await heatmap.getByRole("button", { name: /^Persistence / }).click();
+  await technique.waitFor();
+  await page.getByLabel("Workspace").selectOption(otherTenant);
+  await page.getByRole("button", { name: "Dashboards", exact: true }).click();
+  await heatmap.getByRole("button", { name: /^Initial Access / }).click();
+  await page.getByLabel("Technique coverage", { exact: true }).selectOption("uncovered");
+  await cloudRow.getByText("Uncovered", { exact: true }).waitFor();
+  assert.equal(await cloudRow.getByText(title, { exact: true }).count(), 0);
+  await page.getByLabel("Workspace").selectOption(tenant);
+  await page.getByRole("button", { name: "Dashboards", exact: true }).click();
 
   await intake([["duplicate-actor-a", "same-actor"], ["duplicate-actor-b", "same-actor"], ["distinct-actor", "other-actor"]]);
   await drain();
@@ -146,5 +176,5 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await page.getByLabel("Workspace").selectOption(otherTenant);
   await page.getByRole("button", { name: "Rules", exact: true }).click();
   await page.getByText("No tenant rules yet.").waitFor();
-  console.log("Detection workflow passed: drafts, historical dry runs, independent approval, suppression, case creation and version history");
+  console.log("Detection workflow passed: drafts, historical dry runs, independent approval, suppression, case creation, version history, tactic heatmap and workspace-scoped rule drill-down");
 }

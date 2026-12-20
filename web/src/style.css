@@ -150,3 +150,20 @@ textarea { width: 100%; resize: vertical; }
 @media (max-width: 700px) { .dashboards { grid-template-columns: minmax(0,1fr); } }
 
 .activity-note { white-space: pre-wrap; margin-block: .2rem; }
+
+.attack-coverage { grid-column: 1 / -1; min-width: 0; }
+.attack-heatmap { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; }
+.attack-heatmap button { display: grid; gap: .25rem; align-content: start; text-align: left; padding: .65rem; }
+.attack-heatmap button span { font-size: .875rem; }
+.attack-heatmap button[data-coverage="1"] { background: #113746; }
+.attack-heatmap button[data-coverage="2"] { background: #124b59; }
+.attack-heatmap button[data-coverage="3"] { background: #155c67; }
+.attack-heatmap button[data-coverage="4"] { background: #146b70; }
+.attack-heatmap button:hover { border-color: var(--accent); }
+.attack-heatmap button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+.attack-tactic-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-top: 1rem; }
+.attack-techniques td, .attack-techniques th { text-align: left; white-space: normal; vertical-align: top; }
+.attack-techniques details { margin: 0; }
+.attack-techniques details ul { padding: 0 .75rem .75rem 1.8rem; margin: 0; }
+.attack-techniques details li + li { margin-top: .5rem; }
+.attack-techniques details li span { display: block; color: var(--muted); }

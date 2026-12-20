@@ -1005,8 +1005,16 @@ function AttackTechniqueLink({ id }: { id: string }) {
   return <a href={"https://attack.mitre.org/techniques/" + id.split(".").map(encodeURIComponent).join("/") + "/"}>{id}</a>;
 }
 
+type AttackMappedRule = {
+  id: string; title: string; version: number; severity: string; origin: "repository" | "workspace"; source?: string;
+};
+
 type DashboardData = {
-  attack_coverage: { id: string; name: string; rules: number }[];
+  attack_matrix: {
+    tactics: { id: string; name: string }[];
+    techniques: { id: string; name: string; tactics: string[] }[];
+  };
+  attack_coverage: { id: string; name: string; rules: number; active_rules: AttackMappedRule[] }[];
   attack_catalog_size: number;
   as_of: string;
   bucket_hours: number;
@@ -1076,23 +1084,7 @@ function DashboardResults({ path, refresh }: { path: string; refresh: number }) 
           </div>}
       </details>
     </section>
-    <section aria-labelledby="attack-dashboard">
-      <h2 id="attack-dashboard">MITRE ATT&CK coverage</h2>
-      <p>{count.format(data.attack_coverage.length)} of {count.format(data.attack_catalog_size)} Enterprise techniques and sub-techniques
-        mapped by active rules. Coverage reflects current rules across dashboard periods.</p>
-      {data.attack_coverage.length > 0 && <details className="dashboard-detail">
-        <summary>Mapped techniques</summary>
-        <div className="dashboard-scroll" tabIndex={0} role="region" aria-label="ATT&CK techniques">
-          <table>
-            <thead><tr><th scope="col">Technique ID</th><th scope="col">Name</th><th scope="col">Active rules</th></tr></thead>
-            <tbody>{data.attack_coverage.map((technique) => <tr key={technique.id}>
-              <th scope="row"><AttackTechniqueLink id={technique.id} /></th>
-              <td>{technique.name}</td><td>{count.format(technique.rules)}</td>
-            </tr>)}</tbody>
-          </table>
-        </div>
-      </details>}
-    </section>
+    {data.attack_matrix && <AttackCoverage data={data} />}
     <details className="dashboard-detail">
       <summary>Bucket counts and delays</summary>
       <p>Ingestion lag measures event time to receipt. Detection delay measures receipt to alert creation.</p>
@@ -1114,6 +1106,68 @@ function DashboardResults({ path, refresh }: { path: string; refresh: number }) 
       </div>
     </details>
   </div>;
+}
+
+function AttackCoverage({ data }: { data: DashboardData }) {
+  const [selected, setSelected] = useState("");
+  const [filter, setFilter] = useState("all");
+  const mapped = new Map(data.attack_coverage.map((item) => [item.id, item.active_rules]));
+  const tactics = data.attack_matrix.tactics.map((tactic) => {
+    const techniques = data.attack_matrix.techniques.filter((technique) => technique.tactics.includes(tactic.id));
+    return { ...tactic, techniques, covered: techniques.filter((technique) => mapped.has(technique.id)).length };
+  });
+  const tactic = tactics.find((item) => item.id === selected) ?? tactics.find((item) => item.covered > 0) ?? tactics[0];
+  if (!tactic) return null;
+
+  const visible = tactic.techniques.filter(({ id }) =>
+    filter === "all" || mapped.has(id) === (filter === "mapped"));
+  return <section className="attack-coverage" aria-labelledby="attack-dashboard">
+    <h2 id="attack-dashboard">MITRE ATT&CK® coverage</h2>
+    <p>{data.attack_coverage.length} of {data.attack_catalog_size} Enterprise techniques and sub-techniques mapped by active rules.
+      Coverage reflects current rules across dashboard periods.</p>
+    <div className="attack-heatmap" role="group" aria-label="Tactic coverage heatmap">
+      {tactics.map((item) => {
+        const ratio = item.covered / Math.max(1, item.techniques.length);
+        const level = ratio === 0 ? 0 : Math.ceil(ratio * 4);
+        return <button type="button" key={item.id} data-coverage={level} aria-pressed={item.id === tactic.id}
+          aria-controls="attack-techniques" onClick={() => setSelected(item.id)}>
+          <strong>{item.name}</strong>
+          <span>{item.covered} / {item.techniques.length} mapped</span>
+        </button>;
+      })}
+    </div>
+    <section id="attack-techniques" aria-labelledby="attack-tactic">
+      <div className="attack-tactic-heading">
+        <h3 id="attack-tactic">{tactic.name} techniques</h3>
+        <div><label htmlFor="attack-coverage-filter">Technique coverage </label><select id="attack-coverage-filter" value={filter} onChange={(event) => setFilter(event.target.value)}>
+          <option value="all">All techniques</option>
+          <option value="mapped">Mapped</option>
+          <option value="uncovered">Uncovered</option>
+        </select></div>
+      </div>
+      {visible.length === 0 ? <p>No techniques match this filter.</p> :
+        <div className="dashboard-scroll attack-techniques" tabIndex={0} role="region" aria-label="ATT&CK techniques">
+          <table>
+            <thead><tr><th scope="col">Technique ID</th><th scope="col">Name</th><th scope="col">Coverage</th></tr></thead>
+            <tbody key={tactic.id}>{visible.map((technique) => {
+              const rules = mapped.get(technique.id);
+              return <tr key={technique.id}>
+                <th scope="row"><AttackTechniqueLink id={technique.id} /></th>
+                <td>{technique.name}</td>
+                <td>{rules?.length ? <details>
+                  <summary aria-label={technique.id + " active rules"}>{rules.length} active {rules.length === 1 ? "rule" : "rules"}</summary>
+                  <ul>{rules.map((rule) => <li key={rule.origin + ":" + rule.id + ":" + rule.version}>
+                    <strong>{rule.title}</strong>
+                    <span>v{rule.version} · {rule.severity} · {rule.origin === "repository" ? "Repository" : "Workspace"}
+                      {rule.source && " · " + rule.source}</span>
+                  </li>)}</ul>
+                </details> : <span className="muted">Uncovered</span>}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>}
+    </section>
+  </section>;
 }
 
 function DashboardBars({ buckets, field, label }: {

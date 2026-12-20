@@ -35,13 +35,24 @@ type dashboardRuleActivity struct {
 	LastAlertAt time.Time `json:"last_alert_at"`
 }
 
+type dashboardMappedRule struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Version  int    `json:"version"`
+	Severity string `json:"severity"`
+	Origin   string `json:"origin"`
+	Source   string `json:"source,omitempty"`
+}
+
 type dashboardTechnique struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Rules int    `json:"rules"`
+	ID          string                `json:"id"`
+	Name        string                `json:"name"`
+	Rules       int                   `json:"rules"`
+	ActiveRules []dashboardMappedRule `json:"active_rules"`
 }
 
 type dashboardResult struct {
+	AttackMatrix        attackMatrix            `json:"attack_matrix"`
 	AttackCoverage      []dashboardTechnique    `json:"attack_coverage"`
 	AttackCatalogSize   int                     `json:"attack_catalog_size"`
 	RuleActivity        []dashboardRuleActivity `json:"rule_activity"`
@@ -109,7 +120,7 @@ func (s server) dashboard(w http.ResponseWriter, r *http.Request, p session) {
 		problem(w, http.StatusBadRequest, "Choose a 24-hour or 7-day dashboard.")
 		return
 	}
-	result := dashboardResult{BucketHours: bucketHours, SampleLimit: dashboardRowLimit, Buckets: []dashboardBucket{}, AttackCatalogSize: len(attackCatalog)}
+	result := dashboardResult{BucketHours: bucketHours, SampleLimit: dashboardRowLimit, Buckets: []dashboardBucket{}, AttackCatalogSize: len(attackCatalog), AttackMatrix: enterpriseAttack}
 	ctx := r.Context()
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='5s'"); err != nil {
@@ -147,19 +158,25 @@ func (s server) dashboard(w http.ResponseWriter, r *http.Request, p session) {
 }
 
 func techniqueCoverage(repository, managed []rule) []dashboardTechnique {
-	counts := make(map[string]int)
+	mappings := make(map[string][]dashboardMappedRule)
 	for _, rules := range [][]rule{repository, managed} {
 		for _, rule := range rules {
+			origin := "repository"
+			if rule.managed {
+				origin = "workspace"
+			}
+			mapping := dashboardMappedRule{ID: rule.ID, Title: rule.Title, Version: rule.Version,
+				Severity: rule.Level, Origin: origin, Source: rule.eventSource}
 			for _, id := range rule.AttackTechniques {
 				if attackCatalog[id] != "" {
-					counts[id]++
+					mappings[id] = append(mappings[id], mapping)
 				}
 			}
 		}
 	}
-	coverage := make([]dashboardTechnique, 0, len(counts))
-	for id, count := range counts {
-		coverage = append(coverage, dashboardTechnique{ID: id, Name: attackCatalog[id], Rules: count})
+	coverage := make([]dashboardTechnique, 0, len(mappings))
+	for id, rules := range mappings {
+		coverage = append(coverage, dashboardTechnique{ID: id, Name: attackCatalog[id], Rules: len(rules), ActiveRules: rules})
 	}
 	slices.SortFunc(coverage, func(a, b dashboardTechnique) int { return strings.Compare(a.ID, b.ID) })
 	return coverage
