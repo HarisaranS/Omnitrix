@@ -45,7 +45,7 @@ func quarantineFailures(ctx context.Context, tx pgx.Tx, c collector, records []j
 			continue
 		}
 		var payload []byte
-		if result.Status == "invalid" && len(records[i]) <= failedPayloadLimit && utf8.Valid(records[i]) {
+		if result.Status == "invalid" && c.DefenderTenant == "" && len(records[i]) <= failedPayloadLimit && utf8.Valid(records[i]) {
 			payload = records[i]
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO omnitrix.failed_records(tenant,source,source_event_id,reason,fingerprint,payload)
@@ -152,31 +152,39 @@ func (s server) replayFailedRecord(w http.ResponseWriter, r *http.Request, p ses
 		if reason != "invalid" {
 			return errReplayUnsafe
 		}
-		configured := slices.ContainsFunc(s.config.sources[p.Tenant], func(entry sourcePolicy) bool { return entry.Source == source })
-		if !configured && len(s.config.setupAdmins[p.Tenant]) > 0 {
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM omnitrix.setup_collectors WHERE tenant=$1 AND source=$2
-				AND credential_digest IS NOT NULL)`, p.Tenant, source).Scan(&configured); err != nil {
+		cred := collector{Tenant: p.Tenant, Source: source}
+		policies := s.config.sources[p.Tenant]
+		index := slices.IndexFunc(policies, func(entry sourcePolicy) bool { return entry.Source == source })
+		if index >= 0 {
+			cred.DefenderTenant = policies[index].DefenderTenant
+		} else {
+			if len(s.config.setupAdmins[p.Tenant]) == 0 {
+				return errReplayUnsafe
+			}
+			err := tx.QueryRow(ctx, `SELECT coalesce(defender_tenant_id,'') FROM omnitrix.setup_collectors
+				WHERE tenant=$1 AND source=$2 AND credential_digest IS NOT NULL`, p.Tenant, source).Scan(&cred.DefenderTenant)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errReplayUnsafe
+			}
+			if err != nil {
 				return err
 			}
-		}
-		if !configured {
-			return errReplayUnsafe
 		}
 		var corrected ingestRecord
 		if len(input.Record) > failedPayloadLimit || !utf8.Valid(input.Record) || decodeStrict(bytes.NewReader(input.Record), &corrected) != nil ||
 			!identifier.MatchString(corrected.ID) || (original != nil && corrected.ID != *original) {
 			return errReplayInvalid
 		}
-		batch, err := prepareIntake([]json.RawMessage{input.Record})
+		batch, err := prepareIntake([]json.RawMessage{input.Record}, cred.DefenderTenant)
 		if err != nil {
 			return err
 		}
-		results, err := batch.persist(ctx, tx, collector{Tenant: p.Tenant, Source: source}, true)
+		results, err := batch.persist(ctx, tx, cred, true)
 		if err != nil {
 			return err
 		}
 		switch results[0].Status {
-		case "invalid":
+		case "invalid", "tenant_mismatch":
 			return errReplayInvalid
 		case "conflict":
 			return errReplayUnsafe

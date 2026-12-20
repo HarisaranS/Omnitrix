@@ -1,0 +1,9 @@
+title: Defender endpoint alert
+id: 190dc313-953f-4bbf-b504-35c0aabfdc47
+logsource:
+  category: endpoint_alert
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

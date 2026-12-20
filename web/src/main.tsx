@@ -19,7 +19,7 @@ type EventRecord = {
   source: string;
   source_event_id: string;
   received_at: string;
-  event: { time: number; actor?: string; message?: string };
+  event: { time: number; actor?: string; message?: string; endpoint?: EndpointEvidence };
   raw?: string;
 };
 type Evidence = Alert & Omit<EventRecord, "id">;
@@ -44,6 +44,7 @@ type Case = {
   sla_deadline?: string;
   sla_escalated_at?: string;
   sla_status: "pending" | "within_sla" | "overdue" | "met" | "missed";
+  has_endpoint_evidence?: boolean;
   disposition_held?: boolean;
   priority_review?: boolean;
   updated_at: string;
@@ -379,7 +380,7 @@ function NotificationInbox({ base, refresh, changed, openCase }: {
 
 type SetupMember = { subject: string; role: string; managed: boolean };
 type SetupConnector = {
-  source: string; provider: string; secret_ref?: string; stale_after_minutes: number; active: boolean; managed: boolean;
+  source: string; provider: string; defender_tenant_id?: string; secret_ref?: string; stale_after_minutes: number; active: boolean; managed: boolean;
 };
 type SetupState = {
   team: SetupMember[]; connectors: SetupConnector[];
@@ -464,13 +465,14 @@ function SetupConnectors({ path, connectors, changed }: {
 }) {
   const [credential, setCredential] = useState<{ source: string; token: string }>();
   const [editing, setEditing] = useState<SetupConnector>();
+  const [providerChoice, setProviderChoice] = useState("webhook");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function save(action: string, source: string, provider = "", reference = "", minutes = 0) {
+  async function save(action: string, source: string, provider = "", reference = "", minutes = 0, defenderTenant = "") {
     setBusy(true); setError(""); setCredential(undefined);
     try {
       const result = await api<{ token?: string }>(path + "/connectors", { method: "POST",
-        body: JSON.stringify({ action, source, provider, secret_ref: reference, stale_after_minutes: minutes }) });
+        body: JSON.stringify({ action, source, provider, secret_ref: reference, stale_after_minutes: minutes, defender_tenant_id: defenderTenant }) });
       if (result.token) setCredential({ source, token: result.token });
       setEditing(undefined);
       changed();
@@ -481,7 +483,7 @@ function SetupConnectors({ path, connectors, changed }: {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     void save(editing ? "update" : "register", editing?.source ?? String(form.get("source")), String(form.get("provider") ?? ""),
-      String(form.get("reference")), Number(form.get("freshness")));
+      String(form.get("reference")), Number(form.get("freshness")), String(form.get("defender_tenant") ?? ""));
   }
   return <>
     <h2>Connectors</h2>
@@ -489,9 +491,10 @@ function SetupConnectors({ path, connectors, changed }: {
     <form className="search-form notice" key={editing?.source ?? "new"} onSubmit={register}>
       {editing ? <p>Settings for {editing.source}</p> : <>
         <label>Source name<input name="source" required maxLength={128} /></label>
-        <label>Connector type<select name="provider">
-          <option value="webhook">Generic webhook</option><option value="entra">Microsoft Entra</option><option value="cloudtrail">AWS CloudTrail</option>
+        <label>Connector type<select name="provider" value={providerChoice} onChange={(event) => setProviderChoice(event.target.value)}>
+          <option value="webhook">Generic webhook</option><option value="entra">Microsoft Entra</option><option value="cloudtrail">AWS CloudTrail</option><option value="defender">Microsoft Defender for Endpoint</option>
         </select></label>
+        {providerChoice === "defender" && <label>Microsoft Entra tenant ID<input name="defender_tenant" required maxLength={36} /></label>}
       </>}
       <label>Secret reference<input name="reference" placeholder="secret://workspace/collector" defaultValue={editing?.secret_ref} required maxLength={209} /></label>
       <label>Stale after minutes<input name="freshness" type="number" min={1} max={10080} required defaultValue={editing?.stale_after_minutes ?? 60} /></label>
@@ -508,6 +511,7 @@ function SetupConnectors({ path, connectors, changed }: {
       {connectors.map((item) => <li key={(item.managed ? "managed:" : "deployment:") + item.source}>
         <strong>{item.source} · {item.provider}</strong>
         <span>{item.active ? "Credential active" : "Credential revoked"} · Stale after {item.stale_after_minutes} minutes</span>
+        {item.defender_tenant_id && <span>Microsoft tenant {item.defender_tenant_id}</span>}
         {item.secret_ref && <code>{item.secret_ref}</code>}
         {item.managed && <div className="form-actions">
           <button disabled={busy} onClick={() => setEditing(item)}>Edit {item.source}</button>
@@ -1043,6 +1047,11 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  defender_unavailable: "Microsoft Graph request unavailable",
+  defender_throttled: "Microsoft Graph rate limit reached",
+  defender_access: "Defender application credentials or permissions need attention",
+  defender_response: "Unexpected Defender response",
+  defender_tenant: "Unexpected Defender provider or tenant",
   aws_unavailable: "AWS request unavailable",
   aws_throttled: "AWS rate limit reached",
   aws_access: "AWS credentials, account, or permissions need attention",
@@ -1336,6 +1345,73 @@ function Queue({ base, section, refresh, selected, onSelect }: {
   );
 }
 
+type EndpointEvidence = {
+  alert_id: string;
+  provider_tenant_id: string;
+  title: string;
+  severity: string;
+  status?: string;
+  incident_id?: string;
+  updated_at: string;
+  devices?: { id?: string; name?: string; platform?: string; verdict?: string }[];
+  files?: { name?: string; sha256?: string; device_id?: string; verdict?: string }[];
+};
+
+function DefenderEvidence({ evidence }: { evidence: EndpointEvidence }) {
+  return <div>
+    <dl>
+      <dt>Defender alert</dt><dd>{evidence.title}</dd>
+      <dt>Provider alert ID</dt><dd>{evidence.alert_id}</dd>
+      {evidence.incident_id && <><dt>Provider incident</dt><dd>{evidence.incident_id}</dd></>}
+      <dt>Provider severity</dt><dd>{evidence.severity}</dd>
+      {evidence.status && <><dt>Provider status</dt><dd>{evidence.status}</dd></>}
+      <dt>Provider updated</dt><dd>{formatDate(evidence.updated_at)}</dd>
+    </dl>
+    {!!evidence.devices?.length && <>
+      <h3>Devices</h3>
+      <ul className="entity-events">{evidence.devices.map((device, index) => <li key={index}>
+        <strong>{device.name || device.id}</strong>
+        {device.name && device.id && <span>{device.id}</span>}
+        {device.platform && <span>{device.platform}</span>}
+        {device.verdict && <span>{device.verdict}</span>}
+      </li>)}</ul>
+    </>}
+    {!!evidence.files?.length && <>
+      <h3>Files</h3>
+      <ul className="entity-events">{evidence.files.map((file, index) => <li key={index}>
+        <strong>{file.name || "File hash"}</strong>
+        {file.sha256 && <code>{file.sha256}</code>}
+        {file.device_id && <span>{file.device_id}</span>}
+        {file.verdict && <span>{file.verdict}</span>}
+      </li>)}</ul>
+    </>}
+  </div>;
+}
+
+function EndpointSnapshots({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Endpoint evidence</summary>
+    {open && <EndpointSnapshotEntries path={path + "/endpoint"} tenant={tenant} refresh={refresh} />}
+  </details>;
+}
+
+function EndpointSnapshotEntries({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
+  const { data, error } = useRecord<Page<EventRecord>>(path, refresh);
+  if (!data) return <p role={error ? "alert" : "status"}>{error || "Loading endpoint evidence…"}</p>;
+  const latest = data.items[0]?.event.endpoint;
+  if (!latest) return <p>No endpoint observations recorded.</p>;
+  return <section aria-label="Defender observations">
+    <DefenderEvidence evidence={latest} />
+    <h3>Evidence snapshots</h3>
+    <ul className="entity-events">{data.items.map((item) => <li key={item.id}>
+      <a href={evidenceURL(tenant, "event", item.id)}>
+        {item.event.endpoint?.status || "Endpoint observation"} · {formatDate(item.event.time)}
+      </a>
+    </li>)}</ul>
+  </section>;
+}
+
 function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
   path: string; tenant: string; refresh: number; writable: boolean; showCase: (id: string) => void; showEvent: (id: string) => void;
 }) {
@@ -1369,6 +1445,7 @@ function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
       </dl>
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
+      {data.event.endpoint && <EndpointSnapshots path={path} tenant={tenant} refresh={refresh} />}
       <EntityTimeline path={path + "/investigation"} tenant={tenant} refresh={refresh} showEvent={showEvent} />
       {actionError && <p role="alert">{actionError}</p>}
       {data.case_id ? <button className="primary" onClick={() => showCase(data.case_id!)}>View case</button> :
@@ -1489,6 +1566,7 @@ function EventDetail({ path, tenant, showAlert }: { path: string; tenant: string
       <p><a href={evidenceURL(tenant, "event", data.id)}>Permanent event link</a></p>
       <p>{data.source} · {formatDate(data.event.time)}</p>
       {data.event.message && <p>{data.event.message}</p>}
+      {data.event.endpoint && <DefenderEvidence evidence={data.event.endpoint} />}
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
       {alertID && showAlert && <button onClick={() => showAlert(alertID)}>View alert</button>}
@@ -1648,6 +1726,8 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
         canAssign={membership.scopes.includes("cases:coordinate")} saved={(updated) => { setData(updated); saved(); }} />
       {membership.scopes.includes("cases:coordinate") && <CaseIntegrations path={path + "/integrations"}
         canCreate={membership.scopes.includes("cases:jira")} />}
+      {showEvent && data.has_endpoint_evidence && <EndpointSnapshots path={base + "/alerts/" + data.alert_id}
+        tenant={membership.tenant} refresh={refresh} />}
       {showEvent && <EntityTimeline path={"tenants/" + encodeURIComponent(membership.tenant) + "/alerts/" + data.alert_id + "/investigation"}
         tenant={membership.tenant} refresh={refresh} showEvent={showEvent} />}
       {showEvent && <CopilotPanel path={path + "/copilot"} revision={data.revision} writable={writable} showEvent={showEvent} />}

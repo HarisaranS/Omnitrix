@@ -16,21 +16,25 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/HarisaranS/Omnitrix/internal/defender"
 )
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type collector struct {
-	Tenant       string `json:"tenant"`
-	Source       string `json:"source"`
-	Digest       string `json:"sha256"`
-	StaleMinutes int    `json:"stale_after_minutes,omitempty"`
+	Tenant         string `json:"tenant"`
+	Source         string `json:"source"`
+	Digest         string `json:"sha256"`
+	StaleMinutes   int    `json:"stale_after_minutes,omitempty"`
+	DefenderTenant string `json:"defender_tenant_id,omitempty"`
 }
 
 type sourcePolicy struct {
-	Source       string
-	StaleMinutes int
+	Source         string
+	StaleMinutes   int
+	DefenderTenant string
 }
 
 type membership struct {
@@ -132,6 +136,7 @@ func parseConfig(data []byte) (configuration, error) {
 	}
 	cfg.byDigest = make(map[[sha256.Size]byte]collector)
 	policies := map[string]map[string]int{}
+	defenderTenants := map[[2]string]string{}
 	for _, entry := range cfg.Collectors {
 		digest, err := hex.DecodeString(entry.Digest)
 		if err != nil || len(digest) != sha256.Size || !tenants[entry.Tenant] || (!identifier.MatchString(entry.Source) || entry.Source == setupTestSource) {
@@ -141,6 +146,15 @@ func parseConfig(data []byte) (configuration, error) {
 		if _, exists := cfg.byDigest[key]; exists {
 			return cfg, errors.New("duplicate collector credential")
 		}
+		if entry.DefenderTenant != "" && !defender.TenantID.MatchString(entry.DefenderTenant) {
+			return cfg, errors.New("invalid Microsoft tenant ID for collector")
+		}
+		entry.DefenderTenant = strings.ToLower(entry.DefenderTenant)
+		sourceKey := [2]string{entry.Tenant, entry.Source}
+		if previous, exists := defenderTenants[sourceKey]; exists && previous != entry.DefenderTenant {
+			return cfg, errors.New("collector credentials for the same source must share the Defender tenant binding")
+		}
+		defenderTenants[sourceKey] = entry.DefenderTenant
 		if entry.StaleMinutes < 0 || entry.StaleMinutes > 10080 {
 			return cfg, errors.New("collector threshold must be between 1 and 10080 minutes, or omitted")
 		}
@@ -159,7 +173,7 @@ func parseConfig(data []byte) (configuration, error) {
 	cfg.sources = make(map[string][]sourcePolicy)
 	for tenant, sources := range policies {
 		for _, source := range slices.Sorted(maps.Keys(sources)) {
-			cfg.sources[tenant] = append(cfg.sources[tenant], sourcePolicy{source, sources[source]})
+			cfg.sources[tenant] = append(cfg.sources[tenant], sourcePolicy{Source: source, StaleMinutes: sources[source], DefenderTenant: defenderTenants[[2]string{tenant, source}]})
 		}
 	}
 	if err := cfg.indexEntities(policies); err != nil {

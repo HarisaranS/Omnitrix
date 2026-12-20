@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HarisaranS/Omnitrix/internal/defender"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -47,12 +48,13 @@ type setupMember struct {
 }
 
 type setupCollector struct {
-	Source       string `json:"source"`
-	Provider     string `json:"provider"`
-	Reference    string `json:"secret_ref,omitempty"`
-	StaleMinutes int    `json:"stale_after_minutes"`
-	Active       bool   `json:"active"`
-	Managed      bool   `json:"managed"`
+	Source         string `json:"source"`
+	Provider       string `json:"provider"`
+	Reference      string `json:"secret_ref,omitempty"`
+	DefenderTenant string `json:"defender_tenant_id,omitempty"`
+	StaleMinutes   int    `json:"stale_after_minutes"`
+	Active         bool   `json:"active"`
+	Managed        bool   `json:"managed"`
 }
 
 type setupTest struct {
@@ -78,7 +80,7 @@ func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session
 	}
 	for _, source := range s.config.sources[p.Tenant] {
 		result.Connectors = append(result.Connectors, setupCollector{
-			Source: source.Source, Provider: "deployment", StaleMinutes: source.StaleMinutes, Active: true,
+			Source: source.Source, Provider: "deployment", StaleMinutes: source.StaleMinutes, Active: true, DefenderTenant: source.DefenderTenant,
 		})
 	}
 	ctx := r.Context()
@@ -98,14 +100,14 @@ func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		rows, err = tx.Query(ctx, `SELECT source,provider,secret_ref,stale_minutes,credential_digest IS NOT NULL
+		rows, err = tx.Query(ctx, `SELECT source,provider,secret_ref,stale_minutes,credential_digest IS NOT NULL,coalesce(defender_tenant_id,'')
 			FROM omnitrix.setup_collectors WHERE tenant=$1 ORDER BY source`, p.Tenant)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			item := setupCollector{Managed: true}
-			if err := rows.Scan(&item.Source, &item.Provider, &item.Reference, &item.StaleMinutes, &item.Active); err != nil {
+			if err := rows.Scan(&item.Source, &item.Provider, &item.Reference, &item.StaleMinutes, &item.Active, &item.DefenderTenant); err != nil {
 				rows.Close()
 				return err
 			}
@@ -196,11 +198,12 @@ func (s server) updateSetupMember(w http.ResponseWriter, r *http.Request, p sess
 
 func (s server) saveSetupCollector(w http.ResponseWriter, r *http.Request, p session) {
 	var in struct {
-		Action       string `json:"action"`
-		Source       string `json:"source"`
-		Provider     string `json:"provider"`
-		Reference    string `json:"secret_ref"`
-		StaleMinutes int    `json:"stale_after_minutes"`
+		Action         string `json:"action"`
+		Source         string `json:"source"`
+		Provider       string `json:"provider"`
+		Reference      string `json:"secret_ref"`
+		DefenderTenant string `json:"defender_tenant_id"`
+		StaleMinutes   int    `json:"stale_after_minutes"`
 	}
 	if !readJSON(w, r, 2048, &in) {
 		return
@@ -213,13 +216,18 @@ func (s server) saveSetupCollector(w http.ResponseWriter, r *http.Request, p ses
 	switch in.Action {
 	case "register", "update":
 		if !setupSecretRef.MatchString(in.Reference) || in.StaleMinutes < 1 || in.StaleMinutes > 10080 ||
-			(in.Action == "register" && in.Provider != "webhook" && in.Provider != "entra" && in.Provider != "cloudtrail") {
+			(in.Action == "register" && in.Provider != "webhook" && in.Provider != "entra" && in.Provider != "cloudtrail" && in.Provider != "defender") {
 			problem(w, http.StatusBadRequest, "Choose a connector type, a secret:// reference and a freshness threshold of 1 to 10080 minutes.")
 			return
 		}
 	case "rotate", "revoke":
 	default:
 		problem(w, http.StatusBadRequest, "Invalid connector action.")
+		return
+	}
+	if in.Action == "register" && ((in.Provider == "defender" && !defender.TenantID.MatchString(in.DefenderTenant)) ||
+		(in.Provider != "defender" && in.DefenderTenant != "")) {
+		problem(w, http.StatusBadRequest, "Defender collectors require a Microsoft Entra tenant ID.")
 		return
 	}
 	var token string
@@ -251,8 +259,8 @@ func (s server) saveSetupCollector(w http.ResponseWriter, r *http.Request, p ses
 			if found || count >= 64 {
 				return errSetupConflict
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO omnitrix.setup_collectors(tenant,source,provider,secret_ref,stale_minutes,credential_digest)
-				VALUES($1,$2,$3,$4,$5,$6)`, p.Tenant, in.Source, in.Provider, in.Reference, in.StaleMinutes, digest); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO omnitrix.setup_collectors(tenant,source,provider,secret_ref,stale_minutes,credential_digest,defender_tenant_id)
+				VALUES($1,$2,$3,$4,$5,$6,nullif($7,''))`, p.Tenant, in.Source, in.Provider, in.Reference, in.StaleMinutes, digest, strings.ToLower(in.DefenderTenant)); err != nil {
 				return err
 			}
 		} else {
@@ -290,8 +298,8 @@ func (s server) managedCredential(ctx context.Context, token string) (collector,
 	sum := sha256.Sum256([]byte(token))
 	c := collector{Tenant: tenant}
 	err := s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, "SELECT source,stale_minutes FROM omnitrix.setup_collectors WHERE tenant=$1 AND credential_digest=$2",
-			tenant, sum[:]).Scan(&c.Source, &c.StaleMinutes)
+		return tx.QueryRow(ctx, "SELECT source,stale_minutes,coalesce(defender_tenant_id,'') FROM omnitrix.setup_collectors WHERE tenant=$1 AND credential_digest=$2",
+			tenant, sum[:]).Scan(&c.Source, &c.StaleMinutes, &c.DefenderTenant)
 	})
 	// Deployment configuration takes precedence if the operator later provisions the same source.
 	if err == nil && slices.ContainsFunc(s.config.sources[tenant], func(src sourcePolicy) bool { return src.Source == c.Source }) {

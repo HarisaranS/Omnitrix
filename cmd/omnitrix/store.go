@@ -64,7 +64,7 @@ func lockIntake(ctx context.Context, tx pgx.Tx, tenant string) error {
 }
 
 func (s store) ingest(ctx context.Context, c collector, records []json.RawMessage) ([]intakeResult, error) {
-	batch, err := prepareIntake(records)
+	batch, err := prepareIntake(records, c.DefenderTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ type preparedIntake struct {
 	first     map[string]int
 }
 
-func prepareIntake(records []json.RawMessage) (preparedIntake, error) {
+func prepareIntake(records []json.RawMessage, defenderTenant string) (preparedIntake, error) {
 	results := make([]intakeResult, len(records))
 	ids := make([]string, 0, len(records))
 	documents := make([]string, 0, len(records))
@@ -111,7 +111,12 @@ func prepareIntake(records []json.RawMessage) (preparedIntake, error) {
 			continue
 		}
 		var event normalizedEvent
-		if err := decodeStrict(bytes.NewReader(record.Event), &event); err != nil || !event.valid() {
+		err = decodeStrict(bytes.NewReader(record.Event), &event)
+		if event.Endpoint != nil && (defenderTenant == "" || !strings.EqualFold(defenderTenant, event.Endpoint.TenantID)) {
+			result.Status, result.ID = "tenant_mismatch", ""
+			continue
+		}
+		if err != nil || !event.valid() || (defenderTenant != "" && event.Endpoint == nil) {
 			continue
 		}
 		document, err := json.Marshal(event)
@@ -230,6 +235,22 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 				return cmp.Compare(a.event.Actor, b.event.Actor)
 			})
 		}
+		// Workers acquire provider finding keys in a consistent order.
+		if slices.ContainsFunc(events, func(e pendingEvent) bool { return e.event.Endpoint != nil }) {
+			slices.SortStableFunc(events, func(a, b pendingEvent) int {
+				left, right := a.event.Endpoint, b.event.Endpoint
+				switch {
+				case left == nil && right == nil:
+					return 0
+				case left == nil:
+					return -1
+				case right == nil:
+					return 1
+				default:
+					return cmp.Or(cmp.Compare(a.source, b.source), cmp.Compare(left.TenantID, right.TenantID), cmp.Compare(left.AlertID, right.AlertID))
+				}
+			})
+		}
 		active := slices.Concat(rules, managed)
 		batch := &pgx.Batch{}
 		ids := make([]string, 0, len(events))
@@ -237,6 +258,14 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 			ids = append(ids, event.id)
 			for _, rule := range active {
 				if (rule.eventSource != "" && rule.eventSource != event.source) || !rule.matches(event.event) {
+					continue
+				}
+				if rule.Source.Category == "endpoint_alert" {
+					endpoint := event.event.Endpoint
+					batch.Queue(`INSERT INTO omnitrix.alerts
+						(tenant,event_id,rule_id,rule_version,title,severity,provider_source,provider_tenant,provider_finding_id)
+						VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
+						tenant, event.id, rule.ID, rule.Version, rule.Title, endpoint.Severity, event.source, endpoint.TenantID, endpoint.AlertID)
 					continue
 				}
 				if rule.suppressionMinutes > 0 && strings.TrimSpace(event.event.Actor) != "" {
@@ -285,24 +314,25 @@ type alertDetail struct {
 }
 
 type caseRow struct {
-	ID              string     `json:"id"`
-	AlertID         string     `json:"alert_id"`
-	Title           string     `json:"title"`
-	Severity        string     `json:"severity"`
-	Status          string     `json:"status"`
-	Note            string     `json:"note"`
-	Revision        int        `json:"revision"`
-	AssignedTo      *string    `json:"assigned_to,omitempty"`
-	SLADeadline     *time.Time `json:"sla_deadline,omitempty"`
-	SLAEscalatedAt  *time.Time `json:"sla_escalated_at,omitempty"`
-	SLAStatus       string     `json:"sla_status"`
-	DispositionHeld bool       `json:"disposition_held"`
-	PriorityReview  bool       `json:"priority_review"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ID                  string     `json:"id"`
+	AlertID             string     `json:"alert_id"`
+	Title               string     `json:"title"`
+	Severity            string     `json:"severity"`
+	Status              string     `json:"status"`
+	Note                string     `json:"note"`
+	Revision            int        `json:"revision"`
+	AssignedTo          *string    `json:"assigned_to,omitempty"`
+	SLADeadline         *time.Time `json:"sla_deadline,omitempty"`
+	SLAEscalatedAt      *time.Time `json:"sla_escalated_at,omitempty"`
+	SLAStatus           string     `json:"sla_status"`
+	DispositionHeld     bool       `json:"disposition_held"`
+	HasEndpointEvidence bool       `json:"has_endpoint_evidence,omitempty"`
+	PriorityReview      bool       `json:"priority_review"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 func scanCase(row pgx.Row) (caseRow, error) {
 	var item caseRow
-	err := row.Scan(&item.ID, &item.AlertID, &item.Title, &item.Severity, &item.Status, &item.Note, &item.Revision, &item.UpdatedAt, &item.DispositionHeld, &item.PriorityReview, &item.AssignedTo, &item.SLADeadline, &item.SLAEscalatedAt, &item.SLAStatus)
+	err := row.Scan(&item.ID, &item.AlertID, &item.Title, &item.Severity, &item.Status, &item.Note, &item.Revision, &item.UpdatedAt, &item.DispositionHeld, &item.PriorityReview, &item.AssignedTo, &item.SLADeadline, &item.SLAEscalatedAt, &item.SLAStatus, &item.HasEndpointEvidence)
 	return item, err
 }

@@ -32,7 +32,7 @@ CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql \
-  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql
+  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql
 npm --prefix web ci
 npm --prefix web run build
 go build -trimpath -o omnitrix ./cmd/omnitrix
@@ -96,6 +96,7 @@ Open **SOC Copilot** in a case to generate a local evidence summary, follow its 
 **Dashboards** shows ingestion volume, alert severity, and pipeline delays. [Dashboard and release recovery guide](deploy/RELEASE-RECOVERY.md)
 
 The [CloudTrail connector](deploy/CLOUDTRAIL.md) polls AWS management events and reports run status. The **Operations** tab shows the tenant's detection queue and the time of the latest accepted event for each configured ingestion source. Direct analysts can access it. Set `stale_after_minutes` per collector in the deployment configuration (default 60, configurable from 1 to 10,080 minutes). Collector credentials for the same tenant and source must share that threshold during rotation. Sources without received events show **Waiting for events**. Freshness reflects accepted live telemetry. Operations also shows ingestion lag, health changes, missing-data alerts, and failed records with controlled replay. [Ingestion reliability guide](deploy/INGESTION-RELIABILITY.md)
+The [Microsoft Defender for Endpoint connector](deploy/DEFENDER.md) imports tenant-bound endpoint alerts and links device and file observations to Omnitrix alerts and cases.
 
 Tenant administrators can manage team roles, connector credential references, freshness settings, and pipeline tests from **Setup**. [Workspace onboarding guide](deploy/TENANT-SETUP.md)
 

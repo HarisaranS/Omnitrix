@@ -34,7 +34,15 @@ func TestRuleSubset(t *testing.T) {
 	matched := decode(`{"schema_version":"1.3.0","time":1760000000000,"class_uid":3002,"activity_id":1,"status_id":2}`)
 	success := decode(`{"schema_version":"1.3.0","time":1760000000000,"class_uid":3002,"activity_id":1,"status_id":1}`)
 	missing := decode(`{"schema_version":"1.3.0","time":1760000000000,"class_uid":3002,"activity_id":1}`)
-	if !matched.valid() || !success.valid() || missing.valid() || !rules[0].matches(matched) || rules[0].matches(success) {
+	var failedSignIn *rule
+	for i := range rules {
+		if rules[i].Title == "Failed sign-in" {
+			failedSignIn = &rules[i]
+			break
+		}
+	}
+	if failedSignIn == nil || !matched.valid() || !success.valid() || missing.valid() ||
+		!failedSignIn.matches(matched) || failedSignIn.matches(success) {
 		t.Fatal("unexpected rule or schema result")
 	}
 	data, err := os.ReadFile("../../rules/failed-sign-in.yml")

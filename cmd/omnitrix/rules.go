@@ -10,20 +10,26 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/HarisaranS/Omnitrix/internal/defender"
+
 	"gopkg.in/yaml.v3"
 )
 
 type normalizedEvent struct {
-	SchemaVersion string `json:"schema_version"`
-	Time          int64  `json:"time"`
-	ClassUID      int    `json:"class_uid"`
-	ActivityID    *int   `json:"activity_id"`
-	StatusID      *int   `json:"status_id"`
-	Actor         string `json:"actor,omitempty"`
-	Message       string `json:"message,omitempty"`
+	SchemaVersion string             `json:"schema_version"`
+	Time          int64              `json:"time"`
+	ClassUID      int                `json:"class_uid"`
+	ActivityID    *int               `json:"activity_id"`
+	StatusID      *int               `json:"status_id"`
+	Actor         string             `json:"actor,omitempty"`
+	Message       string             `json:"message,omitempty"`
+	Endpoint      *defender.Evidence `json:"endpoint,omitempty"`
 }
 
 func (event normalizedEvent) valid() bool {
+	if (event.ClassUID == defender.FindingClass) != (event.Endpoint != nil) || (event.Endpoint != nil && !event.Endpoint.Valid()) {
+		return false
+	}
 	return event.SchemaVersion == "1.3.0" &&
 		event.Time > 0 && event.Time <= 253402300799999 &&
 		event.ClassUID > 0 && event.ActivityID != nil && *event.ActivityID >= 0 &&
@@ -75,7 +81,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	}
 	if !uuidPattern.MatchString(parsed.ID) || strings.TrimSpace(parsed.Title) == "" || len(parsed.Title) > 200 ||
 		strings.ContainsRune(parsed.Title, 0) || version < 1 || version > 2147483647 ||
-		parsed.Source.Category != "authentication" || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
+		(parsed.Source.Category != "authentication" && parsed.Source.Category != "endpoint_alert") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
 		return parsed, errors.New("invalid or unsupported rule metadata, logsource or condition")
 	}
 	switch parsed.Level {
@@ -83,10 +89,14 @@ func parseRule(data []byte, version int) (rule, error) {
 	default:
 		return parsed, errors.New("unsupported severity")
 	}
+	expectedClass := 3002
+	if parsed.Source.Category == "endpoint_alert" {
+		expectedClass = defender.FindingClass
+	}
 	for field, value := range parsed.Detection.Selection {
 		switch field {
 		case "class_uid", "activity_id", "status_id":
-			if value == nil || *value < 0 || (field == "class_uid" && *value != 3002) {
+			if value == nil || *value < 0 || (field == "class_uid" && int(*value) != expectedClass) {
 				return parsed, fmt.Errorf("invalid selection value for %q", field)
 			}
 		default:
@@ -134,7 +144,11 @@ func loadRules(dir string) ([]rule, error) {
 }
 
 func (rule rule) matches(event normalizedEvent) bool {
-	if (!rule.managed && event.ClassUID != 3002) || event.ActivityID == nil || event.StatusID == nil {
+	if event.ActivityID == nil || event.StatusID == nil {
+		return false
+	}
+	if !rule.managed && ((rule.Source.Category == "endpoint_alert" && event.Endpoint == nil) ||
+		(rule.Source.Category != "endpoint_alert" && event.ClassUID != 3002)) {
 		return false
 	}
 	for field, value := range rule.Detection.Selection {

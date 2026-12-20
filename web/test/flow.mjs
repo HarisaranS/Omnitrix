@@ -308,8 +308,53 @@ try {
   await page.getByText("Bucket counts and delays", { exact: true }).click();
   assert.equal(await page.getByRole("table").locator("tbody tr").count(), 7);
   assert.equal(await delegated.getByRole("button", { name: "Dashboards", exact: true }).count(), 0);
+  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await page.getByRole("button", { name: "Continue to connectors" }).click();
+  await page.getByLabel("Source name").fill("defender-browser");
+  await page.getByLabel("Connector type").selectOption("defender");
+  const providerTenant = "7ae06694-2d9f-4e85-9a77-56306ac1111d";
+  await page.getByLabel("Microsoft Entra tenant ID").fill(providerTenant);
+  await page.getByLabel("Secret reference").fill("secret://fixture/defender");
+  await page.getByRole("button", { name: "Register connector" }).click();
+  const defenderToken = await page.getByRole("textbox", { name: "Collector token", exact: true }).inputValue();
+  const sendEndpoint = async (id, providerTenantID, name, time) => {
+    const response = await fetch(url + "/api/v1/ingest/events", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + defenderToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ records: [{ id, event: {
+        schema_version: "1.3.0", time, class_uid: 2004, activity_id: 1, status_id: 1,
+        message: "Defender browser fixture", endpoint: {
+          alert_id: "mde-browser-alert", provider_tenant_id: providerTenantID, title: "Defender browser fixture",
+          severity: "high", status: "new", updated_at: new Date(time).toISOString(),
+          devices: [{ id: "endpoint-01", name, platform: "Windows" }],
+        },
+      } }] }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json())[0];
+  };
+  const endpointTime = Date.now() - 1000;
+  const mismatch = await sendEndpoint("wrong-tenant", "287cb288-c8d8-47e4-b4d9-15cd16471111", "foreign-endpoint", endpointTime);
+  assert.equal(mismatch.status, "tenant_mismatch");
+  assert(!mismatch.quarantine_id);
+  assert.equal((await sendEndpoint("mde-first", providerTenant, "endpoint-original", endpointTime)).status, "accepted");
+  assert.equal((await sendEndpoint("mde-first", providerTenant, "endpoint-original", endpointTime)).status, "duplicate");
+  assert.equal((await sendEndpoint("mde-latest", providerTenant, "endpoint-latest", endpointTime + 100)).status, "accepted");
+  await page.getByRole("button", { name: "Alerts", exact: true }).click();
+  const defenderAlert = page.getByRole("button", { name: /Defender endpoint alert/i });
+  await defenderAlert.waitFor();
+  assert.equal(await defenderAlert.count(), 1);
+  await defenderAlert.click();
+  await page.getByText("Endpoint evidence", { exact: true }).click();
+  await page.getByText("endpoint-latest", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("region", { name: "Defender observations" }).getByRole("link").count(), 2);
+  await page.getByRole("button", { name: "Open case" }).click();
+  await page.getByText("Endpoint evidence", { exact: true }).click();
+  await page.getByText("endpoint-latest", { exact: true }).waitFor();
+  await page.getByRole("region", { name: "Defender observations" }).getByRole("link").first().click();
+  await page.getByRole("heading", { name: "mde-latest", exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, and scoped delegation");
+  console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and Defender evidence");
 } finally {
   try {
     await browser?.close();

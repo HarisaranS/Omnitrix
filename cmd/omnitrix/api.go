@@ -82,6 +82,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/session", s.session)
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts", s.authorize(s.alerts, alertsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}", s.authorize(s.alert, alertsRead, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}/endpoint", s.authorize(s.endpointEvidence, alertsRead, eventsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/alerts/{id}/case", s.authorize(s.openCase, alertsRead, casesWrite))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases", s.authorize(s.cases, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}", s.authorize(s.caseDetail, casesRead))
@@ -414,7 +415,8 @@ const caseSelect = `SELECT c.id::text, c.alert_id::text, a.title, a.severity, c.
 	CASE WHEN c.sla_deadline IS NULL THEN 'pending'
 	     WHEN c.status IN ('confirmed','benign') THEN
 	       CASE WHEN coalesce(c.resolved_at, c.updated_at) <= c.sla_deadline THEN 'met' ELSE 'missed' END
-	     WHEN c.sla_deadline <= statement_timestamp() THEN 'overdue' ELSE 'within_sla' END
+	     WHEN c.sla_deadline <= statement_timestamp() THEN 'overdue' ELSE 'within_sla' END,
+	EXISTS(SELECT FROM omnitrix.events e WHERE e.tenant=a.tenant AND e.id=a.event_id AND e.normalized ? 'endpoint')
 	FROM omnitrix.cases c JOIN omnitrix.alerts a ON (c.tenant, c.alert_id) = (a.tenant, a.id)`
 
 func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
