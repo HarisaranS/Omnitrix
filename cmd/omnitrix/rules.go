@@ -14,23 +14,25 @@ import (
 	"github.com/HarisaranS/Omnitrix/internal/dnslog"
 	"github.com/HarisaranS/Omnitrix/internal/emailgateway"
 	"github.com/HarisaranS/Omnitrix/internal/firewall"
+	"github.com/HarisaranS/Omnitrix/internal/workspaceaudit"
 
 	"gopkg.in/yaml.v3"
 )
 
 type normalizedEvent struct {
-	M365Tenant    string                 `json:"m365_tenant_id,omitempty"`
-	SchemaVersion string                 `json:"schema_version"`
-	Time          int64                  `json:"time"`
-	ClassUID      int                    `json:"class_uid"`
-	ActivityID    *int                   `json:"activity_id"`
-	StatusID      *int                   `json:"status_id"`
-	Actor         string                 `json:"actor,omitempty"`
-	Message       string                 `json:"message,omitempty"`
-	Endpoint      *defender.Evidence     `json:"endpoint,omitempty"`
-	Firewall      *firewall.Evidence     `json:"firewall,omitempty"`
-	DNS           *dnslog.Evidence       `json:"dns,omitempty"`
-	EmailGateway  *emailgateway.Evidence `json:"email_gateway,omitempty"`
+	WorkspaceCustomer string                 `json:"workspace_customer_id,omitempty"`
+	M365Tenant        string                 `json:"m365_tenant_id,omitempty"`
+	SchemaVersion     string                 `json:"schema_version"`
+	Time              int64                  `json:"time"`
+	ClassUID          int                    `json:"class_uid"`
+	ActivityID        *int                   `json:"activity_id"`
+	StatusID          *int                   `json:"status_id"`
+	Actor             string                 `json:"actor,omitempty"`
+	Message           string                 `json:"message,omitempty"`
+	Endpoint          *defender.Evidence     `json:"endpoint,omitempty"`
+	Firewall          *firewall.Evidence     `json:"firewall,omitempty"`
+	DNS               *dnslog.Evidence       `json:"dns,omitempty"`
+	EmailGateway      *emailgateway.Evidence `json:"email_gateway,omitempty"`
 }
 
 func (event normalizedEvent) valid() bool {
@@ -53,6 +55,9 @@ func (event normalizedEvent) valid() bool {
 		return false
 	}
 	if event.M365Tenant != "" && !defender.TenantID.MatchString(event.M365Tenant) {
+		return false
+	}
+	if event.WorkspaceCustomer != "" && !workspaceaudit.CustomerID.MatchString(event.WorkspaceCustomer) {
 		return false
 	}
 	return event.SchemaVersion == "1.3.0" &&

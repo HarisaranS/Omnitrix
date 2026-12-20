@@ -121,6 +121,10 @@ func prepareIntake(records []json.RawMessage, credential collector) (preparedInt
 			result.Status, result.ID = "tenant_mismatch", ""
 			continue
 		}
+		if event.WorkspaceCustomer != credential.WorkspaceCustomer {
+			result.Status, result.ID = "tenant_mismatch", ""
+			continue
+		}
 		if err != nil || !event.valid() || (credential.DefenderTenant != "" && event.Endpoint == nil) {
 			continue
 		}

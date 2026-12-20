@@ -1109,6 +1109,11 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  gws_access: "Google Workspace delegated permissions need attention",
+  gws_response: "Google Workspace returned an unexpected audit response",
+  gws_unavailable: "Google Workspace audit API is temporarily unavailable",
+  gws_throttled: "Google Workspace audit API rate limit reached",
+  gws_scope: "Google Workspace audit record did not match the configured customer or application",
   m365_access: "Microsoft 365 audit app permissions or subscription need attention",
   m365_response: "Microsoft 365 returned an unexpected audit response",
   m365_unavailable: "Microsoft 365 audit feed is unavailable",

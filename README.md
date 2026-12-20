@@ -115,3 +115,5 @@ The **Compliance** tab generates scoped SOC 2 and ISO 27001 evidence reports and
 The [Stage 4 deployment guide](deploy/GROWTH.md) describes migration, worker sizing, event search, correlation and MSSP grants. The [Stage 3 pilot guide](deploy/PILOT.md) covers the Entra connector, native OIDC gateway, immutable audit archive, deployment jobs and restore drill. Qualify the pilot IdP, Graph tenant and S3 account before a shared production rollout. Audit entries are append-only for the application role in PostgreSQL. The application preserves raw evidence as text when serving it to the console, including numeric values that would otherwise lose precision in a browser.
 
 The [Microsoft 365 audit connector](deploy/M365-AUDIT.md) imports tenant-bound unified audit activity and feeds explicit failed sign-ins into detection.
+
+The [Google Workspace audit connector](deploy/GOOGLE-WORKSPACE-AUDIT.md) polls customer-bound login, Admin, and Drive reports.

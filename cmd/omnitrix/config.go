@@ -18,25 +18,28 @@ import (
 	"unicode"
 
 	"github.com/HarisaranS/Omnitrix/internal/defender"
+	"github.com/HarisaranS/Omnitrix/internal/workspaceaudit"
 )
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type collector struct {
-	Tenant         string `json:"tenant"`
-	Source         string `json:"source"`
-	Digest         string `json:"sha256"`
-	StaleMinutes   int    `json:"stale_after_minutes,omitempty"`
-	DefenderTenant string `json:"defender_tenant_id,omitempty"`
-	M365Tenant     string `json:"m365_tenant_id,omitempty"`
+	Tenant            string `json:"tenant"`
+	Source            string `json:"source"`
+	Digest            string `json:"sha256"`
+	StaleMinutes      int    `json:"stale_after_minutes,omitempty"`
+	DefenderTenant    string `json:"defender_tenant_id,omitempty"`
+	M365Tenant        string `json:"m365_tenant_id,omitempty"`
+	WorkspaceCustomer string `json:"workspace_customer_id,omitempty"`
 }
 
 type sourcePolicy struct {
-	Source         string
-	StaleMinutes   int
-	DefenderTenant string
-	M365Tenant     string
+	Source            string
+	StaleMinutes      int
+	DefenderTenant    string
+	M365Tenant        string
+	WorkspaceCustomer string
 }
 
 type membership struct {
@@ -138,7 +141,7 @@ func parseConfig(data []byte) (configuration, error) {
 	}
 	cfg.byDigest = make(map[[sha256.Size]byte]collector)
 	policies := map[string]map[string]int{}
-	bindings := map[[2]string][2]string{}
+	bindings := map[[2]string][3]string{}
 	for _, entry := range cfg.Collectors {
 		digest, err := hex.DecodeString(entry.Digest)
 		if err != nil || len(digest) != sha256.Size || !tenants[entry.Tenant] || (!identifier.MatchString(entry.Source) || entry.Source == setupTestSource) {
@@ -156,10 +159,14 @@ func parseConfig(data []byte) (configuration, error) {
 			return cfg, errors.New("Microsoft 365 collectors require a single valid Microsoft tenant binding")
 		}
 		entry.M365Tenant = strings.ToLower(entry.M365Tenant)
+		if entry.WorkspaceCustomer != "" && (!workspaceaudit.CustomerID.MatchString(entry.WorkspaceCustomer) ||
+			entry.DefenderTenant != "" || entry.M365Tenant != "") {
+			return cfg, errors.New("Google Workspace collectors require a single explicit customer binding")
+		}
 		sourceKey := [2]string{entry.Tenant, entry.Source}
-		binding := [2]string{entry.DefenderTenant, entry.M365Tenant}
+		binding := [3]string{entry.DefenderTenant, entry.M365Tenant, entry.WorkspaceCustomer}
 		if previous, exists := bindings[sourceKey]; exists && previous != binding {
-			return cfg, errors.New("collector credentials for the same source must share their Microsoft tenant binding")
+			return cfg, errors.New("collector credentials for the same source must share their provider tenant binding")
 		}
 		bindings[sourceKey] = binding
 		if entry.StaleMinutes < 0 || entry.StaleMinutes > 10080 {
@@ -180,7 +187,7 @@ func parseConfig(data []byte) (configuration, error) {
 	cfg.sources = make(map[string][]sourcePolicy)
 	for tenant, sources := range policies {
 		for _, source := range slices.Sorted(maps.Keys(sources)) {
-			cfg.sources[tenant] = append(cfg.sources[tenant], sourcePolicy{Source: source, StaleMinutes: sources[source], DefenderTenant: bindings[[2]string{tenant, source}][0], M365Tenant: bindings[[2]string{tenant, source}][1]})
+			cfg.sources[tenant] = append(cfg.sources[tenant], sourcePolicy{Source: source, StaleMinutes: sources[source], DefenderTenant: bindings[[2]string{tenant, source}][0], M365Tenant: bindings[[2]string{tenant, source}][1], WorkspaceCustomer: bindings[[2]string{tenant, source}][2]})
 		}
 	}
 	if err := cfg.indexEntities(policies); err != nil {

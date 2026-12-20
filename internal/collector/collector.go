@@ -106,7 +106,8 @@ func (r Report) Valid() bool {
 		return false
 	}
 	switch r.ErrorCode {
-	case "m365_access", "m365_response", "m365_unavailable", "m365_throttled", "m365_tenant",
+	case "gws_access", "gws_response", "gws_unavailable", "gws_throttled", "gws_scope",
+		"m365_access", "m365_response", "m365_unavailable", "m365_throttled", "m365_tenant",
 		"entra_access", "entra_throttled", "entra_unavailable", "entra_response",
 		"defender_unavailable", "defender_throttled", "defender_access", "defender_response", "defender_tenant",
 		"aws_unavailable", "aws_throttled", "aws_access", "aws_response", "intake_unavailable", "intake_rejected", "checkpoint":
