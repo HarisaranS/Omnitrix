@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--credentials", type=Path, default=Path(".omnitrix-local/credentials.json"))
     parser.add_argument("--save-state", type=Path)
     parser.add_argument("--verify-state", type=Path)
+    parser.add_argument("--expect-gateway")
     args = parser.parse_args()
     origin = urlsplit(args.origin)
     if origin.scheme != "http" or origin.hostname != "127.0.0.1" or origin.username or origin.password or origin.path not in ("", "/") or origin.query or origin.fragment:
@@ -49,6 +50,9 @@ def main():
             with opener.open(request, timeout=5) as response:
                 if response.status != status:
                     raise RuntimeError(f"{method} {path} returned {response.status}, expected {status}")
+                if args.expect_gateway and response.headers.get("X-Omnitrix-Gateway") != args.expect_gateway:
+                    actual = response.headers.get("X-Omnitrix-Gateway")
+                    raise RuntimeError(f"response used gateway {actual}, expected {args.expect_gateway}")
                 return json.load(response)
         except HTTPError as error:
             if error.code != status:

@@ -25,11 +25,14 @@ import (
 )
 
 func TestPilotIdentityFlow(t *testing.T) {
-	dsn := os.Getenv("OMNITRIX_TEST_DATABASE")
+	dsn, err := secretSetting("OMNITRIX_TEST_DATABASE")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if dsn == "" {
 		t.Skip("set OMNITRIX_TEST_DATABASE for the pilot integration")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -200,6 +203,55 @@ func TestPilotIdentityFlow(t *testing.T) {
 	app.Client().CheckRedirect = noRedirect
 
 	call(app.Client(), "GET", app.URL+"/api/v1/session", "", session, 200)
+
+	if barrier := os.Getenv("OMNITRIX_TEST_PROMOTION_BARRIER"); barrier != "" {
+		ready := filepath.Join(barrier, "ready")
+		promoted := filepath.Join(barrier, "promoted")
+		if err := os.WriteFile(ready, []byte("OIDC session committed\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			if _, err := os.Stat(promoted); err == nil {
+				break
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for PostgreSQL promotion")
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		// The first checkout can encounter a socket to the former primary. Wait
+		// for the same application pool to reconnect through its multi-host DSN.
+		for {
+			var writable bool
+			if err := pool.QueryRow(ctx, `SELECT NOT pg_is_in_recovery()`).Scan(&writable); err == nil && writable {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("application pool failed to reconnect to the new primary")
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		call(app.Client(), "GET", app.URL+"/api/v1/session", "", session, 200)
+		freshStart := call(app.Client(), "GET", app.URL+"/auth/login", "", nil, 303)
+		freshAuth := call(provider.Client(), "GET", freshStart.Header.Get("Location"), "", nil, 303)
+		freshCallback := app.URL + strings.TrimPrefix(freshAuth.Header.Get("Location"), publicURL)
+		fresh := call(app.Client(), "GET", freshCallback, "", freshStart.Cookies()[0], 303)
+		var freshSession *http.Cookie
+		for _, cookie := range fresh.Cookies() {
+			if cookie.Name == sessionCookie && cookie.Value != "" {
+				freshSession = cookie
+			}
+		}
+		if freshSession == nil {
+			t.Fatal("fresh OIDC session missing after promotion")
+		}
+		call(app.Client(), "GET", app.URL+"/api/v1/session", "", freshSession, 200)
+		t.Log("Existing OIDC session survived database promotion and a fresh signed sign-in succeeded.")
+	}
 
 	now := time.Now().UTC()
 	var graphServer *httptest.Server

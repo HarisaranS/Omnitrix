@@ -99,26 +99,26 @@ jobs:
       OMNITRIX_UPSTREAM: "app:8080 app-standby:8080"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Initialize local deployment
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.12'
+      - name: Initialize the disposable failover lab
         run: |
           if ! command -v htpasswd >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y apache2-utils
           fi
-          python3 deploy/compose/init-local.py
-      - name: Start redundant replicas
-        run: docker compose --env-file .omnitrix-local/compose.env --profile ha up --build --wait --wait-timeout 180
-      - name: Verify replica failover and PostgreSQL recovery
+          python3 deploy/compose/init-local.py --database-ha
+      - name: Start redundant gateways and synchronous PostgreSQL replication
         run: |
-          python3 deploy/compose/smoke.py --save-state "$RUNNER_TEMP/omnitrix-state.json"
-          docker compose --env-file .omnitrix-local/compose.env --profile ha stop app
-          python3 deploy/compose/smoke.py --verify-state "$RUNNER_TEMP/omnitrix-state.json"
-          docker compose --env-file .omnitrix-local/compose.env --profile ha restart db
-          docker compose --env-file .omnitrix-local/compose.env --profile ha up --no-deps --wait --wait-timeout 60 app-standby
-          python3 deploy/compose/smoke.py --verify-state "$RUNNER_TEMP/omnitrix-state.json"
+          docker compose -f compose.yaml -f compose.failover.yaml --env-file .omnitrix-local/compose.env \
+            -p omnitrix-failover-ci --profile ha up --build --wait --wait-timeout 180
+      - name: Verify gateway loss and database primary promotion
+        run: bash deploy/compose/failover/drill.sh .omnitrix-local omnitrix-failover-ci
       - name: Stop the test deployment
         if: always()
         run: |
           if test -f .omnitrix-local/compose.env; then
-            docker compose --env-file .omnitrix-local/compose.env --profile ha down
+            docker compose -f compose.yaml -f compose.failover.yaml --env-file .omnitrix-local/compose.env \
+              -p omnitrix-failover-ci --profile ha down
           fi

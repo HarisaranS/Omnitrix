@@ -1,0 +1,115 @@
+# Local single-host fault lab. Layer over compose.yaml on a fresh Compose project.
+services:
+  db:
+    entrypoint: ["/bin/sh", "/opt/failover/primary.sh"]
+    volumes:
+      - ./deploy/compose/failover:/opt/failover:ro
+
+  replication-setup:
+    image: postgres:16-alpine
+    user: "${OMNITRIX_UID}:${OMNITRIX_GID}"
+    entrypoint: ["/bin/sh", "/opt/failover/replication-setup.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: omnitrix
+    secrets: [db_admin_password, db_replication_password]
+    volumes:
+      - ./deploy/compose/failover:/opt/failover:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [storage]
+
+  db-standby:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/opt/failover/standby.sh"]
+    environment:
+      PGDATA: /var/lib/postgresql/data/cluster
+    secrets: [db_replication_password]
+    volumes:
+      - standby_data:/var/lib/postgresql/data
+      - ./deploy/compose/failover:/opt/failover:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "omnitrix"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+    depends_on:
+      replication-setup:
+        condition: service_completed_successfully
+    networks: [storage]
+
+  replication-arm:
+    image: postgres:16-alpine
+    user: "${OMNITRIX_UID}:${OMNITRIX_GID}"
+    entrypoint: ["/bin/sh", "/opt/failover/replication-arm.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: omnitrix
+    secrets: [db_admin_password]
+    volumes:
+      - ./deploy/compose/failover:/opt/failover:ro
+    depends_on:
+      db-standby:
+        condition: service_healthy
+    networks: [storage]
+
+  app:
+    depends_on:
+      replication-arm:
+        condition: service_completed_successfully
+
+  app-standby:
+    depends_on:
+      replication-arm:
+        condition: service_completed_successfully
+
+  gateway:
+    ports: !reset []
+    environment:
+      OMNITRIX_GATEWAY_ID: gateway
+
+  gateway-standby:
+    image: caddy:2-alpine
+    user: "${OMNITRIX_UID}:${OMNITRIX_GID}"
+    entrypoint: ["caddy", "run", "--config", "/run/secrets/caddyfile", "--adapter", "caddyfile"]
+    environment:
+      OMNITRIX_UPSTREAM: "${OMNITRIX_UPSTREAM:-app:8080}"
+      OMNITRIX_GATEWAY_ID: gateway-standby
+    secrets: [caddyfile]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [edge]
+
+  entry:
+    image: caddy:2-alpine
+    entrypoint: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    volumes:
+      - ./deploy/compose/failover/Entry.Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:${OMNITRIX_PORT:-8080}:8080"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      gateway:
+        condition: service_started
+      gateway-standby:
+        condition: service_started
+    restart: unless-stopped
+    networks: [edge]
+
+volumes:
+  standby_data:
+
+secrets:
+  database_url:
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/database-ha-url"
+  db_replication_password:
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/db-replication-password"

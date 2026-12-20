@@ -1,0 +1,21 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+http://:8080 {
+	@hidden path /__gateway_health
+	respond @hidden 404
+	reverse_proxy gateway:8080 gateway-standby:8080 {
+		lb_policy first
+		health_uri /__gateway_health
+		health_interval 1s
+		health_timeout 750ms
+		fail_duration 2s
+		lb_try_duration 3s
+		lb_retry_match {
+			method GET HEAD
+			not path /auth/*
+		}
+	}
+}

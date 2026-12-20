@@ -37,6 +37,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--directory", type=Path, default=STATE)
     parser.add_argument("--refresh-gateway", action="store_true")
+    parser.add_argument("--database-ha", action="store_true", help="generate replication credentials for the local failover lab")
     args = parser.parse_args()
     directory = args.directory.resolve()
     existing = directory.exists()
@@ -73,6 +74,10 @@ def main():
     persist_config off
 }}
 http://:8080 {{
+    header X-Omnitrix-Gateway {{$OMNITRIX_GATEWAY_ID:gateway}}
+    handle /__gateway_health {{
+        respond 200
+    }}
     @intake {{
         path /api/v1/ingest/events
         method POST
@@ -125,6 +130,11 @@ http://:8080 {{
     write(directory, "db-app-password", db_password)
     write(directory, "db-archive-password", secrets.token_hex(32))
     write(directory, "database-url", f"postgres://omnitrix_app:{db_password}@db:5432/omnitrix?sslmode=disable")
+    if args.database_ha:
+        write(directory, "db-replication-password", secrets.token_hex(32))
+        write(directory, "database-ha-url",
+              f"postgres://omnitrix_app:{db_password}@db:5432,db-standby:5432/omnitrix"
+              "?sslmode=disable&target_session_attrs=read-write&connect_timeout=2")
     write(directory, "proxy-secret", proxy_secret)
     write(directory, "Caddyfile", gateway)
     safe_path = str(directory).replace("'", "\\'")
