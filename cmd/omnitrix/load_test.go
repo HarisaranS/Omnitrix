@@ -45,7 +45,11 @@ func TestPilotLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules[0].Level = "high"
+	for i := range rules {
+		if rules[i].Title == "Failed sign-in" {
+			rules[i].Level = "high"
+		}
+	}
 	tenant := fmt.Sprintf("load-%d", time.Now().UnixNano())
 	const token = "load-fixture-collector-not-a-credential"
 	s := server{

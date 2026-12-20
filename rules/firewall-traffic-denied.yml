@@ -1,0 +1,11 @@
+title: Firewall traffic denied
+id: 5fd48d0b-c798-4a6c-a746-12f45a4258a1
+logsource:
+  category: firewall_traffic
+detection:
+  selection:
+    class_uid: 4001
+    activity_id: 6
+    status_id: 2
+  condition: selection
+level: low

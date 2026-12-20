@@ -416,6 +416,30 @@ try {
   await page.getByRole("button", { name: "Events", exact: true }).click();
   await page.getByRole("button", { name: "Event archive", exact: true }).click();
   await page.getByText("No archived events in this workspace.", { exact: true }).waitFor();
+  const firewallIntake = await fetch(url + "/api/v1/ingest/events", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({ records: [{ id: "firewall-browser-event",
+      event: { schema_version: "1.3.0", time: Date.now(), class_uid: 4001, activity_id: 6, status_id: 2,
+        message: "FortiGate traffic deny", firewall: { vendor: "fortigate", action: "deny", subtype: "forward",
+          src_ip: "192.0.2.10", dst_ip: "2001:db8::20", src_port: 41234, dst_port: 443, protocol: 6, policy_id: 0 } },
+      raw: { syslog: "firewall browser fixture" },
+    }] }),
+  });
+  assert.equal(firewallIntake.status, 200);
+  assert.equal((await firewallIntake.json())[0].status, "accepted");
+  await page.getByRole("button", { name: "Alerts", exact: true }).click();
+  const firewallAlert = page.getByRole("button", { name: /Firewall traffic denied/ });
+  for (let attempt = 0; attempt < 30 && !(await firewallAlert.isVisible()); attempt++) {
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await setTimeout(200);
+  }
+  await firewallAlert.click();
+  const firewallEvidence = page.getByRole("region", { name: "Firewall traffic" });
+  await firewallEvidence.getByText("[2001:db8::20]:443", { exact: true }).waitFor();
+  await firewallEvidence.getByText("0", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Open firewall event", exact: true }).click();
+  await page.getByRole("heading", { name: "firewall-browser-event", exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

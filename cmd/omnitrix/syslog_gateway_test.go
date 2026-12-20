@@ -165,8 +165,17 @@ func TestSyslogGatewayOutage(t *testing.T) {
 	send(addressA, ssh, 3) // Identical input is three distinct observations.
 	send(addressA, generic, 1)
 	send(addressB, ssh, 2)
+	const fortigate = "<14>1 - firewall fortigate - - - "
+	const denyA = `logid="0000000013" type="traffic" subtype="forward" srcip=192.0.2.10 srcport=45000 dstip=198.51.100.10 dstport=443 proto=6 action="deny" policyid=0`
+	const denyB = `logid="0001000014" type="traffic" subtype="local" srcip=2001:db8::10 dstip=2001:db8::20 proto=58 action="deny" policyid=1`
+	send(addressA, fortigate+denyA, 2)
+	send(addressA, fortigate+strings.Replace(denyA, `action="deny"`, `action="accept"`, 1), 1)
+	send(addressA, fortigate+denyA+` action="accept"`, 1)
+	send(addressB, fortigate+denyB, 1)
+	send(addressB, fortigate+strings.Replace(denyB, `action="deny"`, `action="close"`, 1), 1)
+	send(addressB, strings.Replace(fortigate, " fortigate ", " fixture ", 1)+denyB, 1)
 	wait("both disk queues with the upstream connection down", func() bool {
-		return pending(dirA) == 4 && pending(dirB) == 2 && unavailableRequests.Load() > 0
+		return pending(dirA) == 8 && pending(dirB) == 5 && unavailableRequests.Load() > 0
 	})
 	if count(a) != 0 || count(b) != 0 {
 		t.Fatal("events reached the database during outage")
@@ -180,7 +189,7 @@ func TestSyslogGatewayOutage(t *testing.T) {
 	_, stopA = start(dirA, tokenA)
 	outage.Store(false)
 	wait("durably acknowledged queues", func() bool { return pending(dirA) == 0 && pending(dirB) == 0 })
-	if !dropped.Load() || count(a) != 4 || count(b) != 2 {
+	if !dropped.Load() || count(a) != 8 || count(b) != 5 {
 		t.Fatal("recovery must survive a lost acknowledgement without loss or duplication")
 	}
 	rules, err := loadRules("../../rules")
@@ -188,22 +197,26 @@ func TestSyslogGatewayOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, fixture := range []struct {
-		tenant         string
-		events, alerts int
-	}{{a, 4, 3}, {b, 2, 2}} {
+		tenant, sourceIP    string
+		events, ssh, denied int
+	}{{a, "192.0.2.10", 8, 3, 2}, {b, "2001:db8::10", 5, 2, 1}} {
 		n, err := app.db.process(ctx, fixture.tenant, rules)
 		if err != nil || n != fixture.events {
 			t.Fatalf("processed %d, expected %d: %v", n, fixture.events, err)
 		}
 		err = app.db.transaction(ctx, fixture.tenant, func(tx pgx.Tx) error {
-			var alerts int
-			if err := tx.QueryRow(ctx, `SELECT count(*) FROM omnitrix.alerts a
-				JOIN omnitrix.events e ON (a.tenant,a.event_id)=(e.tenant,e.id)
-				WHERE e.source='syslog-edge' AND e.normalized->>'actor'='demo'`).Scan(&alerts); err != nil {
+			var total, ssh, denied int
+			if err := tx.QueryRow(ctx, `SELECT count(*),
+				count(*) FILTER (WHERE a.title='Failed sign-in' AND e.normalized->>'actor'='demo'),
+				count(*) FILTER (WHERE a.title='Firewall traffic denied' AND e.normalized->'firewall'->>'src_ip'=$1
+					AND e.normalized->'firewall'->>'action'='deny' AND convert_from(e.raw,'UTF8') LIKE '%fortigate%')
+				FROM omnitrix.alerts a JOIN omnitrix.events e ON (a.tenant,a.event_id)=(e.tenant,e.id)
+				WHERE e.source='syslog-edge'`, fixture.sourceIP).Scan(&total, &ssh, &denied); err != nil {
 				return err
 			}
-			if alerts != fixture.alerts {
-				return fmt.Errorf("got %d alerts, expected %d", alerts, fixture.alerts)
+			if total != fixture.ssh+fixture.denied || ssh != fixture.ssh || denied != fixture.denied {
+				return fmt.Errorf("unexpected alerts: %d total, %d SSH and %d firewall; expected %d SSH and %d firewall",
+					total, ssh, denied, fixture.ssh, fixture.denied)
 			}
 			return nil
 		})

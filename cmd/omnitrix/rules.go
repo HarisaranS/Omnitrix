@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/HarisaranS/Omnitrix/internal/defender"
+	"github.com/HarisaranS/Omnitrix/internal/firewall"
 
 	"gopkg.in/yaml.v3"
 )
@@ -24,10 +25,16 @@ type normalizedEvent struct {
 	Actor         string             `json:"actor,omitempty"`
 	Message       string             `json:"message,omitempty"`
 	Endpoint      *defender.Evidence `json:"endpoint,omitempty"`
+	Firewall      *firewall.Evidence `json:"firewall,omitempty"`
 }
 
 func (event normalizedEvent) valid() bool {
 	if (event.ClassUID == defender.FindingClass) != (event.Endpoint != nil) || (event.Endpoint != nil && !event.Endpoint.Valid()) {
+		return false
+	}
+	if event.Firewall != nil && (!event.Firewall.Valid() || event.ClassUID != firewall.NetworkClass ||
+		event.ActivityID == nil || *event.ActivityID != firewall.TrafficActivity ||
+		event.StatusID == nil || *event.StatusID != event.Firewall.Status()) {
 		return false
 	}
 	return event.SchemaVersion == "1.3.0" &&
@@ -81,7 +88,8 @@ func parseRule(data []byte, version int) (rule, error) {
 	}
 	if !uuidPattern.MatchString(parsed.ID) || strings.TrimSpace(parsed.Title) == "" || len(parsed.Title) > 200 ||
 		strings.ContainsRune(parsed.Title, 0) || version < 1 || version > 2147483647 ||
-		(parsed.Source.Category != "authentication" && parsed.Source.Category != "endpoint_alert") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
+		(parsed.Source.Category != "authentication" && parsed.Source.Category != "endpoint_alert" &&
+			parsed.Source.Category != "firewall_traffic") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
 		return parsed, errors.New("invalid or unsupported rule metadata, logsource or condition")
 	}
 	switch parsed.Level {
@@ -90,8 +98,11 @@ func parseRule(data []byte, version int) (rule, error) {
 		return parsed, errors.New("unsupported severity")
 	}
 	expectedClass := 3002
-	if parsed.Source.Category == "endpoint_alert" {
+	switch parsed.Source.Category {
+	case "endpoint_alert":
 		expectedClass = defender.FindingClass
+	case "firewall_traffic":
+		expectedClass = firewall.NetworkClass
 	}
 	for field, value := range parsed.Detection.Selection {
 		switch field {
@@ -147,9 +158,21 @@ func (rule rule) matches(event normalizedEvent) bool {
 	if event.ActivityID == nil || event.StatusID == nil {
 		return false
 	}
-	if !rule.managed && ((rule.Source.Category == "endpoint_alert" && event.Endpoint == nil) ||
-		(rule.Source.Category != "endpoint_alert" && event.ClassUID != 3002)) {
-		return false
+	if !rule.managed {
+		switch rule.Source.Category {
+		case "endpoint_alert":
+			if event.Endpoint == nil {
+				return false
+			}
+		case "firewall_traffic":
+			if event.Firewall == nil {
+				return false
+			}
+		default:
+			if event.ClassUID != 3002 {
+				return false
+			}
+		}
 	}
 	for field, value := range rule.Detection.Selection {
 		var actual int

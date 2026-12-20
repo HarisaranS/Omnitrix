@@ -20,10 +20,10 @@ type EventRecord = {
   source_event_id: string;
   received_at: string;
   archived_at?: string;
-  event: { time: number; actor?: string; message?: string; endpoint?: EndpointEvidence };
+  event: { time: number; actor?: string; message?: string; endpoint?: EndpointEvidence; firewall?: FirewallEvidence };
   raw?: string;
 };
-type Evidence = Alert & Omit<EventRecord, "id">;
+type Evidence = Alert & Omit<EventRecord, "id"> & { event_id: string };
 type Investigation = {
   actor?: string;
   entity_id?: string;
@@ -1478,6 +1478,29 @@ function EndpointSnapshotEntries({ path, tenant, refresh }: { path: string; tena
   </section>;
 }
 
+type FirewallEvidence = {
+  vendor: string; action: string; subtype: string;
+  src_ip: string; dst_ip: string; src_port?: number; dst_port?: number;
+  protocol: number; policy_id?: number;
+};
+
+function FirewallTraffic({ evidence }: { evidence: FirewallEvidence }) {
+  function endpoint(ip: string, port?: number) {
+    if (port === undefined) return ip;
+    return (ip.includes(":") ? "[" + ip + "]" : ip) + ":" + port;
+  }
+  return <section aria-label="Firewall traffic">
+    <h3>FortiGate traffic</h3>
+    <dl>
+      <dt>Action</dt><dd>{evidence.action}</dd>
+      <dt>Source address</dt><dd>{endpoint(evidence.src_ip, evidence.src_port)}</dd>
+      <dt>Destination address</dt><dd>{endpoint(evidence.dst_ip, evidence.dst_port)}</dd>
+      <dt>IP protocol</dt><dd>{evidence.protocol}</dd>
+      {evidence.policy_id !== undefined && <><dt>Policy ID</dt><dd>{evidence.policy_id}</dd></>}
+    </dl>
+  </section>;
+}
+
 function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
   path: string; tenant: string; refresh: number; writable: boolean; showCase: (id: string) => void; showEvent: (id: string) => void;
 }) {
@@ -1509,6 +1532,10 @@ function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
         <dt>Received</dt><dd>{formatDate(data.received_at)}</dd>
         <dt>Rule version</dt><dd>{data.rule_version}</dd>
       </dl>
+      {data.event.firewall && <>
+        <FirewallTraffic evidence={data.event.firewall} />
+        <button onClick={() => showEvent(data.event_id)}>Open firewall event</button>
+      </>}
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
       {data.event.endpoint && <EndpointSnapshots path={path} tenant={tenant} refresh={refresh} />}
@@ -1640,7 +1667,7 @@ function TimelineEntries({ path, tenant, refresh, showEvent }: {
               event.preventDefault();
               showEvent(item.id);
             }}>{item.event.message || item.source_event_id}</a>
-          <span>{item.source} · {item.event.endpoint ? "Device observation" : "Identity activity"}</span>
+          <span>{item.source} · {item.event.endpoint ? "Device observation" : item.event.firewall ? "Firewall traffic" : "Identity activity"}</span>
           {item.event.endpoint ?
             item.event.endpoint.devices?.map((device, index) => <span key={index}>{[device.name, device.id].filter(Boolean).join(" · ")}</span>) :
             <span>{item.event.actor || item.source_event_id}</span>}
@@ -1664,6 +1691,7 @@ function EventDetail({ path, tenant, showAlert }: { path: string; tenant: string
       {data.archived_at && <p>Retrieved from archive · {formatDate(data.archived_at)}</p>}
       {data.event.message && <p>{data.event.message}</p>}
       {data.event.endpoint && <DefenderEvidence evidence={data.event.endpoint} />}
+      {data.event.firewall && <FirewallTraffic evidence={data.event.firewall} />}
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
       {alertID && showAlert && <button onClick={() => showAlert(alertID)}>View alert</button>}

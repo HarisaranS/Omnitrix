@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/HarisaranS/Omnitrix/internal/collector"
+	"github.com/HarisaranS/Omnitrix/internal/firewall"
 	"github.com/HarisaranS/Omnitrix/internal/sshlog"
 )
 
@@ -150,6 +151,16 @@ func normalize(frame []byte, received time.Time) (record, error) {
 	if !utf8.Valid(frame) {
 		raw = Evidence{Bytes: frame}
 	}
-	return record{Normalized: map[string]any{"schema_version": "1.3.0", "time": at.UnixMilli(),
-		"class_uid": class, "activity_id": activity, "status_id": status, "actor": actor, "message": message}, Raw: raw}, nil
+	normalized := map[string]any{"schema_version": "1.3.0", "time": at.UnixMilli(),
+		"class_uid": class, "activity_id": activity, "status_id": status, "actor": actor, "message": message}
+	if bytes.EqualFold(parts[3], []byte("fortigate")) {
+		if traffic, ok := firewall.ParseFortiGate(string(body)); ok {
+			normalized["class_uid"] = firewall.NetworkClass
+			normalized["activity_id"] = firewall.TrafficActivity
+			normalized["status_id"] = traffic.Status()
+			normalized["message"] = traffic.Message()
+			normalized["firewall"] = traffic
+		}
+	}
+	return record{Normalized: normalized, Raw: raw}, nil
 }
