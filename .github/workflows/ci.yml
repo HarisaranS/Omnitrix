@@ -113,7 +113,7 @@ jobs:
         run: |
           docker compose -f compose.yaml -f compose.failover.yaml --env-file .omnitrix-local/compose.env \
             -p omnitrix-failover-ci --profile ha up --build --wait --wait-timeout 180
-      - name: Verify gateway loss and database primary promotion
+      - name: Verify gateway loss and two automated primary failovers
         run: bash deploy/compose/failover/drill.sh .omnitrix-local omnitrix-failover-ci
       - name: Stop the test deployment
         if: always()

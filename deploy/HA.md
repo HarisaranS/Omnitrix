@@ -38,12 +38,20 @@ docker compose -f compose.yaml -f compose.failover.yaml --env-file "$lab/config/
 bash deploy/compose/failover/drill.sh "$lab/config" omnitrix-failover
 ```
 
-The drill confirms which gateway answered, stops the preferred gateway, and checks the surviving gateway. It establishes a signed OIDC session using a local test provider, then fences and stops the database primary before promoting the synchronized standby. It verifies that the application reconnects, that the old session still works, that a fresh signed login succeeds, and that event replay and case updates work on the promoted database.
+The drill stops the preferred gateway and confirms that requests move to the surviving gateway. It then runs two consecutive database outages. In each cycle a signed OIDC session is established before stopping the current primary. The drill checks that the existing session and a fresh sign-in work after promotion, acknowledged events replay as duplicates, saved dispositions survive, and new ingestion and case updates succeed. It also checks that the rebuilt node is read-only and streaming synchronously.
 
-Promotion is operator-triggered in this lab. The old primary remains fenced after promotion. The promoted node accepts writes without a synchronous partner until another standby is provisioned. Rebuild the former primary from the new primary before rejoining it. Keep the database on the test host and leave the original primary stopped after the drill.
+The host-side controller holds a single-writer lock and watches Docker's container state. It promotes only after Docker confirms that the old primary has exited and the volume fence causes its normal entrypoint to reject restart. A database query timeout or a network failure alone cannot trigger promotion. The controller makes a physical base backup into a fresh directory on the former primary's volume, preserves the old timeline, and allows the node to rejoin from the new directory in recovery. It restores synchronous replication and waits for the rebuilt standby to flush the promotion-period WAL before arming the next failover.
+
+For a continuously supervised disposable lab, launch the controller separately in the foreground:
+
+```sh
+bash deploy/compose/failover/controller.sh "$lab/config" omnitrix-failover
+```
+
+Run the drill or the standalone controller for a project. The drill starts and stops its own controller. A controller interrupted during transition leaves a marker and refuses to resume automatically. Inspect which node is writable and verify the fence before recovery. The remaining primary temporarily runs without a synchronous partner during rebuild. Old timeline directories are retained, so allow space for a full copy on each rebuild.
 
 ## Production topology
 
-Run the gateways and APIs in separate failure domains behind a redundant external load balancer. Configure a managed PostgreSQL HA cluster or a provisioned primary election and fencing system, with a writable-primary endpoint or the tested multi-host DSN. The local lab has one Docker host and one entry proxy. Validate host or zone loss and the desired recovery objectives in your deployment.
+Run the gateways and APIs in separate failure domains behind a redundant external load balancer. Configure a managed PostgreSQL HA cluster or a provisioned primary election and fencing system, with a writable-primary endpoint or the tested multi-host DSN. The local lab has one Docker host, one entry proxy, and a host-side controller that requires Docker control-plane access. Validate host or zone loss and the desired recovery objectives in your deployment.
 
 Gateway retries apply to safe reads. Clients retry interrupted ingestion with the same source event IDs. For an ambiguous case write, reload the case and check its revision before submitting again. [Caddy upstream health and retry behavior](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)

@@ -2,6 +2,7 @@
 services:
   db:
     entrypoint: ["/bin/sh", "/opt/failover/primary.sh"]
+    secrets: [db_replication_password]
     volumes:
       - ./deploy/compose/failover:/opt/failover:ro
 
