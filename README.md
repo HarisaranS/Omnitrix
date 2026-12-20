@@ -141,3 +141,11 @@ The [SentinelOne connector](deploy/SENTINELONE.md) imports endpoint threats and 
 The [CrowdStrike Falcon connector](deploy/FALCON.md) imports tenant-bound Falcon alerts as OCSF-based findings.
 
 The [Microsoft Sentinel connector](deploy/SENTINEL.md) imports Azure workspace incidents and individual alerts as OCSF-based findings.
+
+### MITRE ATT&CK® detection coverage
+
+In Rules, enter up to 16 technique or sub-technique IDs separated by commas or spaces, for example `T1566, T1566.001`. Reviewers see the mapping in each version before publication. For repository rules, use the optional YAML field `attack_techniques: [T1566]`. Give API servers and detection workers the same rules directory in split deployments.
+
+The dashboard counts active repository rules and enabled published rules in the selected workspace. Drafts, rejected versions, superseded versions, and disabled rules are excluded. Counts describe rule configuration across dashboard periods. A mapping alone does not establish that data is arriving or that a rule detects every instance of a technique.
+
+The bundled catalog contains the technique IDs and names from [Enterprise ATT&CK v20.1](https://github.com/mitre-attack/attack-stix-data/releases/tag/v20.1), excluding revoked and deprecated entries. Parent techniques and sub-techniques are counted separately. See the [upstream license](cmd/omnitrix/attack-LICENSE.txt).

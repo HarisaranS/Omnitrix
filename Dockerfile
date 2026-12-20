@@ -39,6 +39,7 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=build /out/ /usr/local/bin/
 COPY --from=console /build/dist /opt/omnitrix/web/dist
 COPY rules /opt/omnitrix/rules
+COPY cmd/omnitrix/attack-LICENSE.txt /opt/omnitrix/attack-LICENSE.txt
 USER 65532:65532
 WORKDIR /opt/omnitrix
 ENTRYPOINT ["/usr/local/bin/omnitrix"]

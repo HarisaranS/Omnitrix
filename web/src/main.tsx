@@ -818,7 +818,7 @@ function AssignmentHistory({ path, refresh }: { path: string; refresh: number })
 
 type DetectionDefinition = {
   title: string; severity: string; class_uid: number; source?: string; activity_id?: number;
-  status_id?: number; suppression_minutes: number; enabled: boolean;
+  status_id?: number; attack_techniques?: string[]; suppression_minutes: number; enabled: boolean;
 };
 type DetectionRun = {
   from: string; to: string; scanned: number; matched: number; truncated: boolean;
@@ -874,6 +874,7 @@ function DetectionForm({ path, original, saved }: {
       title: String(form.get("title")), severity: String(form.get("severity")), class_uid: Number(form.get("class")),
       source: String(form.get("source")), suppression_minutes: Number(form.get("suppression")),
       enabled: form.has("enabled"),
+      attack_techniques: String(form.get("attack")).split(/[\s,]+/).filter(Boolean).map((id) => id.toUpperCase()),
       activity_id: activity === "" ? undefined : Number(activity),
       status_id: status === "" ? undefined : Number(status),
     };
@@ -898,6 +899,10 @@ function DetectionForm({ path, original, saved }: {
     <label>Activity ID<input name="activity" type="number" min={0} max={2147483647} defaultValue={original?.activity_id} /></label>
     <label>Status ID<input name="status" type="number" min={0} max={2147483647} defaultValue={original?.status_id} /></label>
     <label>Exact source (optional)<input name="source" maxLength={128} defaultValue={original?.source} /></label>
+    <label>MITRE ATT&CK technique IDs
+      <input name="attack" maxLength={256} placeholder="T1566, T1566.001"
+        defaultValue={original?.attack_techniques?.join(", ")} />
+    </label>
     <label>Suppression minutes (0 disables)<input name="suppression" type="number" min={0} max={1440}
       defaultValue={original?.suppression_minutes ?? 0} required /></label>
     <label><input type="checkbox" name="enabled" defaultChecked={original?.enabled ?? true} /> Enable after publishing</label>
@@ -958,6 +963,8 @@ function DetectionVersionPanel({ path, item, membership, saved }: {
     <summary>Version {item.version} · {item.state}</summary>
     <p>{d.title} · {d.severity} · {d.enabled ? "Enabled on publication" : "Disabled on publication"}</p>
     <p>Class {d.class_uid} · Activity {d.activity_id ?? "any"} · Status {d.status_id ?? "any"} · Source {d.source || "any"}</p>
+    {d.attack_techniques?.length ? <p>MITRE ATT&CK {d.attack_techniques.map((id) =>
+      <span key={id}> <AttackTechniqueLink id={id} /></span>)}</p> : null}
     <p>{d.suppression_minutes ? "One alert per source and actor in each " + d.suppression_minutes + "-minute interval" : "Suppression off"}</p>
     <p className="muted">Author {item.author}{item.reviewer ? " · Reviewer " + item.reviewer : ""}</p>
     <label>Historical lookback <select value={hours} onChange={(event) => setHours(Number(event.target.value))}>
@@ -994,7 +1001,13 @@ type DashboardBucket = {
   ingestion_lag_seconds?: number;
   detection_delay_seconds?: number;
 };
+function AttackTechniqueLink({ id }: { id: string }) {
+  return <a href={"https://attack.mitre.org/techniques/" + id.split(".").map(encodeURIComponent).join("/") + "/"}>{id}</a>;
+}
+
 type DashboardData = {
+  attack_coverage: { id: string; name: string; rules: number }[];
+  attack_catalog_size: number;
   as_of: string;
   bucket_hours: number;
   sample_limit: number;
@@ -1062,6 +1075,23 @@ function DashboardResults({ path, refresh }: { path: string; refresh: number }) 
             </table>
           </div>}
       </details>
+    </section>
+    <section aria-labelledby="attack-dashboard">
+      <h2 id="attack-dashboard">MITRE ATT&CK coverage</h2>
+      <p>{count.format(data.attack_coverage.length)} of {count.format(data.attack_catalog_size)} Enterprise techniques and sub-techniques
+        mapped by active rules. Coverage reflects current rules across dashboard periods.</p>
+      {data.attack_coverage.length > 0 && <details className="dashboard-detail">
+        <summary>Mapped techniques</summary>
+        <div className="dashboard-scroll" tabIndex={0} role="region" aria-label="ATT&CK techniques">
+          <table>
+            <thead><tr><th scope="col">Technique ID</th><th scope="col">Name</th><th scope="col">Active rules</th></tr></thead>
+            <tbody>{data.attack_coverage.map((technique) => <tr key={technique.id}>
+              <th scope="row"><AttackTechniqueLink id={technique.id} /></th>
+              <td>{technique.name}</td><td>{count.format(technique.rules)}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      </details>}
     </section>
     <details className="dashboard-detail">
       <summary>Bucket counts and delays</summary>

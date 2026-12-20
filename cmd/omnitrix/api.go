@@ -17,6 +17,7 @@ import (
 )
 
 type server struct {
+	repositoryRules []rule
 	db              store
 	config          configuration
 	proxySecret     string

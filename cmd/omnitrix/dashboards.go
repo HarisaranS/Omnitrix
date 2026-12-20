@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,7 +35,15 @@ type dashboardRuleActivity struct {
 	LastAlertAt time.Time `json:"last_alert_at"`
 }
 
+type dashboardTechnique struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Rules int    `json:"rules"`
+}
+
 type dashboardResult struct {
+	AttackCoverage      []dashboardTechnique    `json:"attack_coverage"`
+	AttackCatalogSize   int                     `json:"attack_catalog_size"`
 	RuleActivity        []dashboardRuleActivity `json:"rule_activity"`
 	RuleActivityLimited bool                    `json:"rule_activity_limited"`
 	AsOf                time.Time               `json:"as_of"`
@@ -99,7 +109,7 @@ func (s server) dashboard(w http.ResponseWriter, r *http.Request, p session) {
 		problem(w, http.StatusBadRequest, "Choose a 24-hour or 7-day dashboard.")
 		return
 	}
-	result := dashboardResult{BucketHours: bucketHours, SampleLimit: dashboardRowLimit, Buckets: []dashboardBucket{}}
+	result := dashboardResult{BucketHours: bucketHours, SampleLimit: dashboardRowLimit, Buckets: []dashboardBucket{}, AttackCatalogSize: len(attackCatalog)}
 	ctx := r.Context()
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='5s'"); err != nil {
@@ -119,11 +129,38 @@ func (s server) dashboard(w http.ResponseWriter, r *http.Request, p session) {
 			}
 			return b, err
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		managed, err := publishedDetections(ctx, tx, p.Tenant)
+		if err != nil {
+			return err
+		}
+		result.AttackCoverage = techniqueCoverage(s.repositoryRules, managed)
+		return nil
 	})
 	if err != nil {
 		dbError(w, err)
 		return
 	}
 	reply(w, http.StatusOK, result)
+}
+
+func techniqueCoverage(repository, managed []rule) []dashboardTechnique {
+	counts := make(map[string]int)
+	for _, rules := range [][]rule{repository, managed} {
+		for _, rule := range rules {
+			for _, id := range rule.AttackTechniques {
+				if attackCatalog[id] != "" {
+					counts[id]++
+				}
+			}
+		}
+	}
+	coverage := make([]dashboardTechnique, 0, len(counts))
+	for id, count := range counts {
+		coverage = append(coverage, dashboardTechnique{ID: id, Name: attackCatalog[id], Rules: count})
+	}
+	slices.SortFunc(coverage, func(a, b dashboardTechnique) int { return strings.Compare(a.ID, b.ID) })
+	return coverage
 }

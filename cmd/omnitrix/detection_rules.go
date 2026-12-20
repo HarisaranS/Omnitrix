@@ -21,14 +21,15 @@ const (
 var errDetectionConflict = errors.New("detection state conflict")
 
 type detectionDefinition struct {
-	Title              string `json:"title"`
-	Severity           string `json:"severity"`
-	ClassUID           int    `json:"class_uid"`
-	ActivityID         *int   `json:"activity_id,omitempty"`
-	StatusID           *int   `json:"status_id,omitempty"`
-	Source             string `json:"source,omitempty"`
-	SuppressionMinutes int    `json:"suppression_minutes"`
-	Enabled            bool   `json:"enabled"`
+	Title              string   `json:"title"`
+	Severity           string   `json:"severity"`
+	ClassUID           int      `json:"class_uid"`
+	ActivityID         *int     `json:"activity_id,omitempty"`
+	StatusID           *int     `json:"status_id,omitempty"`
+	Source             string   `json:"source,omitempty"`
+	SuppressionMinutes int      `json:"suppression_minutes"`
+	AttackTechniques   []string `json:"attack_techniques,omitempty"`
+	Enabled            bool     `json:"enabled"`
 }
 
 func (d detectionDefinition) valid() bool {
@@ -53,7 +54,7 @@ func (d detectionDefinition) valid() bool {
 
 func (d detectionDefinition) compile(id string, version int) rule {
 	compiled := rule{ID: id, Version: version, Title: d.Title, Level: d.Severity,
-		managed: true, eventSource: d.Source, suppressionMinutes: d.SuppressionMinutes}
+		AttackTechniques: d.AttackTechniques, managed: true, eventSource: d.Source, suppressionMinutes: d.SuppressionMinutes}
 	class := selectionValue(d.ClassUID)
 	compiled.Detection.Selection = map[string]*selectionValue{"class_uid": &class}
 	if d.ActivityID != nil {
@@ -167,6 +168,10 @@ func lockDetectionWrites(ctx context.Context, tx pgx.Tx, tenant string) error {
 func (s server) createDetection(w http.ResponseWriter, r *http.Request, p session) {
 	var input detectionDefinition
 	if !readJSON(w, r, 4096, &input) {
+		return
+	}
+	if !validAttackTechniques(input.AttackTechniques) {
+		problem(w, http.StatusBadRequest, "Choose up to 16 unique Enterprise ATT&CK technique IDs from catalog v20.1.")
 		return
 	}
 	if !input.valid() {

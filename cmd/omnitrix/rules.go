@@ -174,10 +174,11 @@ func (value *selectionValue) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type rule struct {
-	ID                 string `yaml:"id"`
-	Title              string `yaml:"title"`
-	Level              string `yaml:"level"`
-	Version            int    `yaml:"-"`
+	ID                 string   `yaml:"id"`
+	Title              string   `yaml:"title"`
+	Level              string   `yaml:"level"`
+	AttackTechniques   []string `yaml:"attack_techniques,omitempty"`
+	Version            int      `yaml:"-"`
 	managed            bool
 	eventSource        string
 	suppressionMinutes int
@@ -231,6 +232,9 @@ func parseRule(data []byte, version int) (rule, error) {
 		default:
 			return parsed, fmt.Errorf("unsupported selection field %q", field)
 		}
+	}
+	if !validAttackTechniques(parsed.AttackTechniques) {
+		return parsed, errors.New("expected up to 16 unique Enterprise ATT&CK technique IDs")
 	}
 	parsed.Version = version
 	return parsed, nil

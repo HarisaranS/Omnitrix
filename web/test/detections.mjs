@@ -42,6 +42,14 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
     return (await response.json()).items.filter((item) => item.rule_id === ruleID);
   }
 
+  async function coverage(workspace, expected) {
+    const response = await call(owner, workspace + "/dashboard");
+    assert.equal(response.status, 200);
+    const { attack_coverage: rows } = await response.json();
+    assert.deepEqual(rows.filter(({ id }) => id === "T1078.004").map(({ rules }) => rules), expected);
+    assert.equal(rows.find(({ id }) => id === "T1566")?.rules, 1);
+  }
+
   await page.getByLabel("Workspace").selectOption(tenant);
   await page.getByRole("button", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: "New rule", exact: true }).click();
@@ -50,6 +58,7 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await page.getByLabel("Event class").selectOption("6003");
   await page.getByLabel("Status ID", { exact: true }).fill("2");
   await page.getByLabel("Exact source (optional)").fill("browser-fixture");
+  await page.getByLabel("MITRE ATT&CK technique IDs").fill("T1078.004");
   await page.getByLabel("Suppression minutes (0 disables)").fill("1440");
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
   await page.getByRole("button", { name: title + " · v1 draft", exact: true }).waitFor();
@@ -58,6 +67,12 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   assert.equal(catalog.status, 200);
   const rule = (await catalog.json()).items.find((item) => item.definition.title === title);
   assert(rule);
+  assert.deepEqual(rule.definition.attack_techniques, ["T1078.004"]);
+  for (const ids of [["T9999"], ["T1078.004", "T1078.004"]]) {
+    assert.equal((await call(owner, path, { ...rule.definition, attack_techniques: ids })).status, 400);
+  }
+  await coverage(tenant, []);
+  await coverage(otherTenant, []);
   const history = path + "/" + rule.id + "/versions";
   const v1 = history + "/1";
   assert.equal((await call(approver, v1 + "/decision", { decision: "publish" })).status, 409);
@@ -80,6 +95,14 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await reviewer.getByRole("button", { name: "Approve and publish", exact: true }).click();
   await reviewer.getByRole("button", { name: title + " · v1 published", exact: true }).waitFor();
 
+  await coverage(tenant, [1]);
+  await coverage(otherTenant, []);
+  await page.getByRole("button", { name: "Dashboards", exact: true }).click();
+  await page.getByText("Mapped techniques", { exact: true }).click();
+  const technique = page.getByRole("region", { name: "ATT&CK techniques" }).getByRole("link", { name: "T1078.004" });
+  await technique.waitFor();
+  assert.equal(await technique.getAttribute("href"), "https://attack.mitre.org/techniques/T1078/004/");
+
   await intake([["duplicate-actor-a", "same-actor"], ["duplicate-actor-b", "same-actor"], ["distinct-actor", "other-actor"]]);
   await drain();
   const firstAlerts = await managedAlerts(rule.id);
@@ -95,10 +118,12 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await page.getByRole("button", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: title + " · v1 published", exact: true }).click();
   await page.getByRole("button", { name: "Draft next version", exact: true }).click();
+  assert.equal(await page.getByLabel("MITRE ATT&CK technique IDs").inputValue(), "T1078.004");
   await page.getByLabel("Enable after publishing").uncheck();
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
   await page.getByRole("button", { name: title + " · v2 draft", exact: true }).waitFor();
 
+  await coverage(tenant, [1]);
   await intake([["before-disable", "new-actor"]]);
   await drain();
   assert.equal((await managedAlerts(rule.id)).length, 3);
@@ -110,6 +135,7 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await reviewer.getByRole("button", { name: "Approve and publish", exact: true }).click();
   await reviewer.getByRole("button", { name: title + " · v2 published", exact: true }).waitFor();
 
+  await coverage(tenant, []);
   await intake([["after-disable", "post-publish-actor"]]);
   await drain();
   assert.equal((await managedAlerts(rule.id)).length, 3);

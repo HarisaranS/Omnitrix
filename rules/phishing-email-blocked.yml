@@ -1,5 +1,6 @@
 title: Phishing email blocked
 id: 5870500e-ed97-4a51-b880-bdc7e9342297
+attack_techniques: [T1566]
 logsource:
   category: email_gateway
 detection:

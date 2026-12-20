@@ -124,12 +124,9 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
 	}
-	var rules []rule
-	if mode != "server" {
-		rules, err = loadRules(env("OMNITRIX_RULES", "rules"))
-		if err != nil {
-			return fmt.Errorf("rules: %w", err)
-		}
+	rules, err := loadRules(env("OMNITRIX_RULES", "rules"))
+	if err != nil {
+		return fmt.Errorf("rules: %w", err)
 	}
 	databaseURL, err := secretSetting("DATABASE_URL")
 	if err != nil {
@@ -191,7 +188,7 @@ func run() error {
 	if err := (store{pool}).validateRole(connectCtx); err != nil {
 		return err
 	}
-	s := server{db: store{pool}, config: cfg, proxySecret: proxySecret, integrationHTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect}}
+	s := server{repositoryRules: rules, db: store{pool}, config: cfg, proxySecret: proxySecret, integrationHTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect}}
 	if dir := os.Getenv("OMNITRIX_EVENT_ARCHIVE_DIR"); dir != "" {
 		root, err := os.OpenRoot(dir)
 		if err != nil {
