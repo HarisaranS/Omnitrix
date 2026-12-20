@@ -121,6 +121,29 @@ func TestGrowthFlow(t *testing.T) {
 		t.Fatalf("unexpected initial operations status: %+v", operations)
 	}
 
+	if err := s.db.transaction(ctx, a, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO omnitrix.source_watch(tenant,source,monitoring_since)
+			VALUES($1,'identity',statement_timestamp()-interval '61 minutes')`, a)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.sweepSourceWatch(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call("GET", path+"/operations", "admin", nil, 200, &operations)
+	if operations.MissingSources != 1 || operations.Sources[0].MissingSince == nil {
+		t.Fatalf("missing-data alert was not opened: %+v", operations)
+	}
+	var healthHistory page[connectorHistoryEntry]
+	historyPath := path + "/operations/health-history?source=identity"
+	call("GET", historyPath, "admin", nil, 200, &healthHistory)
+	if len(healthHistory.Items) != 1 || healthHistory.Items[0].Kind != "missing" {
+		t.Fatalf("missing-data episode was duplicated: %+v", healthHistory)
+	}
+
 	failed := fixture("seed-failure", "shared-actor", now, 2)
 	intake(tokenA, []map[string]any{
 		failed, failed, fixture("seed-failure", "conflicting-actor", now, 2),
@@ -136,7 +159,17 @@ func TestGrowthFlow(t *testing.T) {
 		expected[i] = "accepted"
 	}
 	intake(tokenA, extra, expected...)
+	if err := s.sweepSourceWatch(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	call("GET", historyPath, "admin", nil, 200, &healthHistory)
+	if len(healthHistory.Items) != 2 || healthHistory.Items[0].Kind != "recovered" {
+		t.Fatalf("missing-data alert did not recover: %+v", healthHistory)
+	}
 	call("GET", path+"/operations", "admin", nil, 200, &operations)
+	if operations.MissingSources != 0 || operations.Sources[0].LagSeconds == nil {
+		t.Fatalf("missing lag or unresolved missing-data alert: %+v", operations)
+	}
 	if operations.Pending != 55 || operations.OldestPendingAt == nil || len(operations.Sources) != 1 ||
 		operations.Sources[0].Status != "recent" || operations.Sources[0].LastReceivedAt == nil {
 		t.Fatalf("unexpected queued operations status: %+v", operations)

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout } from "node:timers/promises";
 
 export async function testSetup({ page, reviewer, url, tenant, otherTenant, secret }) {
   const subject = "onboarding-viewer";
@@ -63,8 +64,69 @@ export async function testSetup({ page, reviewer, url, tenant, otherTenant, secr
   assert.equal(ingress.status, 200);
   assert.equal((await ingress.json())[0].status, "accepted");
   const operations = await request("tenants/" + tenant + "/operations");
-  assert.equal((await operations.json()).sources.find((row) => row.source === "setup-webhook")?.status, "recent");
+  const latestLiveIntake = (await operations.json()).sources.find((row) => row.source === "setup-webhook");
+  assert.equal(latestLiveIntake?.status, "recent");
 
+  const connectorReport = (body) => request("ingest/status", { method: "POST", token: rotated, body });
+  assert.equal((await connectorReport({ state: "retrying", error_code: "intake_unavailable", attempt: 1 })).status, 204);
+  assert.equal((await connectorReport({ state: "retrying", error_code: "intake_unavailable", attempt: 1 })).status, 204);
+  assert.equal((await connectorReport({ state: "healthy", attempt: 2 })).status, 204);
+  const corrected = { id: "repair-fixture", event: { ...body.records[0].event, status_id: 2, message: "Replayed fixture event" } };
+  const invalid = { ...corrected, event: { ...corrected.event, schema_version: "bad-schema" } };
+  const failed = async (record) => {
+    const response = await request("ingest/events", { method: "POST", body: { records: [record] }, token: rotated });
+    assert.equal(response.status, 200);
+    return (await response.json())[0];
+  };
+  const quarantine = await failed(invalid);
+  assert.equal(quarantine.status, "invalid");
+  assert(quarantine.quarantine_id);
+  assert.equal((await failed(invalid)).quarantine_id, quarantine.quarantine_id);
+  const conflict = await failed({ ...body.records[0], event: { ...body.records[0].event, status_id: 2 } });
+  assert.equal(conflict.status, "conflict");
+  const queue = "tenants/" + tenant + "/operations/failed-records";
+  assert.equal((await request(queue + "/" + quarantine.quarantine_id, { identity: "browser-reviewer" })).status, 403);
+  assert.equal((await request("tenants/" + otherTenant + "/operations/failed-records/" + quarantine.quarantine_id, { identity: "foreign-only" })).status, 404);
+  assert.equal((await request(queue + "/" + conflict.quarantine_id + "/replay", { method: "POST", body: { record: corrected } })).status, 409);
+  assert.equal((await request(queue + "/" + quarantine.quarantine_id + "/replay", { method: "POST",
+    body: { record: { ...corrected, id: "wrong-id" } } })).status, 400);
+
+  await page.getByRole("button", { name: "Operations", exact: true }).click();
+  const managedSource = page.getByRole("listitem").filter({ hasText: "setup-webhook" });
+  await managedSource.getByText(/Latest ingestion lag/).waitFor();
+  await managedSource.getByRole("button", { name: "Health history for setup-webhook" }).click();
+  await managedSource.getByText("Omnitrix intake unavailable", { exact: true }).waitFor();
+  const history = await request("tenants/" + tenant + "/operations/health-history?source=setup-webhook");
+  assert.deepEqual((await history.json()).items.map((item) => item.state), ["healthy", "retrying"]);
+
+  await page.getByText("Failed records", { exact: true }).click();
+  await page.getByRole("button", { name: "Review repair-fixture", exact: true }).click();
+  await page.getByLabel("Corrected intake record").fill(JSON.stringify(corrected));
+  await page.getByRole("button", { name: "Replay record", exact: true }).click();
+  const replayLink = page.getByRole("link", { name: "Open replayed event", exact: true });
+  await replayLink.waitFor();
+  const replayHref = await replayLink.getAttribute("href");
+  const replayID = new URL(replayHref, url).searchParams.get("id");
+  const retryReplay = await request(queue + "/" + quarantine.quarantine_id + "/replay", { method: "POST", body: { record: corrected } });
+  assert.equal(retryReplay.status, 200);
+  assert.equal((await retryReplay.json()).event_id, replayID);
+  let replayed;
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const evidence = await request("tenants/" + tenant + "/events/" + replayID);
+    assert.equal(evidence.status, 200);
+    replayed = await evidence.json();
+    if (replayed.alert_id) break;
+    await setTimeout(100);
+  }
+  assert(replayed.alert_id);
+  const afterReplay = await (await request("tenants/" + tenant + "/operations")).json();
+  assert.equal(afterReplay.sources.find((row) => row.source === "setup-webhook")?.last_received_at, latestLiveIntake.last_received_at);
+  await page.goto(url + replayHref);
+  await page.getByRole("heading", { name: "repair-fixture", exact: true }).waitFor();
+  await page.getByRole("button", { name: "View alert", exact: true }).waitFor();
+
+  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await page.getByRole("button", { name: "Continue to connectors" }).click();
   await page.getByRole("button", { name: "Revoke setup-webhook token" }).click();
   await page.getByText(/Credential revoked/).waitFor();
   assert.equal((await request("ingest/events", { method: "POST", body, token: rotated })).status, 401);

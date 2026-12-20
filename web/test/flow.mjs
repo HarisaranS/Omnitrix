@@ -52,7 +52,7 @@ try {
     memberships: [
       { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, tenant_admin: true, jira_ticket_creation: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
       { subject: "browser-reviewer", tenant, role: "analyst", detection_scopes: ["rules:review"], response_scopes: ["response:review"] },
-      { subject: "foreign-only", tenant: otherTenant, role: "analyst" },
+      { subject: "foreign-only", tenant: otherTenant, role: "analyst", tenant_admin: true },
       { subject: "browser-analyst", tenant: otherTenant, role: "analyst", detection_scopes: ["rules:author"] },
     ],
     delegations: [{

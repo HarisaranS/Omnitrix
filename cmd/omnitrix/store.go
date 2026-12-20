@@ -47,16 +47,52 @@ type ingestRecord struct {
 }
 
 type intakeResult struct {
-	Index  int    `json:"index"`
-	ID     string `json:"id,omitempty"`
-	Status string `json:"status"`
+	Index            int    `json:"index"`
+	ID               string `json:"id,omitempty"`
+	Status           string `json:"status"`
+	QuarantineID     string `json:"quarantine_id,omitempty"`
+	QuarantineStatus string `json:"quarantine_status,omitempty"`
 }
 
 var errBacklog = errors.New("tenant intake backlog is full")
 
 const backlogLimit = 20000
 
+func lockIntake(ctx context.Context, tx pgx.Tx, tenant string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, tenant)
+	return err
+}
+
 func (s store) ingest(ctx context.Context, c collector, records []json.RawMessage) ([]intakeResult, error) {
+	batch, err := prepareIntake(records)
+	if err != nil {
+		return nil, err
+	}
+	var results []intakeResult
+	err = s.transaction(ctx, c.Tenant, func(tx pgx.Tx) error {
+		if err := lockIntake(ctx, tx, c.Tenant); err != nil {
+			return err
+		}
+		var err error
+		results, err = batch.persist(ctx, tx, c, false)
+		if err != nil {
+			return err
+		}
+		return quarantineFailures(ctx, tx, c, records, results)
+	})
+	return results, err
+}
+
+type preparedIntake struct {
+	results   []intakeResult
+	ids       []string
+	documents []string
+	raw       [][]byte
+	indices   []int
+	first     map[string]int
+}
+
+func prepareIntake(records []json.RawMessage) (preparedIntake, error) {
 	results := make([]intakeResult, len(records))
 	ids := make([]string, 0, len(records))
 	documents := make([]string, 0, len(records))
@@ -67,18 +103,20 @@ func (s store) ingest(ctx context.Context, c collector, records []json.RawMessag
 		result := &results[i]
 		result.Index, result.Status = i, "invalid"
 		var record ingestRecord
-		if !utf8.Valid(data) || decodeStrict(bytes.NewReader(data), &record) != nil ||
-			!identifier.MatchString(record.ID) || len(record.Raw) > 16<<10 {
+		err := decodeStrict(bytes.NewReader(data), &record)
+		if identifier.MatchString(record.ID) {
+			result.ID = record.ID
+		}
+		if !utf8.Valid(data) || err != nil || result.ID == "" || len(record.Raw) > 16<<10 {
 			continue
 		}
-		result.ID = record.ID
 		var event normalizedEvent
 		if err := decodeStrict(bytes.NewReader(record.Event), &event); err != nil || !event.valid() {
 			continue
 		}
 		document, err := json.Marshal(event)
 		if err != nil {
-			return nil, err
+			return preparedIntake{}, err
 		}
 		if _, seen := first[record.ID]; !seen {
 			first[record.ID] = i
@@ -88,74 +126,71 @@ func (s store) ingest(ctx context.Context, c collector, records []json.RawMessag
 		raw = append(raw, []byte(record.Raw))
 		indices = append(indices, i)
 	}
+	return preparedIntake{results: results, ids: ids, documents: documents, raw: raw, indices: indices, first: first}, nil
+}
+
+func (batch preparedIntake) persist(ctx context.Context, tx pgx.Tx, c collector, replay bool) ([]intakeResult, error) {
+	results, ids, indices := batch.results, batch.ids, batch.indices
 	if len(ids) == 0 {
 		return results, nil
 	}
-
-	err := s.transaction(ctx, c.Tenant, func(tx pgx.Tx) error {
-		// Keep capacity accounting serialized for this tenant while other tenants proceed independently.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, c.Tenant); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `INSERT INTO omnitrix.events (tenant, source, source_event_id, normalized, raw)
-            SELECT $1, $2, id, doc::jsonb, raw FROM (
+	rows, err := tx.Query(ctx, `INSERT INTO omnitrix.events (tenant, source, source_event_id, normalized, raw, was_replayed)
+            SELECT $1, $2, id, doc::jsonb, raw, $6 FROM (
                 SELECT DISTINCT ON (id) id, doc, raw FROM unnest($3::text[], $4::text[], $5::bytea[])
                     WITH ORDINALITY AS input(id, doc, raw, ord) ORDER BY id, ord
             ) AS input
             ON CONFLICT (tenant, source, source_event_id) DO NOTHING
-            RETURNING source_event_id`, c.Tenant, c.Source, ids, documents, raw)
-		if err != nil {
-			return err
-		}
-		inserted, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		for _, id := range inserted {
-			results[first[id]].Status = "accepted"
-		}
+            RETURNING source_event_id`, c.Tenant, c.Source, ids, batch.documents, batch.raw, replay)
+	if err != nil {
+		return nil, err
+	}
+	inserted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range inserted {
+		results[batch.first[id]].Status = "accepted"
+	}
 
-		if len(inserted) != len(ids) {
-			rows, err := tx.Query(ctx, `SELECT e.normalized = input.doc::jsonb AND e.raw IS NOT DISTINCT FROM input.raw
+	if len(inserted) != len(ids) {
+		rows, err := tx.Query(ctx, `SELECT e.normalized = input.doc::jsonb AND e.raw IS NOT DISTINCT FROM input.raw
                 FROM unnest($3::text[], $4::text[], $5::bytea[]) WITH ORDINALITY AS input(id, doc, raw, ord)
                 JOIN omnitrix.events e ON e.tenant = $1 AND e.source = $2 AND e.source_event_id = input.id
-                ORDER BY input.ord`, c.Tenant, c.Source, ids, documents, raw)
-			if err != nil {
-				return err
-			}
-			matches, err := pgx.CollectRows(rows, pgx.RowTo[bool])
-			if err != nil {
-				return err
-			}
-			if len(matches) != len(indices) {
-				return errors.New("intake reconciliation did not return every record")
-			}
-			for n, match := range matches {
-				result := &results[indices[n]]
-				if result.Status == "accepted" {
-					continue
-				}
-				result.Status = "conflict"
-				if match {
-					result.Status = "duplicate"
-				}
-			}
-		}
-		if len(inserted) == 0 {
-			return nil
-		}
-		var pending int
-		err = tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT id FROM omnitrix.events
-            WHERE tenant = $1 AND processed_at IS NULL LIMIT $2) AS pending`, c.Tenant, backlogLimit+1).Scan(&pending)
+                ORDER BY input.ord`, c.Tenant, c.Source, ids, batch.documents, batch.raw)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if pending > backlogLimit {
-			return errBacklog
+		matches, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+		if err != nil {
+			return nil, err
 		}
-		return audit(ctx, tx, c.Tenant, "collector:"+c.Source, "events.accepted", c.Source, map[string]int{"accepted": len(inserted)})
-	})
-	return results, err
+		if len(matches) != len(indices) {
+			return nil, errors.New("intake reconciliation did not return every record")
+		}
+		for n, match := range matches {
+			result := &results[indices[n]]
+			if result.Status == "accepted" {
+				continue
+			}
+			result.Status = "conflict"
+			if match {
+				result.Status = "duplicate"
+			}
+		}
+	}
+	if len(inserted) == 0 {
+		return results, nil
+	}
+	var pending int
+	err = tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT id FROM omnitrix.events
+            WHERE tenant = $1 AND processed_at IS NULL LIMIT $2) AS pending`, c.Tenant, backlogLimit+1).Scan(&pending)
+	if err != nil {
+		return nil, err
+	}
+	if pending > backlogLimit {
+		return nil, errBacklog
+	}
+	return results, audit(ctx, tx, c.Tenant, "collector:"+c.Source, "events.accepted", c.Source, map[string]int{"accepted": len(inserted)})
 }
 
 func (s store) process(ctx context.Context, tenant string, rules []rule) (int, error) {

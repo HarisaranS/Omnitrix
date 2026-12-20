@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"sort"
@@ -21,12 +22,15 @@ type sourceHealth struct {
 	Attempt        *int       `json:"attempt,omitempty"`
 	ReportedAt     *time.Time `json:"reported_at,omitempty"`
 	LastSuccessAt  *time.Time `json:"last_success_at,omitempty"`
+	LagSeconds     *float64   `json:"ingestion_lag_seconds,omitempty"`
+	MissingSince   *time.Time `json:"missing_since,omitempty"`
 	LastReceivedAt *time.Time `json:"last_received_at,omitempty"`
 }
 
 type operationsStatus struct {
 	CheckedAt       time.Time      `json:"checked_at"`
 	Pending         int            `json:"pending"`
+	MissingSources  int            `json:"missing_sources"`
 	Capacity        int            `json:"capacity"`
 	OldestPendingAt *time.Time     `json:"oldest_pending_at,omitempty"`
 	Sources         []sourceHealth `json:"sources"`
@@ -42,27 +46,9 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 	result := operationsStatus{Capacity: backlogLimit, Sources: []sourceHealth{}}
 	ctx := r.Context()
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		policies := slices.Clone(s.config.sources[p.Tenant])
-		if len(s.config.setupAdmins[p.Tenant]) > 0 {
-			rows, err := tx.Query(ctx, `SELECT source,stale_minutes FROM omnitrix.setup_collectors
-				WHERE tenant=$1 AND credential_digest IS NOT NULL`, p.Tenant)
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var managed sourcePolicy
-				if err := rows.Scan(&managed.Source, &managed.StaleMinutes); err != nil {
-					rows.Close()
-					return err
-				}
-				if !slices.ContainsFunc(policies, func(entry sourcePolicy) bool { return entry.Source == managed.Source }) {
-					policies = append(policies, managed)
-				}
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			slices.SortFunc(policies, func(a, b sourcePolicy) int { return strings.Compare(a.Source, b.Source) })
+		policies, err := s.sourcePolicies(ctx, tx, p.Tenant)
+		if err != nil {
+			return err
 		}
 		start := sort.Search(len(policies), func(i int) bool { return policies[i].Source > after })
 		end := min(start+sourcePageSize, len(policies))
@@ -73,20 +59,23 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 		for _, policy := range policies[start:end] {
 			sources = append(sources, policy.Source)
 		}
-		err := tx.QueryRow(ctx, `SELECT transaction_timestamp(), count(*), min(received_at)
+		err = tx.QueryRow(ctx, `SELECT transaction_timestamp(), count(*), min(received_at),
+			(SELECT count(*) FROM omnitrix.source_watch WHERE tenant=$1 AND missing_since IS NOT NULL)
 			FROM (SELECT received_at FROM omnitrix.events WHERE tenant=$1 AND processed_at IS NULL
 				ORDER BY received_at,id LIMIT $2) AS pending`, p.Tenant, backlogLimit+1).
-			Scan(&result.CheckedAt, &result.Pending, &result.OldestPendingAt)
+			Scan(&result.CheckedAt, &result.Pending, &result.OldestPendingAt, &result.MissingSources)
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT latest.received_at, health.state, health.error_code, health.attempt, health.reported_at, health.last_success_at
+		rows, err := tx.Query(ctx, `SELECT latest.received_at, health.state, health.error_code, health.attempt, health.reported_at, health.last_success_at, latest.lag, watch.missing_since
 			FROM unnest($2::text[]) WITH ORDINALITY AS configured(source,pos)
 			LEFT JOIN LATERAL (
-				SELECT received_at FROM omnitrix.events WHERE tenant=$1 AND source=configured.source
+				SELECT received_at, extract(epoch FROM received_at)::double precision - (normalized->>'time')::double precision/1000 AS lag
+				FROM omnitrix.events WHERE tenant=$1 AND source=configured.source AND NOT was_replayed
 				ORDER BY received_at DESC,id DESC LIMIT 1
 			) AS latest ON true
 			LEFT JOIN omnitrix.collector_health AS health ON health.tenant=$1 AND health.source=configured.source
+			LEFT JOIN omnitrix.source_watch AS watch ON watch.tenant=$1 AND watch.source=configured.source
 			ORDER BY configured.pos`, p.Tenant, sources)
 		if err != nil {
 			return err
@@ -95,7 +84,7 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 		for i := start; rows.Next(); i++ {
 			policy := policies[i]
 			item := sourceHealth{Source: policy.Source, StaleMinutes: policy.StaleMinutes, Status: "waiting"}
-			if err := rows.Scan(&item.LastReceivedAt, &item.RunState, &item.ErrorCode, &item.Attempt, &item.ReportedAt, &item.LastSuccessAt); err != nil {
+			if err := rows.Scan(&item.LastReceivedAt, &item.RunState, &item.ErrorCode, &item.Attempt, &item.ReportedAt, &item.LastSuccessAt, &item.LagSeconds, &item.MissingSince); err != nil {
 				return err
 			}
 			if item.LastReceivedAt != nil {
@@ -113,4 +102,30 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 		return
 	}
 	reply(w, http.StatusOK, result)
+}
+
+func (s server) sourcePolicies(ctx context.Context, tx pgx.Tx, tenant string) ([]sourcePolicy, error) {
+	policies := slices.Clone(s.config.sources[tenant])
+	if len(s.config.setupAdmins[tenant]) > 0 {
+		rows, err := tx.Query(ctx, `SELECT source,stale_minutes FROM omnitrix.setup_collectors
+			WHERE tenant=$1 AND credential_digest IS NOT NULL`, tenant)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var managed sourcePolicy
+			if err := rows.Scan(&managed.Source, &managed.StaleMinutes); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if !slices.ContainsFunc(policies, func(entry sourcePolicy) bool { return entry.Source == managed.Source }) {
+				policies = append(policies, managed)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		slices.SortFunc(policies, func(a, b sourcePolicy) int { return strings.Compare(a.Source, b.Source) })
+	}
+	return policies, nil
 }

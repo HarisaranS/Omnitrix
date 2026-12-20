@@ -238,7 +238,7 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
         ) : section === "rules" ? (
           <DetectionPanel base={base} membership={membership} />
         ) : section === "operations" ? (
-          <OperationsPanel base={base} refresh={refresh} />
+          <OperationsPanel base={base} refresh={refresh} tenant={membership.tenant} canReplay={membership.scopes.includes("tenant:setup")} />
         ) : section === "events" ? (
           <EventSearch base={base} selected={selection?.section === "events" ? selection.id : undefined}
             onSelect={showEvent} onSearch={() => setSelection(undefined)} />
@@ -874,6 +874,7 @@ function DetectionVersionPanel({ path, item, membership, saved }: {
 type OperationsStatus = {
   checked_at: string;
   pending: number;
+  missing_sources: number;
   capacity: number;
   oldest_pending_at?: string;
   sources: {
@@ -881,6 +882,8 @@ type OperationsStatus = {
     status: "waiting" | "recent" | "stale";
     stale_after_minutes: number;
     last_received_at?: string;
+    ingestion_lag_seconds?: number;
+    missing_since?: string;
     run_state?: "healthy" | "retrying" | "error";
     error_code?: string;
     attempt?: number;
@@ -903,9 +906,12 @@ const connectorErrors: Record<string, string> = {
 };
 
 
-function OperationsPanel({ base, refresh }: { base: string; refresh: number }) {
+function OperationsPanel({ base, refresh, tenant, canReplay }: { base: string; refresh: number; tenant: string; canReplay: boolean }) {
   const [cursor, setCursor] = useState("");
-  return <OperationsPage key={cursor} base={base} refresh={refresh} cursor={cursor} navigate={setCursor} />;
+  return <section className="panel notice">
+    <OperationsPage key={cursor} base={base} refresh={refresh} cursor={cursor} navigate={setCursor} />
+    <FailedRecordsPanel base={base} refresh={refresh} tenant={tenant} canReplay={canReplay} />
+  </section>;
 }
 
 function OperationsPage({ base, refresh, cursor, navigate }: {
@@ -913,7 +919,8 @@ function OperationsPage({ base, refresh, cursor, navigate }: {
 }) {
   const path = base + "/operations" + (cursor ? "?after=" + encodeURIComponent(cursor) : "");
   const { data, error, login } = useRecord<OperationsStatus>(path, refresh);
-  return <section className="panel notice">
+  const [history, setHistory] = useState("");
+  return <>
     {cursor && <button onClick={() => navigate("")}>First page</button>}
     {login && <p><a href={login}>Sign in again</a></p>}
     {!data ? <p role={error ? "alert" : "status"}>{error || "Loading ingestion operations…"}</p> : <>
@@ -922,12 +929,23 @@ function OperationsPage({ base, refresh, cursor, navigate }: {
       {data.oldest_pending_at && <p>Oldest pending event received {formatDate(data.oldest_pending_at)}</p>}
       <p className="muted">Checked {formatDate(data.checked_at)}</p>
       <h2>Ingestion sources</h2>
+      {data.missing_sources > 0 && <p role="status">{data.missing_sources} active missing-data {data.missing_sources === 1 ? "alert" : "alerts"}</p>}
       {data.sources.length === 0 && <p>{cursor ? "No more sources." : "This tenant has no configured ingestion sources."}</p>}
       <ul>
         {data.sources.map((source) => <li key={source.source}>
           <strong>{source.source}</strong> · {sourceStatus[source.status]}
           <p>{source.last_received_at ? "Last event received " + formatDate(source.last_received_at) : "No events received yet."}
             {" "}Stale after {source.stale_after_minutes} minutes.</p>
+          {source.missing_since && <p><strong>Missing data</strong> since {formatDate(source.missing_since)}</p>}
+          {source.ingestion_lag_seconds !== undefined && <p>
+            Latest ingestion lag {Math.round(source.ingestion_lag_seconds)} s
+            {source.ingestion_lag_seconds < 0 ? " · Source clock ahead" : ""}
+          </p>}
+          <button aria-expanded={history === source.source} onClick={() => setHistory(history === source.source ? "" : source.source)}>
+            Health history for {source.source}
+          </button>
+          {history === source.source && <ConnectorHistory key={source.source}
+            path={base + "/operations/health-history?source=" + encodeURIComponent(source.source)} refresh={refresh} />}
           {source.run_state && <p>
             <strong>{connectorStates[source.run_state]}</strong>
             {source.attempt && <> · Attempt {source.attempt}</>}
@@ -941,7 +959,105 @@ function OperationsPage({ base, refresh, cursor, navigate }: {
       </ul>
       {data.next && <button onClick={() => navigate(data.next ?? "")}>Next page</button>}
     </>}
-  </section>;
+  </>;
+}
+
+type HistoryEntry = {
+  id: string; kind: "poll" | "missing" | "recovered" | "monitoring_stopped";
+  state?: keyof typeof connectorStates; error_code?: string; attempt?: number; recorded_at: string;
+};
+const healthChanges = { poll: "Poll status", missing: "Missing data detected", recovered: "Data resumed", monitoring_stopped: "Monitoring stopped" };
+
+function ConnectorHistory({ path, refresh }: { path: string; refresh: number }) {
+  const { current, error, loading, loadMore } = usePage<HistoryEntry>(path, refresh);
+  return <div>
+    {error && <p role="alert">{error}</p>}
+    {!current && !error && <p role="status">Loading health history…</p>}
+    {current?.items.length === 0 && <p>No health changes recorded.</p>}
+    {current && <ol className="entity-events">
+      {current.items.map((item) => <li key={item.id}>
+        <strong>{item.state ? connectorStates[item.state] : healthChanges[item.kind]}</strong>
+        <time>{formatDate(item.recorded_at)}</time>
+        {item.error_code && <span>{connectorErrors[item.error_code] ?? "Connector error"}</span>}
+      </li>)}
+    </ol>}
+    {current?.next && <button disabled={loading} onClick={loadMore}>Older health changes</button>}
+  </div>;
+}
+
+type FailedRecord = {
+  id: string; source: string; source_event_id?: string; reason: "invalid" | "conflict";
+  created_at: string; replay_event_id?: string; payload?: string;
+};
+
+function FailedRecordsPanel({ base, refresh, tenant, canReplay }: {
+  base: string; refresh: number; tenant: string; canReplay: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Failed records</summary>
+    {open && <FailedRecords path={base + "/operations/failed-records"} refresh={refresh} tenant={tenant} canReplay={canReplay} />}
+  </details>;
+}
+
+function FailedRecords({ path, refresh, tenant, canReplay }: {
+  path: string; refresh: number; tenant: string; canReplay: boolean;
+}) {
+  const [selected, setSelected] = useState("");
+  const [updates, setUpdates] = useState(0);
+  const { current, error, loading, loadMore } = usePage<FailedRecord>(path, refresh + updates);
+  return <div>
+    {error && <p role="alert">{error}</p>}
+    {!current && !error && <p role="status">Loading failed records…</p>}
+    {current?.items.length === 0 && <p>No failed records in the queue.</p>}
+    {current && <ul className="entity-events" aria-label="Failed record queue">
+      {current.items.map((item) => <li key={item.id}>
+        <strong>{item.source_event_id ?? item.id} · {item.source}</strong>
+        <span>{item.reason === "conflict" ? "Event ID conflict" : "Invalid event"} · {formatDate(item.created_at)}</span>
+        {item.replay_event_id ? <a href={"/?" + new URLSearchParams({ tenant, evidence: "event", id: item.replay_event_id })}>
+          Open replayed event
+        </a> : canReplay && item.reason === "invalid" ? <>
+          <button aria-expanded={selected === item.id} onClick={() => setSelected(selected === item.id ? "" : item.id)}>
+            {selected === item.id ? "Close record" : "Review " + (item.source_event_id ?? item.id)}
+          </button>
+          {selected === item.id && <ReplayEditor key={item.id} path={path + "/" + item.id} saved={() => {
+            setSelected(""); setUpdates((count) => count + 1);
+          }} />}
+        </> : null}
+      </li>)}
+    </ul>}
+    {current?.next && <button disabled={loading} onClick={loadMore}>Older failed records</button>}
+  </div>;
+}
+
+function ReplayEditor({ path, saved }: { path: string; saved: () => void }) {
+  const { data, error } = useRecord<FailedRecord>(path, 0);
+  if (!data) return <p role={error ? "alert" : "status"}>{error || "Loading record…"}</p>;
+  if (data.replay_event_id) return <p>This record has already been replayed.</p>;
+  return <ReplayForm path={path} original={data.payload ?? ""} saved={saved} />;
+}
+
+function ReplayForm({ path, original, saved }: { path: string; original: string; saved: () => void }) {
+  const [record, setRecord] = useState(original);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    try { JSON.parse(record); }
+    catch { setError("Enter a valid JSON intake record."); return; }
+    setError(""); setBusy(true);
+    try {
+      await api(path + "/replay", { method: "POST", body: '{"record":' + record + "}" });
+      saved();
+    } catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  }
+  return <form className="notice" onSubmit={submit}>
+    <p>Correct the intake record and keep its original event ID when present.</p>
+    <label>Corrected intake record<textarea value={record} onChange={(event) => setRecord(event.target.value)} rows={8} required /></label>
+    <button disabled={busy}>Replay record</button>
+    {error && <p role="alert">{error}</p>}
+  </form>;
 }
 
 function CompliancePanel({ base }: { base: string }) {
