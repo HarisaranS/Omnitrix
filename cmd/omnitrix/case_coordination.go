@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -73,6 +74,17 @@ func (s server) caseAssignees(w http.ResponseWriter, r *http.Request, p session)
 		return
 	}
 	analysts := s.config.caseAnalysts[p.Tenant]
+	if len(s.config.setupAdmins[p.Tenant]) > 0 {
+		err := s.db.transaction(r.Context(), p.Tenant, func(tx pgx.Tx) error {
+			var err error
+			analysts, err = s.currentCaseAnalysts(r.Context(), tx, p.Tenant)
+			return err
+		})
+		if err != nil {
+			dbError(w, err)
+			return
+		}
+	}
 	start := sort.SearchStrings(analysts, prefix)
 	end := start
 	for end < len(analysts) && end-start < pageSize && strings.HasPrefix(analysts[end], prefix) {
@@ -138,9 +150,10 @@ func (s server) caseAssignmentHistory(w http.ResponseWriter, r *http.Request, p 
 }
 
 var (
-	errCaseInactive = errors.New("case is inactive")
-	errHandoffNote  = errors.New("handoff note required")
-	errSameAssignee = errors.New("case already has this assignee")
+	errInvalidAssignee = errors.New("invalid workspace assignee")
+	errCaseInactive    = errors.New("case is inactive")
+	errHandoffNote     = errors.New("handoff note required")
+	errSameAssignee    = errors.New("case already has this assignee")
 )
 
 func (s server) assignCase(w http.ResponseWriter, r *http.Request, p session) {
@@ -154,7 +167,7 @@ func (s server) assignCase(w http.ResponseWriter, r *http.Request, p session) {
 	}
 	input.Note = strings.TrimSpace(input.Note)
 	if input.Revision < 1 || input.Revision >= 2147483647 ||
-		(input.Assignee == nil || (*input.Assignee != "" && s.config.bySubject[*input.Assignee][p.Tenant] != "analyst")) ||
+		(input.Assignee == nil || (*input.Assignee != "" && !validSubject(*input.Assignee))) ||
 		utf8.RuneCountInString(input.Note) > 1000 || strings.ContainsRune(input.Note, 0) {
 		problem(w, http.StatusBadRequest, "Use a current revision, a direct analyst from this workspace or no assignee, and a note of up to 1000 characters.")
 		return
@@ -166,6 +179,15 @@ func (s server) assignCase(w http.ResponseWriter, r *http.Request, p session) {
 	id, ctx := r.PathValue("id"), r.Context()
 	var item caseRow
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		if input.Assignee != nil && s.config.bySubject[*input.Assignee][p.Tenant] != "analyst" {
+			members, err := s.currentCaseAnalysts(ctx, tx, p.Tenant)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(members, *input.Assignee) {
+				return errInvalidAssignee
+			}
+		}
 		var owner *string
 		var status string
 		var revision int
@@ -224,6 +246,8 @@ func (s server) assignCase(w http.ResponseWriter, r *http.Request, p session) {
 		problem(w, http.StatusConflict, "Reopen this case before changing its assignment.")
 	case errors.Is(err, errSameAssignee):
 		problem(w, http.StatusConflict, "Choose a different assignee.")
+	case errors.Is(err, errInvalidAssignee):
+		problem(w, http.StatusBadRequest, "Choose a direct analyst from this workspace.")
 	case errors.Is(err, errHandoffNote):
 		problem(w, http.StatusBadRequest, "Add a handoff note before changing the case owner.")
 	case err != nil:
@@ -231,4 +255,27 @@ func (s server) assignCase(w http.ResponseWriter, r *http.Request, p session) {
 	default:
 		reply(w, http.StatusOK, item)
 	}
+}
+
+func (s server) currentCaseAnalysts(ctx context.Context, tx pgx.Tx, tenant string) ([]string, error) {
+	analysts := s.config.caseAnalysts[tenant]
+	if len(s.config.setupAdmins[tenant]) == 0 {
+		return analysts, nil
+	}
+	rows, err := tx.Query(ctx, "SELECT subject FROM omnitrix.setup_members WHERE tenant=$1 AND role='analyst'", tenant)
+	if err != nil {
+		return nil, err
+	}
+	managed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	combined := slices.Clone(analysts)
+	for _, subject := range managed {
+		if s.config.bySubject[subject][tenant] == "" && s.config.delegated[subject][tenant].Tenant == "" {
+			combined = append(combined, subject)
+		}
+	}
+	slices.Sort(combined)
+	return combined, nil
 }

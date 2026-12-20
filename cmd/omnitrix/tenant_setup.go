@@ -1,0 +1,330 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const setupTestSource = "onboarding-test"
+const managedCollectorPrefix = "omx~"
+
+var setupSecretRef = regexp.MustCompile(`^secret://[a-zA-Z0-9][a-zA-Z0-9_./-]{0,199}$`)
+var errSetupConflict = errors.New("workspace setup conflict")
+
+func (s server) workspaceAccess(ctx context.Context, subject, tenant string, now time.Time) (session, error) {
+	p := s.config.access(subject, tenant, now)
+	if p.Role != "" || len(s.config.setupAdmins[tenant]) == 0 {
+		return p, nil
+	}
+	err := s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT role FROM omnitrix.setup_members WHERE tenant=$1 AND subject=$2", tenant, subject).Scan(&p.Role)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, nil
+	}
+	if err == nil {
+		p.Scopes = directRoleScopes(p.Role)
+	}
+	return p, err
+}
+
+type setupMember struct {
+	Subject string `json:"subject"`
+	Role    string `json:"role"`
+	Managed bool   `json:"managed"`
+}
+
+type setupCollector struct {
+	Source       string `json:"source"`
+	Provider     string `json:"provider"`
+	Reference    string `json:"secret_ref,omitempty"`
+	StaleMinutes int    `json:"stale_after_minutes"`
+	Active       bool   `json:"active"`
+	Managed      bool   `json:"managed"`
+}
+
+type setupTest struct {
+	EventID string  `json:"event_id"`
+	AlertID *string `json:"alert_id,omitempty"`
+	Pending bool    `json:"pending"`
+}
+
+func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session) {
+	result := struct {
+		Team       []setupMember    `json:"team"`
+		Connectors []setupCollector `json:"connectors"`
+		Test       *setupTest       `json:"test,omitempty"`
+	}{Team: []setupMember{}, Connectors: []setupCollector{}}
+	for _, member := range s.config.Memberships {
+		if member.Tenant == p.Tenant {
+			role := member.Role
+			if member.TenantAdmin {
+				role = "administrator"
+			}
+			result.Team = append(result.Team, setupMember{Subject: member.Subject, Role: role})
+		}
+	}
+	for _, source := range s.config.sources[p.Tenant] {
+		result.Connectors = append(result.Connectors, setupCollector{
+			Source: source.Source, Provider: "deployment", StaleMinutes: source.StaleMinutes, Active: true,
+		})
+	}
+	ctx := r.Context()
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, "SELECT subject,role FROM omnitrix.setup_members WHERE tenant=$1 ORDER BY subject", p.Tenant)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			member := setupMember{Managed: true}
+			if err := rows.Scan(&member.Subject, &member.Role); err != nil {
+				rows.Close()
+				return err
+			}
+			result.Team = append(result.Team, member)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows, err = tx.Query(ctx, `SELECT source,provider,secret_ref,stale_minutes,credential_digest IS NOT NULL
+			FROM omnitrix.setup_collectors WHERE tenant=$1 ORDER BY source`, p.Tenant)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			item := setupCollector{Managed: true}
+			if err := rows.Scan(&item.Source, &item.Provider, &item.Reference, &item.StaleMinutes, &item.Active); err != nil {
+				rows.Close()
+				return err
+			}
+			result.Connectors = append(result.Connectors, item)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		var test setupTest
+		err = tx.QueryRow(ctx, `SELECT e.id::text,
+			(SELECT a.id::text FROM omnitrix.alerts a WHERE a.tenant=e.tenant AND a.event_id=e.id ORDER BY a.created_at,a.id LIMIT 1),
+			e.processed_at IS NULL FROM omnitrix.events e WHERE e.tenant=$1 AND e.source=$2
+			ORDER BY e.received_at DESC,e.id DESC LIMIT 1`, p.Tenant, setupTestSource).Scan(&test.EventID, &test.AlertID, &test.Pending)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err == nil {
+			result.Test = &test
+		}
+		return err
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, result)
+}
+
+func lockSetup(ctx context.Context, tx pgx.Tx, tenant string) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,14))", tenant)
+	return err
+}
+
+func setupError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errSetupConflict) {
+		problem(w, http.StatusConflict, "The requested change conflicts with workspace configuration or limits.")
+		return
+	}
+	dbError(w, err)
+}
+
+func (s server) updateSetupMember(w http.ResponseWriter, r *http.Request, p session) {
+	var in setupMember
+	if !readJSON(w, r, 2048, &in) {
+		return
+	}
+	if !validSubject(in.Subject) || strings.TrimSpace(in.Subject) != in.Subject ||
+		(in.Role != "analyst" && in.Role != "viewer" && in.Role != "remove") {
+		problem(w, http.StatusBadRequest, "Use an identity provider subject and choose Analyst, Viewer, or Remove.")
+		return
+	}
+	if s.config.bySubject[in.Subject][p.Tenant] != "" || s.config.delegated[in.Subject][p.Tenant].Tenant != "" {
+		setupError(w, errSetupConflict)
+		return
+	}
+	ctx := r.Context()
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		if err := lockSetup(ctx, tx, p.Tenant); err != nil {
+			return err
+		}
+		if in.Role == "remove" {
+			tag, err := tx.Exec(ctx, "DELETE FROM omnitrix.setup_members WHERE tenant=$1 AND subject=$2", p.Tenant, in.Subject)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+		} else {
+			var allowed bool
+			if err := tx.QueryRow(ctx, `SELECT count(*)<250 OR coalesce(bool_or(subject=$2),false)
+				FROM omnitrix.setup_members WHERE tenant=$1`, p.Tenant, in.Subject).Scan(&allowed); err != nil {
+				return err
+			}
+			if !allowed {
+				return errSetupConflict
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO omnitrix.setup_members(tenant,subject,role) VALUES($1,$2,$3)
+				ON CONFLICT (tenant,subject) DO UPDATE SET role=excluded.role`, p.Tenant, in.Subject, in.Role); err != nil {
+				return err
+			}
+		}
+		return auditRead(ctx, tx, p, "setup.team_changed", "", map[string]string{"subject": in.Subject, "role": in.Role})
+	})
+	if err != nil {
+		setupError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, struct{}{})
+}
+
+func (s server) saveSetupCollector(w http.ResponseWriter, r *http.Request, p session) {
+	var in struct {
+		Action       string `json:"action"`
+		Source       string `json:"source"`
+		Provider     string `json:"provider"`
+		Reference    string `json:"secret_ref"`
+		StaleMinutes int    `json:"stale_after_minutes"`
+	}
+	if !readJSON(w, r, 2048, &in) {
+		return
+	}
+	if !identifier.MatchString(in.Source) || in.Source == setupTestSource ||
+		slices.ContainsFunc(s.config.sources[p.Tenant], func(src sourcePolicy) bool { return src.Source == in.Source }) {
+		problem(w, http.StatusBadRequest, "Choose an unused managed source name.")
+		return
+	}
+	switch in.Action {
+	case "register", "update":
+		if !setupSecretRef.MatchString(in.Reference) || in.StaleMinutes < 1 || in.StaleMinutes > 10080 ||
+			(in.Action == "register" && in.Provider != "webhook" && in.Provider != "entra" && in.Provider != "cloudtrail") {
+			problem(w, http.StatusBadRequest, "Choose a connector type, a secret:// reference and a freshness threshold of 1 to 10080 minutes.")
+			return
+		}
+	case "rotate", "revoke":
+	default:
+		problem(w, http.StatusBadRequest, "Invalid connector action.")
+		return
+	}
+	var token string
+	var digest []byte
+	if in.Action == "register" || in.Action == "rotate" {
+		var random [32]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			dbError(w, err)
+			return
+		}
+		token = managedCollectorPrefix + p.Tenant + "~" + base64.RawURLEncoding.EncodeToString(random[:])
+		sum := sha256.Sum256([]byte(token))
+		digest = sum[:]
+	}
+	ctx := r.Context()
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		if err := lockSetup(ctx, tx, p.Tenant); err != nil {
+			return err
+		}
+		var found bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM omnitrix.setup_collectors WHERE tenant=$1 AND source=$2)", p.Tenant, in.Source).Scan(&found); err != nil {
+			return err
+		}
+		if in.Action == "register" {
+			var count int
+			if err := tx.QueryRow(ctx, "SELECT count(*) FROM omnitrix.setup_collectors WHERE tenant=$1", p.Tenant).Scan(&count); err != nil {
+				return err
+			}
+			if found || count >= 64 {
+				return errSetupConflict
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO omnitrix.setup_collectors(tenant,source,provider,secret_ref,stale_minutes,credential_digest)
+				VALUES($1,$2,$3,$4,$5,$6)`, p.Tenant, in.Source, in.Provider, in.Reference, in.StaleMinutes, digest); err != nil {
+				return err
+			}
+		} else {
+			if !found {
+				return pgx.ErrNoRows
+			}
+			if in.Action == "update" {
+				if _, err := tx.Exec(ctx, `UPDATE omnitrix.setup_collectors SET secret_ref=$3,stale_minutes=$4 WHERE tenant=$1 AND source=$2`,
+					p.Tenant, in.Source, in.Reference, in.StaleMinutes); err != nil {
+					return err
+				}
+			} else if _, err := tx.Exec(ctx, `UPDATE omnitrix.setup_collectors SET credential_digest=$3 WHERE tenant=$1 AND source=$2`,
+				p.Tenant, in.Source, digest); err != nil {
+				return err
+			}
+		}
+		return auditRead(ctx, tx, p, "setup.connector_"+in.Action, in.Source, map[string]string{})
+	})
+	if err != nil {
+		setupError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	reply(w, http.StatusOK, struct {
+		Token string `json:"token,omitempty"`
+	}{token})
+}
+
+func (s server) managedCredential(ctx context.Context, token string) (collector, error) {
+	raw, ok := strings.CutPrefix(token, managedCollectorPrefix)
+	tenant, secret, found := strings.Cut(raw, "~")
+	if !ok || !found || len(secret) != 43 || len(s.config.setupAdmins[tenant]) == 0 {
+		return collector{}, pgx.ErrNoRows
+	}
+	sum := sha256.Sum256([]byte(token))
+	c := collector{Tenant: tenant}
+	err := s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT source,stale_minutes FROM omnitrix.setup_collectors WHERE tenant=$1 AND credential_digest=$2",
+			tenant, sum[:]).Scan(&c.Source, &c.StaleMinutes)
+	})
+	// Deployment configuration takes precedence if the operator later provisions the same source.
+	if err == nil && slices.ContainsFunc(s.config.sources[tenant], func(src sourcePolicy) bool { return src.Source == c.Source }) {
+		return collector{}, pgx.ErrNoRows
+	}
+	return c, err
+}
+
+func (s server) sendSetupTest(w http.ResponseWriter, r *http.Request, p session) {
+	var in struct{}
+	if !readJSON(w, r, 256, &in) {
+		return
+	}
+	now := time.Now().UTC().Truncate(time.Minute)
+	// Identical requests in a minute are safely deduplicated by ordinary intake.
+	id := fmt.Sprintf("setup-%d", now.Unix())
+	record, err := json.Marshal(map[string]any{"id": id, "event": map[string]any{
+		"schema_version": "1.3.0", "time": now.UnixMilli(), "class_uid": 3002, "activity_id": 1, "status_id": 2,
+		"actor": "omnitrix-onboarding", "message": "Omnitrix onboarding test",
+	}})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	results, err := s.db.ingest(r.Context(), collector{Tenant: p.Tenant, Source: setupTestSource}, []json.RawMessage{record})
+	if errors.Is(err, errBacklog) {
+		w.Header().Set("Retry-After", "5")
+		problem(w, http.StatusServiceUnavailable, "Tenant backlog is full. Retry the test.")
+		return
+	}
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusAccepted, results[0])
+}

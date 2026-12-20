@@ -237,7 +237,10 @@ func (p poller) run(ctx context.Context, now time.Time) error {
 
 func run() error {
 	target, err := url.Parse(os.Getenv("OMNITRIX_INGEST_URL"))
-	token := os.Getenv("OMNITRIX_COLLECTOR_TOKEN")
+	token, secretErr := collector.Secret("OMNITRIX_COLLECTOR_TOKEN")
+	if secretErr != nil {
+		return secretErr
+	}
 	account, region, state := os.Getenv("CLOUDTRAIL_ACCOUNT_ID"), os.Getenv("AWS_REGION"), os.Getenv("CLOUDTRAIL_CHECKPOINT_FILE")
 	if err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil ||
 		target.EscapedPath() != "/api/v1/ingest/events" || target.RawQuery != "" || target.Fragment != "" ||

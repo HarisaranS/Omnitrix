@@ -2,7 +2,9 @@ package main
 
 import (
 	"net/http"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,19 +39,40 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 		problem(w, http.StatusBadRequest, "Invalid source cursor.")
 		return
 	}
-	policies := s.config.sources[p.Tenant]
-	start := sort.Search(len(policies), func(i int) bool { return policies[i].Source > after })
-	end := min(start+sourcePageSize, len(policies))
 	result := operationsStatus{Capacity: backlogLimit, Sources: []sourceHealth{}}
-	if end < len(policies) {
-		result.Next = policies[end-1].Source
-	}
-	sources := make([]string, 0, end-start)
-	for _, policy := range policies[start:end] {
-		sources = append(sources, policy.Source)
-	}
 	ctx := r.Context()
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		policies := slices.Clone(s.config.sources[p.Tenant])
+		if len(s.config.setupAdmins[p.Tenant]) > 0 {
+			rows, err := tx.Query(ctx, `SELECT source,stale_minutes FROM omnitrix.setup_collectors
+				WHERE tenant=$1 AND credential_digest IS NOT NULL`, p.Tenant)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var managed sourcePolicy
+				if err := rows.Scan(&managed.Source, &managed.StaleMinutes); err != nil {
+					rows.Close()
+					return err
+				}
+				if !slices.ContainsFunc(policies, func(entry sourcePolicy) bool { return entry.Source == managed.Source }) {
+					policies = append(policies, managed)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			slices.SortFunc(policies, func(a, b sourcePolicy) int { return strings.Compare(a.Source, b.Source) })
+		}
+		start := sort.Search(len(policies), func(i int) bool { return policies[i].Source > after })
+		end := min(start+sourcePageSize, len(policies))
+		if end < len(policies) {
+			result.Next = policies[end-1].Source
+		}
+		sources := make([]string, 0, end-start)
+		for _, policy := range policies[start:end] {
+			sources = append(sources, policy.Source)
+		}
 		err := tx.QueryRow(ctx, `SELECT transaction_timestamp(), count(*), min(received_at)
 			FROM (SELECT received_at FROM omnitrix.events WHERE tenant=$1 AND processed_at IS NULL
 				ORDER BY received_at,id LIMIT $2) AS pending`, p.Tenant, backlogLimit+1).

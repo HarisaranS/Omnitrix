@@ -1,0 +1,26 @@
+# Workspace setup
+
+Apply [014_tenant_setup.sql](../db/014_tenant_setup.sql) before starting the upgraded API and workers. Provision the tenant ID and a bootstrap analyst in the protected deployment configuration. Set `tenant_admin: true` on that analyst's membership. Deploy the same bootstrap configuration on every replica.
+
+```json
+{
+  "tenants": ["example"],
+  "memberships": [
+    {"tenant": "example", "subject": "your-oidc-subject", "role": "analyst", "tenant_admin": true}
+  ]
+}
+```
+
+## Team roles
+
+Sign in and open **Setup → Team roles**. Add the immutable identity-provider `sub` for each person. Analysts can investigate and update cases. Viewers can inspect alerts, events, and cases. Managed role changes take effect on the next authorized request. Tenant administrators, scoped approvals, document exports, and provider delegations are deployment-managed. The workspace can manage up to 250 additional members. Role changes are audited. Reassign open cases when removing an analyst from the team.
+
+## Connectors
+
+Open **Connectors** and register a source for the generic webhook, Microsoft Entra, or AWS CloudTrail. Choose a distinct source name and freshness threshold. Enter a reference such as `secret://example/entra-collector` for the secret manager entry where the collector token will live. The reference is metadata for operators and runners. Omnitrix stores the credential digest and shows the generated token once. Store it at the referenced location and mount it as `OMNITRIX_COLLECTOR_TOKEN_FILE` for the Entra or CloudTrail job. Entra also supports `ENTRA_CLIENT_SECRET_FILE`. Provider credentials and job scheduling are configured on the worker host. [Entra job setup](PILOT.md) · [CloudTrail job setup](CLOUDTRAIL.md)
+
+Send telemetry to `POST /api/v1/ingest/events` over HTTPS with the collector token as the bearer credential. Confirm that the source is recent in **Operations**. The workspace supports up to 64 managed sources. Deployment-defined sources appear in the inventory and are managed through the deployment configuration. Setup can edit the reference and freshness threshold, rotate a token, or revoke it. Rotation immediately replaces the prior token. Update the collector with the replacement before resuming delivery. Registration, updates, rotation, and revocation are audited.
+
+## Verify the pipeline
+
+Use **Verify pipeline → Send pipeline test**. This queues a synthetic failed sign-in on the reserved `onboarding-test` source. The standard intake stores it, the detection worker evaluates it, and the failed-sign-in rule produces an ordinary alert. The test panel links to the stored event and alert. Search for **Omnitrix onboarding test** in Events. Repeated requests in the same minute reuse the test event. Send actual telemetry from the configured runner to verify its credentials, provider access, and source freshness.

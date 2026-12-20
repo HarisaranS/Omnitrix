@@ -49,8 +49,8 @@ type Case = {
   updated_at: string;
 };
 
-type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules" | "notifications";
-type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules" | "notifications"> | "audit"; id: string };
+type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules" | "notifications" | "setup";
+type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules" | "notifications" | "setup"> | "audit"; id: string };
 type Page<T> = { items: T[]; next?: string };
 const statusLabels: Record<CaseStatus, string> = {
   open: "Open",
@@ -124,6 +124,7 @@ function evidenceLocation() {
   const tenant = params.get("tenant") ?? "";
   if (!tenant || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return undefined;
   switch (kind) {
+    case "alert": return { tenant, id, section: "alerts" as const };
     case "case": return { tenant, id, section: "cases" as const };
     case "event": return { tenant, id, section: "events" as const };
     case "audit": return { tenant, id, section: "audit" as const };
@@ -186,6 +187,7 @@ const sections = [
   { id: "cases", label: "Cases", heading: "Cases", scope: "cases:read" },
   { id: "events", label: "Events", heading: "Event search", scope: "events:read" },
   { id: "rules", label: "Rules", heading: "Detection rules", scope: "rules:read" },
+  { id: "setup", label: "Setup", heading: "Workspace setup", scope: "tenant:setup" },
   { id: "operations", label: "Operations", heading: "Ingestion operations", scope: "operations:read" },
   { id: "compliance", label: "Compliance", heading: "Compliance evidence", scope: "compliance:read" },
 ] as const;
@@ -226,10 +228,12 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
       </nav>
       <div className="heading">
         <h1>{current.heading}</h1>
-        {section !== "events" && section !== "compliance" && section !== "rules" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
+        {section !== "events" && section !== "compliance" && section !== "rules" && section !== "setup" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
-        {section === "compliance" ? <CompliancePanel base={base} /> : section === "notifications" ? (
+        {section === "compliance" ? <CompliancePanel base={base} /> : section === "setup" ? (
+          <TenantSetup base={base} tenant={membership.tenant} />
+        ) : section === "notifications" ? (
           <NotificationInbox base={base} refresh={refresh} changed={() => setRefresh((count) => count + 1)} openCase={showCase} />
         ) : section === "rules" ? (
           <DetectionPanel base={base} membership={membership} />
@@ -368,6 +372,174 @@ function NotificationInbox({ base, refresh, changed, openCase }: {
     </ul>}
     {current?.next && <button disabled={loading} onClick={loadMore}>Load more notifications</button>}
   </section>;
+}
+
+type SetupMember = { subject: string; role: string; managed: boolean };
+type SetupConnector = {
+  source: string; provider: string; secret_ref?: string; stale_after_minutes: number; active: boolean; managed: boolean;
+};
+type SetupState = {
+  team: SetupMember[]; connectors: SetupConnector[];
+  test?: { event_id: string; alert_id?: string; pending: boolean };
+};
+
+function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
+  const [step, setStep] = useState<"team" | "connectors" | "verify">("team");
+  const [refresh, setRefresh] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  const path = base + "/setup";
+  const { data, error } = useRecord<SetupState>(path, refresh);
+  const changed = () => setRefresh((count) => count + 1);
+  useEffect(() => {
+    if (step !== "verify" || (!waiting && !data?.test?.pending)) return;
+    const timer = window.setInterval(() => setRefresh((count) => count + 1), 1500);
+    const timeout = window.setTimeout(() => setWaiting(false), 20000);
+    return () => { window.clearInterval(timer); window.clearTimeout(timeout); };
+  }, [step, waiting, data?.test?.pending]);
+  useEffect(() => {
+    if (data?.test && !data.test.pending) setWaiting(false);
+  }, [data]);
+  return <section className="panel notice">
+    <nav className="sections" aria-label="Setup steps">
+      <button aria-current={step === "team" ? "step" : undefined} onClick={() => setStep("team")}>Team roles</button>
+      <button aria-current={step === "connectors" ? "step" : undefined} onClick={() => setStep("connectors")}>Connectors</button>
+      <button aria-current={step === "verify" ? "step" : undefined} onClick={() => setStep("verify")}>Verify pipeline</button>
+    </nav>
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading setup…</p>}
+    {data && step === "team" && <>
+      <SetupTeam path={path} team={data.team} changed={changed} />
+      <button onClick={() => setStep("connectors")}>Continue to connectors</button>
+    </>}
+    {data && step === "connectors" && <>
+      <SetupConnectors path={path} connectors={data.connectors} changed={changed} />
+      <button onClick={() => setStep("verify")}>Continue to verification</button>
+    </>}
+    {data && step === "verify" &&
+      <SetupVerify path={path} tenant={tenant} test={data.test} waiting={waiting} queued={() => { setWaiting(true); changed(); }} />}
+  </section>;
+}
+
+function SetupTeam({ path, team, changed }: { path: string; team: SetupMember[]; changed: () => void }) {
+  const [subject, setSubject] = useState("");
+  const [role, setRole] = useState("analyst");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true); setError(""); setStatus("");
+    try {
+      await api(path + "/team", { method: "PUT", body: JSON.stringify({ subject, role }) });
+      changed(); setStatus("Team role saved.");
+    } catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <h2>Team roles</h2>
+    <p>Use the immutable subject from your identity provider. Analysts can investigate and update cases. Viewers have read-only access.</p>
+    <form className="search-form notice" onSubmit={save}>
+      <label>Identity subject<input value={subject} onChange={(event) => setSubject(event.target.value)} required maxLength={255} /></label>
+      <label>Workspace role<select value={role} onChange={(event) => setRole(event.target.value)}>
+        <option value="analyst">Analyst</option><option value="viewer">Viewer</option><option value="remove">Remove access</option>
+      </select></label>
+      <button disabled={busy}>Save team role</button>
+    </form>
+    {status && <p role="status">{status}</p>}
+    {error && <p role="alert">{error}</p>}
+    <ul className="entity-events" aria-label="Workspace team">
+      {team.map((person) => <li key={person.subject}>
+        <span>{person.subject} · {person.role}{person.managed ? "" : " · Deployment managed"}</span>
+        {person.managed && <button onClick={() => { setSubject(person.subject); setRole(person.role); }}>Edit {person.subject}</button>}
+      </li>)}
+    </ul>
+  </>;
+}
+
+function SetupConnectors({ path, connectors, changed }: {
+  path: string; connectors: SetupConnector[]; changed: () => void;
+}) {
+  const [credential, setCredential] = useState<{ source: string; token: string }>();
+  const [editing, setEditing] = useState<SetupConnector>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function save(action: string, source: string, provider = "", reference = "", minutes = 0) {
+    setBusy(true); setError(""); setCredential(undefined);
+    try {
+      const result = await api<{ token?: string }>(path + "/connectors", { method: "POST",
+        body: JSON.stringify({ action, source, provider, secret_ref: reference, stale_after_minutes: minutes }) });
+      if (result.token) setCredential({ source, token: result.token });
+      setEditing(undefined);
+      changed();
+    } catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  }
+  function register(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    void save(editing ? "update" : "register", editing?.source ?? String(form.get("source")), String(form.get("provider") ?? ""),
+      String(form.get("reference")), Number(form.get("freshness")));
+  }
+  return <>
+    <h2>Connectors</h2>
+    <p>Store the collector token in your secret manager. The reference records where your runner should obtain the token. Send events to <code>/api/v1/ingest/events</code>.</p>
+    <form className="search-form notice" key={editing?.source ?? "new"} onSubmit={register}>
+      {editing ? <p>Settings for {editing.source}</p> : <>
+        <label>Source name<input name="source" required maxLength={128} /></label>
+        <label>Connector type<select name="provider">
+          <option value="webhook">Generic webhook</option><option value="entra">Microsoft Entra</option><option value="cloudtrail">AWS CloudTrail</option>
+        </select></label>
+      </>}
+      <label>Secret reference<input name="reference" placeholder="secret://workspace/collector" defaultValue={editing?.secret_ref} required maxLength={209} /></label>
+      <label>Stale after minutes<input name="freshness" type="number" min={1} max={10080} required defaultValue={editing?.stale_after_minutes ?? 60} /></label>
+      <button disabled={busy}>{editing ? "Save connector settings" : "Register connector"}</button>
+      {editing && <button type="button" onClick={() => setEditing(undefined)}>Cancel settings</button>}
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {credential && <section className="notice" aria-label="New collector token">
+      <p>Save this one-time token for {credential.source} before leaving this step.</p>
+      <label>Collector token<input value={credential.token} readOnly autoComplete="off" spellCheck={false} /></label>
+      <button onClick={() => setCredential(undefined)}>Hide token</button>
+    </section>}
+    <ul className="entity-events" aria-label="Workspace connectors">
+      {connectors.map((item) => <li key={(item.managed ? "managed:" : "deployment:") + item.source}>
+        <strong>{item.source} · {item.provider}</strong>
+        <span>{item.active ? "Credential active" : "Credential revoked"} · Stale after {item.stale_after_minutes} minutes</span>
+        {item.secret_ref && <code>{item.secret_ref}</code>}
+        {item.managed && <div className="form-actions">
+          <button disabled={busy} onClick={() => setEditing(item)}>Edit {item.source}</button>
+          <button disabled={busy} onClick={() => void save("rotate", item.source)}>Rotate {item.source} token</button>
+          {item.active && <button disabled={busy} onClick={() => void save("revoke", item.source)}>Revoke {item.source} token</button>}
+        </div>}
+      </li>)}
+    </ul>
+  </>;
+}
+
+function SetupVerify({ path, tenant, test, waiting, queued }: {
+  path: string; tenant: string; test?: SetupState["test"]; waiting: boolean; queued: () => void;
+}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  function link(kind: string, id: string) {
+    return "/?" + new URLSearchParams({ evidence: kind, id, tenant });
+  }
+  async function send() {
+    setBusy(true); setError("");
+    try { await api(path + "/test", { method: "POST", body: "{}" }); queued(); }
+    catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <h2>Verify pipeline</h2>
+    <p>Send a synthetic failed sign-in to verify durable intake, event search, and detection. Check real collector freshness in Operations after the runner sends data.</p>
+    <button disabled={busy} onClick={() => void send()}>Send pipeline test</button>
+    {error && <p role="alert">{error}</p>}
+    {(waiting || test?.pending) && <p role="status">Waiting for detection…</p>}
+    {test && <p><a href={link("event", test.event_id)}>Open test event</a></p>}
+    {test?.alert_id && <p><a href={link("alert", test.alert_id)}>Open test alert</a></p>}
+    {test && !test.pending && !test.alert_id && <p>The test was processed without an alert. Check that the failed sign-in rule is installed.</p>}
+  </>;
 }
 
 type CaseDelivery = {

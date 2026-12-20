@@ -13,6 +13,8 @@ export const awsActor = "arn:aws:iam::123456789012:user/analyst";
 export async function testCloudTrail({ binary, temp, url, token, page, tenant, otherTenant, analystHeaders }) {
   const checkpoint = join(temp, "cloudtrail-checkpoint");
   const bin = join(temp, "bin");
+  const tokenFile = join(temp,"cloudtrail-token");
+  await writeFile(tokenFile, token + "\n", { mode: 0o600 });
   const key = join(temp, "key.pem");
   const cert = join(temp, "certificate.pem");
   await mkdir(bin, { mode: 0o700 });
@@ -79,7 +81,7 @@ if (args[0] === "sts") {
     child = spawn(resolve(binary), [], {
       env: { ...process.env, PATH: bin + ":" + process.env.PATH, SSL_CERT_FILE: cert,
         OMNITRIX_INGEST_URL: `https://127.0.0.1:${proxy.address().port}/api/v1/ingest/events`,
-        OMNITRIX_COLLECTOR_TOKEN: token, CLOUDTRAIL_CHECKPOINT_FILE: checkpoint,
+        OMNITRIX_COLLECTOR_TOKEN: "", OMNITRIX_COLLECTOR_TOKEN_FILE: tokenFile, CLOUDTRAIL_CHECKPOINT_FILE: checkpoint,
         CLOUDTRAIL_ACCOUNT_ID: "123456789012", AWS_REGION: "us-east-1", CLOUDTRAIL_FIXTURE: mode,
         CLOUDTRAIL_THROTTLE_MARKER: join(temp, "throttled") },
       stdio: ["ignore", "ignore", "inherit"],

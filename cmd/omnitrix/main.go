@@ -67,9 +67,9 @@ func (s store) validateRole(ctx context.Context) error {
 		return errors.New("connect using the restricted omnitrix_app database role")
 	}
 	var isolated bool
-	err = s.pool.QueryRow(ctx, `SELECT count(*) = 15 AND bool_and(relrowsecurity AND relforcerowsecurity AND
+	err = s.pool.QueryRow(ctx, `SELECT count(*) = 17 AND bool_and(relrowsecurity AND relforcerowsecurity AND
 		NOT pg_has_role(relowner, 'MEMBER')) FROM pg_class
-		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses','copilot_summaries','copilot_feedback','oidc_flows','oidc_sessions','collector_health','detection_versions','case_assignments','case_notifications','case_deliveries')`).Scan(&isolated)
+		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses','copilot_summaries','copilot_feedback','oidc_flows','oidc_sessions','collector_health','detection_versions','case_assignments','case_notifications','case_deliveries','setup_members','setup_collectors')`).Scan(&isolated)
 	if err != nil || !isolated {
 		return errors.New("database migration or row isolation check failed")
 	}

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/HarisaranS/Omnitrix/internal/collector"
 	"github.com/HarisaranS/Omnitrix/internal/entra"
 
 	"golang.org/x/oauth2"
@@ -21,8 +22,14 @@ var tenantID = regexp.MustCompile(`^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-
 func run() error {
 	tenant := os.Getenv("ENTRA_TENANT_ID")
 	clientID := os.Getenv("ENTRA_CLIENT_ID")
-	secret := os.Getenv("ENTRA_CLIENT_SECRET")
-	token := os.Getenv("OMNITRIX_COLLECTOR_TOKEN")
+	secret, err := collector.Secret("ENTRA_CLIENT_SECRET")
+	if err != nil {
+		return err
+	}
+	token, err := collector.Secret("OMNITRIX_COLLECTOR_TOKEN")
+	if err != nil {
+		return err
+	}
 	state := os.Getenv("ENTRA_CHECKPOINT_FILE")
 	target, err := url.Parse(os.Getenv("OMNITRIX_INGEST_URL"))
 	if err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil ||

@@ -37,6 +37,7 @@ type membership struct {
 	Subject            string   `json:"subject"`
 	Tenant             string   `json:"tenant"`
 	Role               string   `json:"role"`
+	TenantAdmin        bool     `json:"tenant_admin,omitempty"`
 	JiraTicketCreation bool     `json:"jira_ticket_creation,omitempty"`
 	ComplianceExports  bool     `json:"compliance_exports,omitempty"`
 	DetectionScopes    []string `json:"detection_scopes,omitempty"`
@@ -56,6 +57,7 @@ const (
 	eventsRead      = "events:read"
 	casesRead       = "cases:read"
 	casesWrite      = "cases:write"
+	tenantSetup     = "tenant:setup"
 	caseCoordinate  = "cases:coordinate"
 	caseJira        = "cases:jira"
 	responseRequest = "response:request"
@@ -84,6 +86,7 @@ type configuration struct {
 	byDigest         map[[sha256.Size]byte]collector
 	sources          map[string][]sourcePolicy
 	bySubject        map[string]map[string]string
+	setupAdmins      map[string]map[string]bool
 	responseScopes   map[string]map[string][]string
 	detectionScopes  map[string]map[string][]string
 	compliance       map[string]map[string]bool
@@ -131,7 +134,7 @@ func parseConfig(data []byte) (configuration, error) {
 	policies := map[string]map[string]int{}
 	for _, entry := range cfg.Collectors {
 		digest, err := hex.DecodeString(entry.Digest)
-		if err != nil || len(digest) != sha256.Size || !tenants[entry.Tenant] || !identifier.MatchString(entry.Source) {
+		if err != nil || len(digest) != sha256.Size || !tenants[entry.Tenant] || (!identifier.MatchString(entry.Source) || entry.Source == setupTestSource) {
 			return cfg, errors.New("invalid collector configuration")
 		}
 		key := [sha256.Size]byte(digest)
@@ -163,6 +166,7 @@ func parseConfig(data []byte) (configuration, error) {
 		return cfg, err
 	}
 	cfg.bySubject = make(map[string]map[string]string)
+	cfg.setupAdmins = make(map[string]map[string]bool)
 	cfg.responseScopes = make(map[string]map[string][]string)
 	cfg.detectionScopes = make(map[string]map[string][]string)
 	cfg.compliance = make(map[string]map[string]bool)
@@ -178,6 +182,15 @@ func parseConfig(data []byte) (configuration, error) {
 			return cfg, fmt.Errorf("duplicate membership for tenant %q", entry.Tenant)
 		}
 		cfg.bySubject[entry.Subject][entry.Tenant] = entry.Role
+		if entry.TenantAdmin {
+			if entry.Role != "analyst" {
+				return cfg, errors.New("tenant setup requires a direct analyst membership")
+			}
+			if cfg.setupAdmins[entry.Tenant] == nil {
+				cfg.setupAdmins[entry.Tenant] = map[string]bool{}
+			}
+			cfg.setupAdmins[entry.Tenant][entry.Subject] = true
+		}
 		if entry.JiraTicketCreation {
 			if entry.Role != "analyst" {
 				return cfg, errors.New("Jira ticket creation requires a direct analyst membership")
@@ -261,12 +274,20 @@ func validSubject(subject string) bool {
 	return subject != "" && len(subject) <= 255 && !strings.ContainsFunc(subject, unicode.IsControl)
 }
 
+func directRoleScopes(role string) []string {
+	scopes := []string{alertsRead, eventsRead, casesRead}
+	if role == "analyst" {
+		scopes = append(scopes, casesWrite, operationsRead, caseCoordinate)
+	}
+	return scopes
+}
+
 func (cfg configuration) access(subject, tenant string, now time.Time) session {
 	p := session{Subject: subject, Tenant: tenant, Role: cfg.bySubject[subject][tenant]}
 	if p.Role != "" {
-		p.Scopes = []string{alertsRead, eventsRead, casesRead}
-		if p.Role == "analyst" {
-			p.Scopes = append(p.Scopes, casesWrite, operationsRead, caseCoordinate)
+		p.Scopes = directRoleScopes(p.Role)
+		if cfg.setupAdmins[tenant][subject] {
+			p.Scopes = append(p.Scopes, tenantSetup)
 		}
 		p.Scopes = append(p.Scopes, cfg.responseScopes[subject][tenant]...)
 		p.Scopes = append(p.Scopes, cfg.detectionScopes[subject][tenant]...)

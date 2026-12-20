@@ -107,6 +107,10 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/compliance/reports", s.authorize(s.complianceReport, complianceRead, casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/compliance/audit/{id}", s.authorize(s.auditEvidence, complianceRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations", s.authorize(s.operations, operationsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup", s.authorize(s.getTenantSetup, tenantSetup))
+	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/setup/team", s.authorize(s.updateSetupMember, tenantSetup))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/connectors", s.authorize(s.saveSetupCollector, tenantSetup))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/test", s.authorize(s.sendSetupTest, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/rules", s.authorize(s.detectionCatalog, detectionRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/rules", s.authorize(s.createDetection, detectionAuthor))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/rules/{id}/versions", s.authorize(s.detectionHistory, detectionRead))
@@ -160,7 +164,11 @@ func (s server) session(w http.ResponseWriter, r *http.Request) {
 	list := make([]session, 0)
 	now := time.Now()
 	for _, tenant := range s.config.Tenants {
-		p := s.config.access(subject, tenant, now)
+		p, err := s.workspaceAccess(r.Context(), subject, tenant, now)
+		if err != nil {
+			dbError(w, err)
+			return
+		}
 		if p.Role != "" {
 			p.NativeOIDC = s.identity != nil
 			list = append(list, p)
@@ -194,7 +202,11 @@ func (s server) authorize(next func(http.ResponseWriter, *http.Request, session)
 			return
 		}
 		tenant := r.PathValue("tenant")
-		p := s.config.access(subject, tenant, time.Now())
+		p, err := s.workspaceAccess(r.Context(), subject, tenant, time.Now())
+		if err != nil {
+			dbError(w, err)
+			return
+		}
 		for _, scope := range scopes {
 			if !p.permits(scope) {
 				problem(w, http.StatusForbidden, "Your membership does not permit this request.")
@@ -256,6 +268,15 @@ func (s server) collectorCredential(w http.ResponseWriter, r *http.Request) (col
 		return collector{}, false
 	}
 	credential, ok := s.config.byDigest[sha256.Sum256([]byte(token))]
+	if !ok {
+		var err error
+		credential, err = s.managedCredential(r.Context(), token)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			dbError(w, err)
+			return collector{}, false
+		}
+		ok = err == nil
+	}
 	if !ok {
 		problem(w, http.StatusUnauthorized, "Invalid collector credential.")
 		return collector{}, false

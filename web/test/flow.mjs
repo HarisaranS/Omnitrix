@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
+import { testSetup } from "./setup.mjs";
 import { testCaseCoordination } from "./case-coordination.mjs";
 import { testDetections } from "./detections.mjs";
 import { awsActor, entraActor, testCloudTrail } from "./cloudtrail.mjs";
@@ -49,7 +50,7 @@ try {
     } }] },
     case_slas: [{ tenant, minutes_by_severity: { high: 1 }, escalation_recipients: ["browser-analyst"] }],
     memberships: [
-      { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, jira_ticket_creation: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
+      { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, tenant_admin: true, jira_ticket_creation: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
       { subject: "browser-reviewer", tenant, role: "analyst", detection_scopes: ["rules:review"], response_scopes: ["response:review"] },
       { subject: "foreign-only", tenant: otherTenant, role: "analyst" },
       { subject: "browser-analyst", tenant: otherTenant, role: "analyst", detection_scopes: ["rules:author"] },
@@ -253,6 +254,7 @@ try {
   await page.getByText("Jira · Delivery failed", { exact: true }).waitFor({ timeout: 15000 });
   await page.getByText("Integration credential needs attention", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create Jira ticket", exact: true }).count(), 0);
+  await testSetup({ page, reviewer, url, tenant, otherTenant, secret });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, and scoped delegation");
 } finally {

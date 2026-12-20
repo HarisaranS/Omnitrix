@@ -32,7 +32,7 @@ CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql \
-  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql
+  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql
 npm --prefix web ci
 npm --prefix web run build
 go build -trimpath -o omnitrix ./cmd/omnitrix
@@ -94,6 +94,8 @@ Open **SOC Copilot** in a case to generate a local evidence summary, follow its 
 ## Compliance evidence
 
 The [CloudTrail connector](deploy/CLOUDTRAIL.md) polls AWS management events and reports run status. The **Operations** tab shows the tenant's detection queue and the time of the latest accepted event for each configured ingestion source. Direct analysts can access it. Set `stale_after_minutes` per collector in the deployment configuration (default 60, configurable from 1 to 10,080 minutes). Collector credentials for the same tenant and source must share that threshold during rotation. Sources without received events show **Waiting for events**. Freshness reflects accepted telemetry and is independent of whether detection processing has completed.
+
+Tenant administrators can manage team roles, connector credential references, freshness settings, and pipeline tests from **Setup**. [Workspace onboarding guide](deploy/TENANT-SETUP.md)
 
 Cases support tenant-scoped assignment, handoffs, SLA deadlines, and an in-app escalation inbox. [Case coordination setup](deploy/CASE-COORDINATION.md) · [Slack and Jira setup](deploy/CASE-INTEGRATIONS.md)
 

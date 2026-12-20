@@ -125,6 +125,13 @@ func (s server) escalateCases(ctx context.Context, tenant string) error {
 		if err != nil {
 			return err
 		}
+		if len(cases) == 0 {
+			return nil
+		}
+		analysts, err := s.currentCaseAnalysts(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
 		for _, item := range cases {
 			if slack := s.config.caseIntegrations[tenant].SlackWebhookFile; slack != "" {
 				tag, err := tx.Exec(ctx, `INSERT INTO omnitrix.case_deliveries (tenant,case_id,kind,destination)
@@ -139,11 +146,11 @@ func (s server) escalateCases(ctx context.Context, tenant string) error {
 				}
 			}
 			recipients := s.config.casePolicies[tenant].Recipients
-			if item.owner != nil && s.config.bySubject[*item.owner][tenant] == "analyst" && !slices.Contains(recipients, *item.owner) {
+			if item.owner != nil && slices.Contains(analysts, *item.owner) && !slices.Contains(recipients, *item.owner) {
 				recipients = append(slices.Clone(recipients), *item.owner)
 			}
 			if len(recipients) == 0 {
-				recipients = s.config.caseAnalysts[tenant]
+				recipients = analysts
 			}
 			if len(recipients) > 0 {
 				if _, err := tx.Exec(ctx, `INSERT INTO omnitrix.case_notifications (tenant,recipient,case_id,kind)

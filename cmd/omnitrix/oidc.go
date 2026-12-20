@@ -156,7 +156,12 @@ func (g *identityGateway) callback(w http.ResponseWriter, r *http.Request) {
 	hasMembership := false
 	now := time.Now()
 	for _, tenant := range g.allowed.Tenants {
-		if g.allowed.access(id.Subject, tenant, now).Role != "" {
+		p, err := (server{config: g.allowed, db: store{pool: g.db.pool}}).workspaceAccess(r.Context(), id.Subject, tenant, now)
+		if err != nil {
+			dbError(w, err)
+			return
+		}
+		if p.Role != "" {
 			hasMembership = true
 			break
 		}
@@ -226,7 +231,7 @@ func evidenceReturn(raw string) string {
 	values := parsed.Query()
 	tenant, kind, id := values.Get("tenant"), values.Get("evidence"), values.Get("id")
 	if !identifier.MatchString(tenant) || !uuidPattern.MatchString(id) ||
-		(kind != "case" && kind != "event" && kind != "audit") {
+		(kind != "case" && kind != "event" && kind != "audit" && kind != "alert") {
 		return "/"
 	}
 	return evidenceHref(tenant, kind, id)

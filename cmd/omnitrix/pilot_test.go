@@ -21,6 +21,7 @@ import (
 	"github.com/HarisaranS/Omnitrix/internal/entra"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 )
@@ -48,9 +49,9 @@ func TestPilotIdentityFlow(t *testing.T) {
 	const cloudToken = "integration-cloud-collector-fixture-only"
 	const cloudActor = "arn:aws:iam::123456789012:user/pilot"
 	tenant := "pilot-" + time.Now().UTC().Format("20060102T150405.000000000")
-	memberships := map[string]map[string]string{"pilot-subject": {tenant: "analyst"}}
+
 	cfg := configuration{
-		Tenants: []string{tenant}, bySubject: memberships,
+		Tenants: []string{tenant}, setupAdmins: map[string]map[string]bool{tenant: {"bootstrap": true}},
 		Entities: []entityConfig{{Tenant: tenant, ID: "pilot-entity", Aliases: []entityAlias{
 			{Source: "entra", Actor: "fixture-user"}, {Source: "cloudtrail", Actor: cloudActor},
 		}}},
@@ -63,6 +64,12 @@ func TestPilotIdentityFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := server{db: store{pool}, config: cfg, proxySecret: "unused-header-in-native-mode"}
+	if err := s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "INSERT INTO omnitrix.setup_members(tenant,subject,role) VALUES($1,'pilot-subject','analyst')", tenant)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	app := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.routes(http.NotFoundHandler()).ServeHTTP(w, r)
 	}))
