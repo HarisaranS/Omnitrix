@@ -1001,6 +1001,8 @@ type DashboardData = {
   ingestion_limited: boolean;
   detection_limited: boolean;
   buckets: DashboardBucket[];
+  rule_activity: { rule_id: string; version: number; title: string; source: string; alerts: number; last_alert_at: string }[];
+  rule_activity_limited: boolean;
 };
 
 function Dashboards({ base, refresh }: { base: string; refresh: number }) {
@@ -1045,6 +1047,21 @@ function DashboardResults({ path, refresh }: { path: string; refresh: number }) 
         <div><dt>Critical and high</dt><dd>{count.format(total("critical") + total("high"))}</dd></div>
       </dl>
       <DashboardBars buckets={buckets} field="alerts" label="Alert volume" />
+      <details className="dashboard-detail">
+        <summary>Rule activity by source</summary>
+        {data.rule_activity_limited && <p>Showing the 100 most active rule and source combinations.</p>}
+        {data.rule_activity.length === 0 ? <p>No rules generated alerts in this period.</p> :
+          <div className="dashboard-scroll" tabIndex={0} role="region" aria-label="Rule activity by source">
+            <table>
+              <thead><tr><th scope="col">Rule</th><th scope="col">Version</th><th scope="col">Source</th>
+                <th scope="col">Alerts</th><th scope="col">Last alert</th></tr></thead>
+              <tbody>{data.rule_activity.map((row) => <tr key={row.rule_id + ":" + row.version + ":" + row.source}>
+                <th scope="row">{row.title}</th><td>{row.version}</td><td>{row.source}</td>
+                <td>{count.format(row.alerts)}</td><td>{formatDate(row.last_alert_at)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>}
+      </details>
     </section>
     <details className="dashboard-detail">
       <summary>Bucket counts and delays</summary>

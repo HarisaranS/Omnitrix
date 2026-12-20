@@ -313,7 +313,10 @@ try {
   await page.getByLabel("Dashboard period").selectOption("7d");
   await page.getByRole("heading", { name: "Ingestion", exact: true }).waitFor();
   await page.getByText("Bucket counts and delays", { exact: true }).click();
-  assert.equal(await page.getByRole("table").locator("tbody tr").count(), 7);
+  assert.equal(await page.getByRole("region", { name: "Dashboard table" }).locator("tbody tr").count(), 7);
+  await page.getByText("Rule activity by source", { exact: true }).click();
+  const ruleActivity = page.getByRole("region", { name: "Rule activity by source" });
+  await ruleActivity.getByRole("cell", { name: "browser-fixture", exact: true }).first().waitFor();
   assert.equal(await delegated.getByRole("button", { name: "Dashboards", exact: true }).count(), 0);
   await page.getByRole("button", { name: "Setup", exact: true }).click();
   await page.getByRole("button", { name: "Continue to connectors" }).click();

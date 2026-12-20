@@ -379,6 +379,8 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 		active := slices.Concat(rules, managed)
 		batch := &pgx.Batch{}
 		ids := make([]string, 0, len(events))
+		var alertEvents, alertRules, alertTitles, alertSeverities []string
+		var alertVersions []int32
 		for _, event := range events {
 			ids = append(ids, event.id)
 			for _, rule := range active {
@@ -401,11 +403,20 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 						tenant, event.id, rule.ID, rule.Version, rule.Title, rule.Level, event.source, event.event.Actor, rule.suppressionMinutes)
 					continue
 				}
-				batch.Queue(`INSERT INTO omnitrix.alerts (tenant, event_id, rule_id, rule_version, title, severity)
-					VALUES ($1, $2, $3, $4, $5, $6)
-					ON CONFLICT (tenant, event_id, rule_id, rule_version) DO NOTHING`,
-					tenant, event.id, rule.ID, rule.Version, rule.Title, rule.Level)
+				alertEvents = append(alertEvents, event.id)
+				alertRules = append(alertRules, rule.ID)
+				alertVersions = append(alertVersions, int32(rule.Version))
+				alertTitles = append(alertTitles, rule.Title)
+				alertSeverities = append(alertSeverities, rule.Level)
 			}
+		}
+		if len(alertEvents) != 0 {
+			batch.Queue(`INSERT INTO omnitrix.alerts (tenant, event_id, rule_id, rule_version, title, severity)
+				SELECT $1, event_id::uuid, rule_id::uuid, version, title, severity
+				FROM unnest($2::text[], $3::text[], $4::int[], $5::text[], $6::text[])
+					AS alerts(event_id, rule_id, version, title, severity)
+				ON CONFLICT (tenant, event_id, rule_id, rule_version) DO NOTHING`,
+				tenant, alertEvents, alertRules, alertVersions, alertTitles, alertSeverities)
 		}
 		batch.Queue(`UPDATE omnitrix.events SET processed_at = clock_timestamp()
 			WHERE tenant = $1 AND id = ANY($2::uuid[])`, tenant, ids)

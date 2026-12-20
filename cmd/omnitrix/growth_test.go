@@ -202,6 +202,11 @@ func TestGrowthFlow(t *testing.T) {
 				t.Fatalf("invalid detection dashboard bucket: %+v", bucket)
 			}
 		}
+		if len(dashboard.RuleActivity) != 1 || dashboard.RuleActivityLimited ||
+			dashboard.RuleActivity[0].Source != "identity" || dashboard.RuleActivity[0].Version != 1 ||
+			dashboard.RuleActivity[0].Alerts != 1 || dashboard.RuleActivity[0].LastAlertAt.IsZero() {
+			t.Fatalf("unexpected tenant rule activity for %s: %+v", period.rangeName, dashboard.RuleActivity)
+		}
 		if len(dashboard.Buckets) != period.length || received != 55 || alerted != 1 ||
 			dashboard.IngestionLimited || dashboard.DetectionLimited {
 			t.Fatalf("unexpected dashboard for %s: %+v", period.rangeName, dashboard)

@@ -1,6 +1,6 @@
 # Omnitrix launch scope and product gaps
 
-The expanded product blueprint identifies the launch baseline in section 21.10, the operating screens in section 22, and the acceptance tests in section 23. The engineering release plan covers tenant isolation, durable ingestion, the analyst workflow, external identity and audit storage, and scale. [Engineering release plan](ENGINEERING.md)
+The product blueprint describes the core feature set in section 4, non-functional targets in section 5, and milestones in section 18. The engineering release plan covers tenant isolation, durable ingestion, the analyst workflow, external identity and audit storage, and scale. [Engineering release plan](ENGINEERING.md)
 
 ## Modern SOC capabilities
 
@@ -9,7 +9,7 @@ The expanded product blueprint identifies the launch baseline in section 21.10, 
 | Tenant administration | Guided team roles, managed connector credentials and secret references, and evidence-linked pipeline tests | Add automated identity provisioning and provider job deployment. |
 | Connector operations | Microsoft Entra, AWS CloudTrail, and Microsoft Defender for Endpoint connectors, Windows Security and Linux journald connectors, an outbound Syslog gateway for OpenSSH, FortiGate traffic, BIND 9 DNS policy logs, and FortiMail phishing rejects, authenticated batch intake, source freshness, lag and health history, missing-data alerts, and failed-record replay | Add high-throughput CloudTrail delivery and historical lag trends. |
 | Search and investigation | Tenant-scoped event search and an evidence-linked Defender, Entra, and CloudTrail timeline using verified device and identity aliases | Add entity graph pivots, query controls for large tenants, and measured latency under concurrent ingestion. |
-| Detection engineering | Repository rules and tenant-managed versions with historical previews, independent publication approval, and suppression | Add detection coverage reporting and richer cross-event conditions. |
+| Detection engineering | Repository rules and tenant-managed versions with historical previews, independent publication approval, suppression, and alert activity by rule version and source | Add MITRE ATT&CK rule coverage and richer cross-event conditions. |
 | Case handling and response | Case disposition, evidence references, audited assignments and handoffs, SLA deadlines, in-app and Slack escalation, Jira issue creation and two-way status and comment sync, approval-gated response with rollback, and a unified activity timeline | Add richer evidence collection workflows and additional ticketing providers. |
 | Analyst assistance and evidence | Read-only case summaries with analyst feedback and citations, plus scoped SOC 2 and ISO 27001 evidence exports | Expand evidence coverage and validate the reports with pilot operators and auditors. |
 | Deployment and operations | Local failover and quorum fixtures, automated encrypted PostgreSQL backups, restore and upgrade rehearsal, OIDC gateway configuration, and S3 Object Lock integration | Verify deployment in independent failure domains, exercise live identity and retention, and publish measured recovery and throughput results. |
@@ -30,6 +30,21 @@ The expanded product blueprint identifies the launch baseline in section 21.10, 
 
 Cloud connectors require live provider qualification before a shared production rollout. Local fixture coverage verifies pipeline behavior independently of provider deployment. Register outbound host and network collectors with workspace-specific credentials. Extend coverage through the same validated intake, durable buffering, and evidence workflow. [Syslog setup](deploy/SYSLOG-GATEWAY.md) · [Connector onboarding](deploy/TENANT-SETUP.md)
 
+## Blueprint status
+
+Use the connector matrix for feed coverage and the tables below to track capability and release work. The dashboard reports observed alert activity by rule version and source for the selected period.
+
+| Blueprint area | What remains |
+| --- | --- |
+| Assets and detections | A maintained asset inventory with ownership and criticality, MITRE ATT&CK rule metadata and coverage, richer cross-event rules, behavior baselines, and threat-intelligence ingestion and matching |
+| Analyst workflow | Entity graph pivots, case evidence collection, aggregation of related alerts into cases, and customer-configurable dashboards |
+| SOAR and Copilot | A playbook authoring interface, more approval-gated response integrations, read-only investigative tools, and measured analyst-confirmed triage quality |
+| Compliance and reporting | Additional evidence templates, scheduled reports, MTTD and MTTR across the full investigation lifecycle, and auditor validation |
+| Administration and APIs | SCIM and SAML, deployable customer connector jobs, MSSP branding, explicit data residency controls, and the blueprint's extensibility interfaces |
+| Enterprise qualification | Production throughput and latency measurements, independent failure-domain recovery, live provider qualification, and external compliance assessments |
+
 ## Release verification
 
 For a small deployment, validate setup, routine analyst work, and backup recovery on the supported single-environment topology. For a large deployment, additionally measure ingestion throughput, search latency, backpressure, recovery time and recovery point with concurrent tenants and independent failure domains. Verify tenant isolation, restricted provider access, evidence provenance, and least-privilege access for both sizes. Live Entra, OIDC, and S3 retention require the corresponding pilot environment.
+
+The isolated local Stage 4 fixture passed with 20 concurrent readers. It accepted 30,000 events in 59.83 seconds and 180,000 in 119.96 seconds. All 21,000 expected alerts were created. The p95 was 211 ms for steady detection, 210 ms for burst detection, 73 ms for event search, 19 ms for alert reads, and 11 ms for case detail. The fixture used one workspace on local PostgreSQL.
