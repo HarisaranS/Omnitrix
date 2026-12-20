@@ -117,6 +117,7 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/cloudtrail-connector" ./cmd/cloudtrail-connector
           go build -trimpath -o "$RUNNER_TEMP/qradar-connector" ./cmd/qradar-connector
           go build -trimpath -o "$RUNNER_TEMP/vision-one-connector" ./cmd/vision-one-connector
+          go build -trimpath -o "$RUNNER_TEMP/splunk-soar-connector" ./cmd/splunk-soar-connector
           go build -trimpath -o "$RUNNER_TEMP/cortex-xsoar-connector" ./cmd/cortex-xsoar-connector
           go build -trimpath -o "$RUNNER_TEMP/cortex-xdr-connector" ./cmd/cortex-xdr-connector
           go build -trimpath -o "$RUNNER_TEMP/sentinelone-connector" ./cmd/sentinelone-connector

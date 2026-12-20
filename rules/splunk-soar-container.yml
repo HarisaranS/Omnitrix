@@ -1,0 +1,9 @@
+title: Splunk SOAR incident container
+id: eda25763-5d44-47aa-adf1-5f764dff933c
+logsource:
+  category: splunk_soar_container
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

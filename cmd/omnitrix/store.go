@@ -165,7 +165,11 @@ func prepareIntake(records []json.RawMessage, credential collector) (preparedInt
 		if event.CortexXSOAR != nil {
 			xsoarHost = event.CortexXSOAR.Host
 		}
-		if xsoarHost != credential.CortexXSOARHost || oatCustomer != credential.VisionOneOATCustomer || cloudSite != credential.SentinelOneCloudSite || workspace != credential.SentinelWorkspace || falconCID != credential.FalconCID ||
+		soarAccount := ""
+		if event.SplunkSOAR != nil {
+			soarAccount = event.SplunkSOAR.Account
+		}
+		if soarAccount != credential.SplunkSOARAccount || xsoarHost != credential.CortexXSOARHost || oatCustomer != credential.VisionOneOATCustomer || cloudSite != credential.SentinelOneCloudSite || workspace != credential.SentinelWorkspace || falconCID != credential.FalconCID ||
 			sentinelOneAccount != credential.SentinelOneAccount || cortexHost != credential.CortexXDRHost || visionAccount != credential.VisionOneAccount ||
 			qradarAccount != credential.QRadarAccount {
 			result.Status, result.ID = "tenant_mismatch", ""
@@ -301,6 +305,9 @@ func providerFinding(event normalizedEvent) (scope, id, severity string) {
 	if item := event.CortexXSOAR; item != nil {
 		return item.Host, item.ID, item.AlertSeverity()
 	}
+	if item := event.SplunkSOAR; item != nil {
+		return item.Account, strconv.FormatInt(item.ID, 10), item.AlertSeverity()
+	}
 	return "", "", ""
 }
 
@@ -364,7 +371,7 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 				if (rule.eventSource != "" && rule.eventSource != event.source) || !rule.matches(event.event) {
 					continue
 				}
-				if rule.Source.Category == "endpoint_alert" || rule.Source.Category == "sentinel_incident" || rule.Source.Category == "sentinel_alert" || rule.Source.Category == "falcon_alert" || rule.Source.Category == "sentinelone_threat" || rule.Source.Category == "sentinelone_cloud_alert" || rule.Source.Category == "cortex_xdr_issue" || rule.Source.Category == "cortex_xsoar_incident" || rule.Source.Category == "vision_one_alert" || rule.Source.Category == "vision_one_oat" || rule.Source.Category == "qradar_offense" {
+				if rule.Source.Category == "endpoint_alert" || rule.Source.Category == "sentinel_incident" || rule.Source.Category == "sentinel_alert" || rule.Source.Category == "falcon_alert" || rule.Source.Category == "sentinelone_threat" || rule.Source.Category == "sentinelone_cloud_alert" || rule.Source.Category == "cortex_xdr_issue" || rule.Source.Category == "cortex_xsoar_incident" || rule.Source.Category == "splunk_soar_container" || rule.Source.Category == "vision_one_alert" || rule.Source.Category == "vision_one_oat" || rule.Source.Category == "qradar_offense" {
 					scope, findingID, severity := providerFinding(event.event)
 					batch.Queue(`INSERT INTO omnitrix.alerts
 						(tenant,event_id,rule_id,rule_version,title,severity,provider_source,provider_tenant,provider_finding_id)
