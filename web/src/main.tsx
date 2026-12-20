@@ -217,7 +217,7 @@ function Workspace({ membership }: { membership: Membership }) {
                 writable={mayWriteCase} showCase={showCase} showEvent={showEvent} />
             ) : selection.section === "cases" ? (
               <CaseDetail key={selection.id} path={base + "/cases/" + selection.id} refresh={refresh}
-                writable={mayWriteCase} membership={membership} saved={() => setRefresh((count) => count + 1)}
+                writable={mayWriteCase} membership={membership} showEvent={maySeeAlert ? showEvent : undefined} saved={() => setRefresh((count) => count + 1)}
                 showAlert={maySeeAlert ? showAlert : undefined} />
             ) : (
               <EventDetail key={selection.id} path={base + "/events/" + selection.id}
@@ -424,8 +424,8 @@ function EventDetail({ path, showAlert }: { path: string; showAlert?: (id: strin
   );
 }
 
-function CaseDetail({ path, refresh, writable, saved, showAlert, membership }: {
-  path: string; refresh: number; writable: boolean; saved: () => void; membership: Membership; showAlert?: (id: string) => void;
+function CaseDetail({ path, refresh, writable, saved, showAlert, membership, showEvent }: {
+  path: string; refresh: number; writable: boolean; saved: () => void; membership: Membership; showAlert?: (id: string) => void; showEvent?: (id: string) => void;
 }) {
   const { data, error, setData } = useRecord<Case>(path, refresh);
   if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading case…"}</p>;
@@ -440,7 +440,112 @@ function CaseDetail({ path, refresh, writable, saved, showAlert, membership }: {
       {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
         <dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl>
       )}
+      {showEvent && <CopilotPanel path={path + "/copilot"} revision={data.revision} writable={writable} showEvent={showEvent} />}
       <ResponsePanel path={path + "/responses"} refresh={refresh} membership={membership} changed={saved} />
+    </div>
+  );
+}
+
+type Citation = { event_id: string; source: string; source_event_id: string; time: number };
+type Feedback = { rating: "helpful" | "needs_review"; comment: string };
+type SummarySnapshot = {
+  id: string;
+  created_at: string;
+  summary: { case_revision: number; claims: { text: string; citations: Citation[] }[]; limitations: string[] };
+  feedback?: Feedback;
+};
+
+function CopilotPanel({ path, revision, writable, showEvent }: {
+  path: string; revision: number; writable: boolean; showEvent: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>SOC Copilot</summary>
+      {open && <CaseCopilot path={path} revision={revision} writable={writable} showEvent={showEvent} />}
+    </details>
+  );
+}
+
+function CaseCopilot({ path, revision, writable, showEvent }: {
+  path: string; revision: number; writable: boolean; showEvent: (id: string) => void;
+}) {
+  const { data, error, setData } = useRecord<SummarySnapshot | null>(path, 0);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [requestID, setRequestID] = useState("");
+
+  async function generate() {
+    const id = requestID || crypto.randomUUID();
+    setRequestID(id);
+    setBusy(true);
+    setActionError("");
+    try {
+      setData(await api<SummarySnapshot>(path, { method: "POST", body: JSON.stringify({ id }) }));
+      setRequestID("");
+    } catch (failure) {
+      setActionError(message(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitFeedback(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!data) return;
+    const fields = new FormData(event.currentTarget);
+    setBusy(true);
+    setActionError("");
+    try {
+      const feedback = await api<Feedback>(path + "/" + data.id + "/feedback", {
+        method: "POST",
+        body: JSON.stringify({ rating: fields.get("rating"), comment: fields.get("comment") }),
+      });
+      setData({ ...data, feedback });
+    } catch (failure) {
+      setActionError(message(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="notice copilot">
+      {(error || actionError) && <p role="alert">{actionError || error}</p>}
+      {!error && data === undefined && <p role="status">Loading Copilot summary…</p>}
+      {data === null && <p>No summary yet.</p>}
+      <button disabled={busy || data === undefined} onClick={() => void generate()}>{data ? "Refresh summary" : "Generate summary"}</button>
+      {data && (
+        <>
+          <p className="muted">Case revision {data.summary.case_revision} · {formatDate(data.created_at)}</p>
+          {data.summary.case_revision !== revision && <p>This summary predates the latest case revision.</p>}
+          <ol>
+            {data.summary.claims.map((claim, index) => (
+              <li key={index}>
+                <p>{claim.text}</p>
+                <div className="response-buttons">
+                  {claim.citations.map((citation) => (
+                    <button key={citation.event_id} onClick={() => showEvent(citation.event_id)}
+                      title={citation.source + " · " + formatDate(citation.time)}>{citation.source_event_id}</button>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ol>
+          {data.summary.limitations.map((limitation) => <p className="muted" key={limitation}>{limitation}</p>)}
+          {data.feedback ? <p role="status">Feedback recorded · {data.feedback.rating === "helpful" ? "Helpful" : "Needs review"}</p> :
+            writable && <form key={data.id} onSubmit={submitFeedback}>
+              <label htmlFor="copilot-rating">Summary rating</label>
+              <select id="copilot-rating" name="rating" defaultValue="helpful" disabled={busy}>
+                <option value="helpful">Helpful</option>
+                <option value="needs_review">Needs review</option>
+              </select>
+              <label htmlFor="copilot-comment">Feedback note</label>
+              <textarea id="copilot-comment" name="comment" rows={2} maxLength={500} disabled={busy} />
+              <button type="submit" disabled={busy}>Submit feedback</button>
+            </form>}
+        </>
+      )}
     </div>
   );
 }

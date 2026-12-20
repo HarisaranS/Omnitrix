@@ -11,7 +11,7 @@ Both actions are temporary case controls. They run in PostgreSQL and require no 
 
 ## Upgrade and permissions
 
-For an existing Stage 4 database, apply the migration as its administrator before starting the new application.
+For an existing Stage 4 database, apply the migration as its administrator. Apply the [SOC Copilot migration](COPILOT.md) before starting the current release.
 
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/004_response_playbooks.sql

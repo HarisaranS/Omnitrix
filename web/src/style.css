@@ -120,3 +120,7 @@ textarea { width: 100%; resize: vertical; }
 .response-run { border-top: 1px solid var(--line); padding: .75rem 0; overflow-wrap: anywhere; }
 .response-run p { margin: .4rem 0; }
 .response-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+.copilot ol { padding-inline-start: 1.25rem; }
+.copilot li { margin-bottom: 1rem; }
+.copilot li button { overflow-wrap: anywhere; max-width: 100%; text-align: left; }

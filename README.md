@@ -16,7 +16,7 @@ CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql \
-  -f db/004_response_playbooks.sql
+  -f db/004_response_playbooks.sql -f db/005_copilot.sql
 npm --prefix web ci
 npm --prefix web run build
 go build -trimpath -o omnitrix ./cmd/omnitrix
@@ -69,6 +69,10 @@ The workload sends 100 events/s for one minute and 500 events/s for ten minutes 
 ## Response playbooks
 
 Direct tenant analysts can use [approval-gated response playbooks](deploy/RESPONSES.md) for temporary disposition holds and priority review. Each run has an audited dry run, independent review, manual rollback, and automatic expiry.
+
+## SOC Copilot
+
+Open **SOC Copilot** in a case to generate a local evidence summary, follow its event citations, and record analyst feedback. [Copilot deployment and permissions](deploy/COPILOT.md)
 
 ## Release status
 

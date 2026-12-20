@@ -105,6 +105,17 @@ try {
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
   await alert.click();
   await page.getByRole("button", { name: "Open case" }).click();
+  await page.getByText("SOC Copilot", { exact: true }).click();
+  await page.getByRole("button", { name: "Generate summary" }).click();
+  await page.getByText("Failed sign-in triggered the alert associated with this case.").waitFor();
+  await page.getByRole("button", { name: "related-browser-event", exact: true }).click();
+  await page.getByRole("heading", { name: "related-browser-event" }).waitFor();
+  await page.getByRole("button", { name: /Failed sign-in Open/i }).click();
+  await page.getByText("SOC Copilot", { exact: true }).click();
+  await page.getByLabel("Summary rating").selectOption("helpful");
+  await page.getByLabel("Feedback note").fill("Source events corroborate the chronology.");
+  await page.getByRole("button", { name: "Submit feedback" }).click();
+  await page.getByText("Feedback recorded · Helpful", { exact: true }).waitFor();
   await page.getByText("Response playbooks", { exact: true }).click();
   await page.getByRole("button", { name: "Dry run", exact: true }).click();
   await page.getByText(/Prevent changes to the case disposition/).waitFor();
@@ -154,7 +165,7 @@ try {
   await delegated.getByRole("heading", { name: "browser-event" }).waitFor();
   assert.equal(await delegated.getByRole("button", { name: "View alert" }).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Browser flow passed: evidence, correlation, search, cases, response approval and rollback, tenant switching, and scoped delegation");
+  console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, tenant switching, and scoped delegation");
 } finally {
   try {
     await browser?.close();

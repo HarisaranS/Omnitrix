@@ -263,6 +263,48 @@ func TestGrowthFlow(t *testing.T) {
 		t.Fatal("priority response remained effective after expiry")
 	}
 
+	copilotPath := casePath + "/copilot"
+	var snap *summarySnapshot
+	call("GET", copilotPath, "admin", nil, 200, &snap)
+	if snap != nil {
+		t.Fatal("Copilot generated an unsolicited summary")
+	}
+	requestID := "ab4a6101-e582-410d-9ab7-80c5fe1b9313"
+	request := map[string]string{"id": requestID}
+	call("POST", copilotPath, "events-only", request, 403, nil)
+	call("POST", "tenants/"+b+"/cases/"+opened.ID+"/copilot", "admin", request, 403, nil)
+	call("POST", copilotPath, "admin", request, 201, &snap)
+	if snap.ID != requestID || len(snap.Summary.Claims) != 3 || snap.Summary.Revision != current.Revision {
+		t.Fatalf("unexpected evidence summary: %+v", snap)
+	}
+	claims := snap.Summary.Claims
+	if claims[0].Citations[0].SourceID != "seed-failure" || claims[1].Citations[1].SourceID != "late" ||
+		claims[2].Citations[1].SourceID != "previous" {
+		t.Fatalf("unexpected citations: %+v", claims)
+	}
+	call("GET", path+"/events/"+claims[1].Citations[1].EventID, "admin", nil, 200, nil)
+	call("POST", copilotPath, "admin", request, 200, nil)
+	feedbackPath := copilotPath + "/" + requestID + "/feedback"
+	feedback := copilotFeedback{Rating: "helpful", Comment: "Citations match the observed case evidence."}
+	call("POST", feedbackPath, "delegate", feedback, 403, nil)
+	call("POST", feedbackPath, "admin", feedback, 201, nil)
+	call("POST", feedbackPath, "admin", feedback, 200, nil)
+	call("POST", feedbackPath, "admin", copilotFeedback{Rating: "needs_review"}, 409, nil)
+	call("GET", copilotPath, "admin", nil, 200, &snap)
+	if snap.Feedback == nil || *snap.Feedback != feedback {
+		t.Fatal("analyst feedback did not persist")
+	}
+	snap = nil
+	call("GET", copilotPath, "delegate", nil, 200, &snap)
+	if snap.Feedback != nil {
+		t.Fatal("another analyst's private feedback was returned")
+	}
+	var afterCopilot caseRow
+	call("GET", casePath, "admin", nil, 200, &afterCopilot)
+	if current != afterCopilot {
+		t.Fatal("Copilot modified the case")
+	}
+
 	if auditDSN := os.Getenv("OMNITRIX_TEST_ARCHIVE_DATABASE"); auditDSN != "" {
 		archive, err := pgxpool.New(ctx, auditDSN)
 		if err != nil {
@@ -274,6 +316,14 @@ func TestGrowthFlow(t *testing.T) {
             count(*) FILTER (WHERE action='response.rolled_back') FROM omnitrix.audit WHERE tenant=$1`, a).Scan(&executed, &rolledBack); err != nil || executed != 2 || rolledBack != 2 {
 			t.Fatalf("unexpected response audit counts: %d %d %v", executed, rolledBack, err)
 		}
+		var summaries, ratings int
+		err = archive.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='copilot.summary_created'),
+            count(*) FILTER (WHERE action='copilot.feedback_recorded')
+            FROM omnitrix.audit WHERE tenant=$1`, a).Scan(&summaries, &ratings)
+		if err != nil || summaries != 1 || ratings != 1 {
+			t.Fatalf("unexpected Copilot audit counts: %d, %d, %v", summaries, ratings, err)
+		}
+
 		var attempts, mutations int
 		err = archive.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='mssp.access'),
 			count(*) FILTER (WHERE action='case.updated' AND actor='mssp:partner:writer')

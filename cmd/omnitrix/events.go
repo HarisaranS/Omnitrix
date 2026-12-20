@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -198,24 +199,9 @@ func (s server) investigation(w http.ResponseWriter, r *http.Request, p session)
 		if err != nil {
 			return err
 		}
-		if strings.TrimSpace(result.Actor) != "" {
-			window := int64(result.WindowMinutes) * time.Minute.Milliseconds()
-			rows, err := tx.Query(ctx, `SELECT `+eventFields+` FROM omnitrix.events e
-				WHERE e.tenant=$1 AND e.normalized->>'actor'=$2 AND e.id<>$3
-				AND (e.normalized->>'time')::bigint BETWEEN $4 AND $5
-				ORDER BY (e.normalized->>'time')::bigint DESC, e.id DESC LIMIT $6`,
-				p.Tenant, result.Actor, seedID, seedTime-window, seedTime+window, pageSize+1)
-			if err != nil {
-				return err
-			}
-			result.Related, err = scanEvents(rows)
-			if err != nil {
-				return err
-			}
-			if len(result.Related) > pageSize {
-				result.Truncated = true
-				result.Related = result.Related[:pageSize]
-			}
+		result.Related, result.Truncated, err = relatedEvents(ctx, tx, p.Tenant, seedID, result.Actor, seedTime, result.WindowMinutes, pageSize)
+		if err != nil {
+			return err
 		}
 		return auditRead(ctx, tx, p, "investigation.read", id, map[string]int{"related_count": len(result.Related)})
 	})
@@ -224,4 +210,25 @@ func (s server) investigation(w http.ResponseWriter, r *http.Request, p session)
 		return
 	}
 	reply(w, http.StatusOK, result)
+}
+
+func relatedEvents(ctx context.Context, tx pgx.Tx, tenant, seedID, actor string, seedTime int64, minutes, limit int) ([]eventRow, bool, error) {
+	if strings.TrimSpace(actor) == "" {
+		return []eventRow{}, false, nil
+	}
+	window := int64(minutes) * time.Minute.Milliseconds()
+	rows, err := tx.Query(ctx, `SELECT `+eventFields+` FROM omnitrix.events e
+        WHERE e.tenant=$1 AND e.normalized->>'actor'=$2 AND e.id<>$3
+        AND (e.normalized->>'time')::bigint BETWEEN $4 AND $5
+        ORDER BY (e.normalized->>'time')::bigint DESC, e.id DESC LIMIT $6`,
+		tenant, actor, seedID, seedTime-window, seedTime+window, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	events, err := scanEvents(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	truncated := len(events) > limit
+	return events[:min(len(events), limit)], truncated, nil
 }

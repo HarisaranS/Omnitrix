@@ -86,6 +86,9 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/responses/preview", s.authorize(s.previewResponse, responseRequest))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/responses", s.authorize(s.requestResponse, responseRequest))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/responses/{run}/{decision}", s.authorize(s.decideResponse, responseReview))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/copilot", s.authorize(s.latestSummary, casesRead, alertsRead, eventsRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/copilot", s.authorize(s.generateSummary, casesRead, alertsRead, eventsRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/copilot/{summary}/feedback", s.authorize(s.submitFeedback, casesRead, alertsRead, eventsRead, casesWrite))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusNotFound, "Endpoint not found.")
 	})
