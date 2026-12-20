@@ -28,7 +28,7 @@ type Window struct {
 	Namespace, Scope, Directory, Token string
 	Intake                             *http.Client
 	URL                                *url.URL
-	Lag, Overlap, MaxAge               time.Duration
+	Lag, Overlap, MaxAge, Step         time.Duration
 }
 
 type PollFailure struct {
@@ -78,7 +78,11 @@ func PollWindow(ctx context.Context, c Window, now time.Time, poll func(context.
 		return errors.New("audit checkpoint is outside the supported feed window")
 	}
 	start := cursor.Add(-c.Overlap)
-	end := cursor.Add(time.Hour)
+	step := c.Step
+	if step <= 0 {
+		step = time.Hour
+	}
+	end := cursor.Add(step)
 	if end.After(latest) {
 		end = latest
 	}

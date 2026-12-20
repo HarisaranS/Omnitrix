@@ -119,3 +119,5 @@ The [Microsoft 365 audit connector](deploy/M365-AUDIT.md) imports tenant-bound u
 The [Google Workspace audit connector](deploy/GOOGLE-WORKSPACE-AUDIT.md) polls customer-bound login, Admin, and Drive reports.
 
 The [Okta System Log connector](deploy/OKTA-SYSTEM-LOG.md) polls org-bound audit activity and feeds explicit failed sign-ins into detection.
+
+[Splunk, Wazuh, and CEF ingestion](deploy/SIEM-AND-CEF.md) supports native SIEM pulls and outbound forwarding profiles for endpoint, XDR, and network products.

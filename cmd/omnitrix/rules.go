@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/HarisaranS/Omnitrix/internal/cef"
 	"github.com/HarisaranS/Omnitrix/internal/defender"
 	"github.com/HarisaranS/Omnitrix/internal/dnslog"
 	"github.com/HarisaranS/Omnitrix/internal/emailgateway"
@@ -21,6 +22,7 @@ import (
 )
 
 type normalizedEvent struct {
+	CEF               *cef.Evidence          `json:"cef,omitempty"`
 	OktaOrg           string                 `json:"okta_org,omitempty"`
 	WorkspaceCustomer string                 `json:"workspace_customer_id,omitempty"`
 	M365Tenant        string                 `json:"m365_tenant_id,omitempty"`
@@ -63,6 +65,9 @@ func (event normalizedEvent) valid() bool {
 		return false
 	}
 	if event.OktaOrg != "" && !oktalog.ValidOrg(event.OktaOrg) {
+		return false
+	}
+	if event.CEF != nil && (!event.CEF.Valid() || event.ClassUID != cef.EventClass) {
 		return false
 	}
 	return event.SchemaVersion == "1.3.0" &&

@@ -190,8 +190,19 @@ func TestSyslogGatewayOutage(t *testing.T) {
 	send(addressB, fortimail+mailB, 1)
 	send(addressB, fortimail+strings.Replace(mailB, "0x33", "0x17", 1), 1)
 	send(addressB, fortimail+mailB+` disposition="0x80000"`, 1)
+	for i, profile := range []struct{ app, vendor string }{
+		{"cortex-xdr", "Palo Alto Networks"}, {"sentinelone", "SentinelOne"}, {"crowdstrike", "CrowdStrike"}, {"pan-os", "Palo Alto Networks"},
+		{"checkpoint", "Check Point"}, {"trendmicro-deep-security", "Trend Micro"}, {"trendmicro-apex-one", "Trend Micro"}, {"zscaler", "Zscaler"},
+	} {
+		address := addressA
+		if i >= 4 {
+			address = addressB
+		}
+		send(address, fmt.Sprintf("<14>1 - relay %s - - - CEF:0|%s|Fixture|1|alert|Observed event|7|src=192.0.2.4",
+			profile.app, profile.vendor), 1)
+	}
 	wait("both disk queues with the upstream connection down", func() bool {
-		return pending(dirA) == 14 && pending(dirB) == 11 && unavailableRequests.Load() > 0
+		return pending(dirA) == 18 && pending(dirB) == 15 && unavailableRequests.Load() > 0
 	})
 	if count(a) != 0 || count(b) != 0 {
 		t.Fatal("events reached the database during outage")
@@ -205,7 +216,7 @@ func TestSyslogGatewayOutage(t *testing.T) {
 	_, stopA = start(dirA, tokenA)
 	outage.Store(false)
 	wait("durably acknowledged queues", func() bool { return pending(dirA) == 0 && pending(dirB) == 0 })
-	if !dropped.Load() || count(a) != 14 || count(b) != 11 {
+	if !dropped.Load() || count(a) != 18 || count(b) != 15 {
 		t.Fatal("recovery must survive a lost acknowledgement without loss or duplication")
 	}
 	rules, err := loadRules("../../rules")
@@ -215,13 +226,21 @@ func TestSyslogGatewayOutage(t *testing.T) {
 	for _, fixture := range []struct {
 		tenant, sourceIP, query, session string
 		events, ssh, denied, dns, email  int
-	}{{a, "192.0.2.10", "blocked-a.example", "mail-a", 14, 3, 2, 2, 2},
-		{b, "2001:db8::10", "blocked-b.example", "mail-b", 11, 2, 1, 1, 1}} {
+	}{{a, "192.0.2.10", "blocked-a.example", "mail-a", 18, 3, 2, 2, 2},
+		{b, "2001:db8::10", "blocked-b.example", "mail-b", 15, 2, 1, 1, 1}} {
 		n, err := app.db.process(ctx, fixture.tenant, rules)
 		if err != nil || n != fixture.events {
 			t.Fatalf("processed %d, expected %d: %v", n, fixture.events, err)
 		}
 		err = app.db.transaction(ctx, fixture.tenant, func(tx pgx.Tx) error {
+			var cefProfiles int
+			if err := tx.QueryRow(ctx, `SELECT count(DISTINCT normalized->'cef'->>'profile') FROM omnitrix.events
+				WHERE source='syslog-edge' AND normalized ? 'cef'`).Scan(&cefProfiles); err != nil {
+				return err
+			}
+			if cefProfiles != 4 {
+				return fmt.Errorf("expected four tenant-scoped CEF forwarding profiles, got %d", cefProfiles)
+			}
 			var total, ssh, denied, dns, email int
 			if err := tx.QueryRow(ctx, `SELECT count(*),
 				count(*) FILTER (WHERE a.title='Failed sign-in' AND e.normalized->>'actor'='demo'),

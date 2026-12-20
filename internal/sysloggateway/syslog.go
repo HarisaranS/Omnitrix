@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/HarisaranS/Omnitrix/internal/cef"
 	"github.com/HarisaranS/Omnitrix/internal/collector"
 	"github.com/HarisaranS/Omnitrix/internal/dnslog"
 	"github.com/HarisaranS/Omnitrix/internal/emailgateway"
@@ -180,6 +181,13 @@ func normalize(frame []byte, received time.Time) (record, error) {
 			normalized["status_id"] = emailgateway.BlockedStatus
 			normalized["message"] = "FortiMail phishing email rejected · " + email.SessionID
 			normalized["email_gateway"] = email
+		}
+	}
+	if bytes.HasPrefix(body, []byte("CEF:")) {
+		if event, ok := cef.Parse(string(parts[3]), string(body)); ok {
+			normalized["class_uid"] = cef.EventClass
+			normalized["message"] = event.Vendor + " " + event.Product + " " + event.Name
+			normalized["cef"] = event
 		}
 	}
 	return record{Normalized: normalized, Raw: raw}, nil

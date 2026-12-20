@@ -1109,6 +1109,9 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  siem_access: "SIEM credentials or search permissions need attention",
+  siem_response: "SIEM returned an unsupported, incomplete, or oversized result",
+  siem_unavailable: "SIEM provider temporarily unavailable",
   okta_access: "Okta System Log permissions or API token need attention",
   okta_response: "Okta returned an unexpected System Log response",
   okta_unavailable: "Okta System Log is temporarily unavailable",

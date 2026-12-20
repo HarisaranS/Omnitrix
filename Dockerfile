@@ -16,6 +16,7 @@ COPY internal ./internal
 RUN CGO_ENABLED=0 go build -trimpath -o /out/omnitrix ./cmd/omnitrix && \
     CGO_ENABLED=0 go build -trimpath -o /out/defender-connector ./cmd/defender-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/cloudtrail-connector ./cmd/cloudtrail-connector && \
+    CGO_ENABLED=0 go build -trimpath -o /out/siem-connector ./cmd/siem-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/okta-connector ./cmd/okta-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/google-workspace-connector ./cmd/google-workspace-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/m365-connector ./cmd/m365-connector && \
