@@ -1109,6 +1109,11 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  falcon_access: "CrowdStrike Falcon Alerts read permissions or credentials need attention",
+  falcon_response: "CrowdStrike Falcon returned an unexpected alert response",
+  falcon_unavailable: "CrowdStrike Falcon is temporarily unavailable",
+  falcon_throttled: "CrowdStrike Falcon rate limit reached",
+  falcon_scope: "CrowdStrike Falcon returned an alert outside the configured customer",
   sentinel_access: "Microsoft Sentinel reader permissions or credentials need attention",
   sentinel_response: "Microsoft Sentinel returned an unexpected incident response",
   sentinel_unavailable: "Microsoft Sentinel is temporarily unavailable",

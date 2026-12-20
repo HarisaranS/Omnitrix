@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/HarisaranS/Omnitrix/internal/defender"
+	"github.com/HarisaranS/Omnitrix/internal/falcon"
 	"github.com/HarisaranS/Omnitrix/internal/oktalog"
 	"github.com/HarisaranS/Omnitrix/internal/sentinel"
 	"github.com/HarisaranS/Omnitrix/internal/workspaceaudit"
@@ -36,6 +37,7 @@ type collector struct {
 	WorkspaceCustomer string `json:"workspace_customer_id,omitempty"`
 	OktaOrg           string `json:"okta_org,omitempty"`
 	SentinelWorkspace string `json:"sentinel_workspace,omitempty"`
+	FalconCID         string `json:"falcon_cid,omitempty"`
 }
 
 type sourcePolicy struct {
@@ -46,6 +48,7 @@ type sourcePolicy struct {
 	WorkspaceCustomer string
 	OktaOrg           string
 	SentinelWorkspace string
+	FalconCID         string
 }
 
 type membership struct {
@@ -147,7 +150,7 @@ func parseConfig(data []byte) (configuration, error) {
 	}
 	cfg.byDigest = make(map[[sha256.Size]byte]collector)
 	policies := map[string]map[string]int{}
-	bindings := map[[2]string][5]string{}
+	bindings := map[[2]string][6]string{}
 	for _, entry := range cfg.Collectors {
 		digest, err := hex.DecodeString(entry.Digest)
 		if err != nil || len(digest) != sha256.Size || !tenants[entry.Tenant] || (!identifier.MatchString(entry.Source) || entry.Source == setupTestSource) {
@@ -178,8 +181,12 @@ func parseConfig(data []byte) (configuration, error) {
 			return cfg, errors.New("Sentinel collectors require a single valid Azure workspace resource binding")
 		}
 		entry.SentinelWorkspace = strings.ToLower(entry.SentinelWorkspace)
+		if entry.FalconCID != "" && (!falcon.CID.MatchString(entry.FalconCID) || entry.DefenderTenant != "" ||
+			entry.M365Tenant != "" || entry.WorkspaceCustomer != "" || entry.OktaOrg != "" || entry.SentinelWorkspace != "") {
+			return cfg, errors.New("Falcon collectors require a single valid customer ID binding")
+		}
 		sourceKey := [2]string{entry.Tenant, entry.Source}
-		binding := [5]string{entry.DefenderTenant, entry.M365Tenant, entry.WorkspaceCustomer, entry.OktaOrg, entry.SentinelWorkspace}
+		binding := [6]string{entry.DefenderTenant, entry.M365Tenant, entry.WorkspaceCustomer, entry.OktaOrg, entry.SentinelWorkspace, entry.FalconCID}
 		if previous, exists := bindings[sourceKey]; exists && previous != binding {
 			return cfg, errors.New("collector credentials for the same source must share their provider tenant binding")
 		}
@@ -202,7 +209,7 @@ func parseConfig(data []byte) (configuration, error) {
 	cfg.sources = make(map[string][]sourcePolicy)
 	for tenant, sources := range policies {
 		for _, source := range slices.Sorted(maps.Keys(sources)) {
-			cfg.sources[tenant] = append(cfg.sources[tenant], sourcePolicy{Source: source, StaleMinutes: sources[source], DefenderTenant: bindings[[2]string{tenant, source}][0], M365Tenant: bindings[[2]string{tenant, source}][1], WorkspaceCustomer: bindings[[2]string{tenant, source}][2], OktaOrg: bindings[[2]string{tenant, source}][3], SentinelWorkspace: bindings[[2]string{tenant, source}][4]})
+			cfg.sources[tenant] = append(cfg.sources[tenant], sourcePolicy{Source: source, StaleMinutes: sources[source], DefenderTenant: bindings[[2]string{tenant, source}][0], M365Tenant: bindings[[2]string{tenant, source}][1], WorkspaceCustomer: bindings[[2]string{tenant, source}][2], OktaOrg: bindings[[2]string{tenant, source}][3], SentinelWorkspace: bindings[[2]string{tenant, source}][4], FalconCID: bindings[[2]string{tenant, source}][5]})
 		}
 	}
 	if err := cfg.indexEntities(policies); err != nil {

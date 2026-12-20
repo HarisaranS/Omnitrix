@@ -129,7 +129,11 @@ func prepareIntake(records []json.RawMessage, credential collector) (preparedInt
 		if event.Sentinel != nil {
 			workspace = event.Sentinel.Workspace
 		}
-		if workspace != credential.SentinelWorkspace {
+		falconCID := ""
+		if event.Falcon != nil {
+			falconCID = event.Falcon.CID
+		}
+		if workspace != credential.SentinelWorkspace || falconCID != credential.FalconCID {
 			result.Status, result.ID = "tenant_mismatch", ""
 			continue
 		}
@@ -236,6 +240,9 @@ func providerFinding(event normalizedEvent) (scope, id, severity string) {
 	if item := event.Sentinel; item != nil {
 		return item.Workspace, item.ID, item.AlertSeverity()
 	}
+	if item := event.Falcon; item != nil {
+		return item.CID, item.ID, item.AlertSeverity()
+	}
 	return "", "", ""
 }
 
@@ -278,7 +285,8 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 		}
 		// Workers acquire provider finding keys in a consistent order.
 		if slices.ContainsFunc(events, func(e pendingEvent) bool {
-			return e.event.Endpoint != nil || e.event.Sentinel != nil
+			scope, _, _ := providerFinding(e.event)
+			return scope != ""
 		}) {
 			slices.SortStableFunc(events, func(a, b pendingEvent) int {
 				left, leftID, _ := providerFinding(a.event)
@@ -298,7 +306,7 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 				if (rule.eventSource != "" && rule.eventSource != event.source) || !rule.matches(event.event) {
 					continue
 				}
-				if rule.Source.Category == "endpoint_alert" || rule.Source.Category == "sentinel_incident" {
+				if rule.Source.Category == "endpoint_alert" || rule.Source.Category == "sentinel_incident" || rule.Source.Category == "falcon_alert" {
 					scope, findingID, severity := providerFinding(event.event)
 					batch.Queue(`INSERT INTO omnitrix.alerts
 						(tenant,event_id,rule_id,rule_version,title,severity,provider_source,provider_tenant,provider_finding_id)

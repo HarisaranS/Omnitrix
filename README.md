@@ -122,4 +122,6 @@ The [Okta System Log connector](deploy/OKTA-SYSTEM-LOG.md) polls org-bound audit
 
 [Splunk, Wazuh, and CEF ingestion](deploy/SIEM-AND-CEF.md) supports native SIEM pulls and outbound forwarding profiles for endpoint, XDR, and network products.
 
+The [CrowdStrike Falcon connector](deploy/FALCON.md) imports tenant-bound Falcon alerts as OCSF-based findings.
+
 The [Microsoft Sentinel connector](deploy/SENTINEL.md) imports Azure workspace incidents as OCSF-based findings.

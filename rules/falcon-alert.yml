@@ -1,0 +1,9 @@
+title: CrowdStrike Falcon alert
+id: c550c9cc-ebae-4720-9c0c-c22dc0ba1634
+logsource:
+  category: falcon_alert
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium
