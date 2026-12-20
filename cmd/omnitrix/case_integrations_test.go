@@ -73,6 +73,7 @@ func TestCaseIntegrations(t *testing.T) {
 		"case_integrations": caseIntegrationConfig{CaseOrigin: "https://soc.example.invalid", Tenants: []caseIntegration{
 			{Tenant: tenant, SlackWebhookFile: hookFile, Jira: &jiraDestination{
 				Site: "https://example.atlassian.net", CloudID: cloudID, ProjectKey: "SOC", IssueTypeID: "10001", TokenFile: jiraFile,
+				Sync: &jiraSyncConfig{AccountID: "sync-account", StatusIDs: map[string]string{"open": "100", "investigating": "101", "confirmed": "102", "benign": "103"}},
 			}},
 			{Tenant: other, Jira: &jiraDestination{
 				Site: "https://example.atlassian.net", CloudID: cloudID, ProjectKey: "OTHER", IssueTypeID: "10001", TokenFile: jiraFile,
@@ -88,8 +89,69 @@ func TestCaseIntegrations(t *testing.T) {
 	}
 	var slackCalls, creates, searches atomic.Int32
 	var issueLabel atomic.Value
+	var remoteStatus, postedComment atomic.Value
+	var transitions, commentWrites atomic.Int32
+	remoteStatus.Store("100")
+	jiraBase := "/ex/jira/" + cloudID + "/rest/api/3/"
 	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
+		if r.Host == "api.atlassian.com" && (r.URL.Path == jiraBase+"myself" || strings.HasPrefix(r.URL.Path, jiraBase+"issue/SOC-41")) {
+			if r.Header.Get("Authorization") != "Bearer "+jiraToken {
+				w.WriteHeader(401)
+				return
+			}
+			switch r.URL.Path {
+			case jiraBase + "myself":
+				reply(w, 200, map[string]string{"accountId": "sync-account"})
+			case jiraBase + "issue/SOC-41":
+				reply(w, 200, map[string]any{"key": "SOC-41", "fields": map[string]any{
+					"project": map[string]string{"key": "SOC"}, "status": map[string]any{"id": remoteStatus.Load()},
+				}})
+			case jiraBase + "issue/SOC-41/transitions":
+				if r.Method == http.MethodGet {
+					reply(w, 200, map[string]any{"transitions": []any{map[string]any{"id": "501", "to": map[string]string{"id": "101"}}}})
+					return
+				}
+				if transitions.Add(1) == 1 {
+					w.Header().Set("Retry-After", "15")
+					w.WriteHeader(429)
+					return
+				}
+				if !strings.Contains(string(body), `"id":"501"`) {
+					t.Error("wrong transition")
+					w.WriteHeader(400)
+					return
+				}
+				remoteStatus.Store("101")
+				w.WriteHeader(204)
+			case jiraBase + "issue/SOC-41/comment":
+				if r.Method == http.MethodPost {
+					commentWrites.Add(1)
+					var input struct{ Body jiraDocument }
+					if json.Unmarshal(body, &input) != nil || !strings.Contains(jiraPlainText(input.Body), "Shared analyst update") ||
+						strings.Contains(jiraPlainText(input.Body), "private disposition") {
+						t.Error("unexpected outbound Jira comment")
+						w.WriteHeader(400)
+						return
+					}
+					postedComment.Store(input.Body)
+					w.WriteHeader(503) // Comment exists even though the provider response failed.
+					return
+				}
+				comments := []any{
+					map[string]any{"id": "6001", "author": map[string]string{"accountId": "jira-analyst"}, "body": jiraCommentBody("Public Jira update", "fixture")},
+					map[string]any{"id": "6002", "author": map[string]string{"accountId": "jira-analyst"}, "body": jiraCommentBody("Restricted Jira update", "fixture"),
+						"visibility": map[string]string{"type": "role", "value": "Administrators"}},
+				}
+				if sent := postedComment.Load(); sent != nil {
+					comments = append(comments, map[string]any{"id": "6003", "author": map[string]string{"accountId": "sync-account"}, "body": sent})
+				}
+				reply(w, 200, map[string]any{"comments": comments, "startAt": 0, "total": len(comments)})
+			default:
+				w.WriteHeader(404)
+			}
+			return
+		}
 		if err != nil || r.Method != http.MethodPost || strings.Contains(string(body), "fixture-private-evidence") ||
 			!strings.Contains(string(body), tenant) && !strings.HasSuffix(r.URL.Path, "/search/jql") {
 			t.Error("provider received an invalid request")
@@ -288,4 +350,66 @@ func TestCaseIntegrations(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	poll := func() {
+		t.Helper()
+		change("UPDATE omnitrix.jira_sync SET next_at=statement_timestamp() WHERE tenant=$1 AND lease IS NULL", tenant)
+		ok, err := s.syncJiraCase(ctx, tenant, *cfg.caseIntegrations[tenant].Jira)
+		if err != nil || !ok {
+			t.Fatalf("Jira sync step: %t %v", ok, err)
+		}
+	}
+	poll()
+	casePath := workspace + "/cases/" + opened.ID
+	call("PATCH", casePath, "owner", fmt.Sprintf(`{"status":"investigating","note":"private disposition","revision":%d}`, opened.Revision), 200, nil)
+	poll()
+	var errorCode *string
+	var waitSeconds float64
+	if err := s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT error_code,extract(epoch FROM next_at-statement_timestamp())::double precision
+			FROM omnitrix.jira_sync WHERE tenant=$1 AND case_id=$2`, tenant, opened.ID).Scan(&errorCode, &waitSeconds)
+	}); err != nil || errorCode == nil || *errorCode != "rate_limited" || waitSeconds < 12 {
+		t.Fatalf("Jira rate limit not honored: %v %f %v", errorCode, waitSeconds, err)
+	}
+	poll()
+	remoteStatus.Store("102")
+	poll()
+	var updated caseRow
+	call("GET", casePath, "owner", "", 200, &updated)
+	if updated.Status != "confirmed" || updated.Note != "private disposition" {
+		t.Fatalf("Jira disposition did not preserve notes: %+v", updated)
+	}
+	poll()
+	var after caseRow
+	call("GET", casePath, "owner", "", 200, &after)
+	if after.Revision != updated.Revision || transitions.Load() != 2 {
+		t.Fatal("status synchronization echoed a transition")
+	}
+
+	post := `{"note":"Shared analyst update","request_id":"b36cb14b-57a6-4ee8-881c-bebc4569f05f"}`
+	call("POST", path+"/jira/comments", "other-analyst", post, 403, nil)
+	call("POST", "tenants/"+other+"/cases/"+opened.ID+"/integrations/jira/comments", "owner", post, 409, nil)
+	call("POST", path+"/jira/comments", "owner", post, 202, nil)
+	call("POST", path+"/jira/comments", "owner", post, 202, nil)
+	poll()
+	change("UPDATE omnitrix.jira_comment_outbox SET next_at=statement_timestamp() WHERE tenant=$1 AND case_id=$2", tenant, opened.ID)
+	poll()
+	poll()
+	call("GET", timeline, "owner", "", 200, &activity)
+	counts = map[string]int{}
+	for _, entry := range activity.Items {
+		counts[entry.Kind]++
+		if entry.Kind == "jira_comment_in" && (entry.Detail.Note == nil || !strings.Contains(*entry.Detail.Note, "Public Jira update")) {
+			t.Fatalf("unexpected imported comment: %+v", entry)
+		}
+	}
+	for _, kind := range []string{"jira_comment_in", "jira_comment_out", "integration.jira_comment_delivered", "integration.jira_comment_retrying",
+		"integration.jira_status_imported", "integration.jira_status_exported"} {
+		if counts[kind] != 1 {
+			t.Fatalf("unexpected Jira timeline counts: %+v", counts)
+		}
+	}
+	if commentWrites.Load() != 1 {
+		t.Fatalf("ambiguous comment was posted more than once: %d", commentWrites.Load())
+	}
+
 }

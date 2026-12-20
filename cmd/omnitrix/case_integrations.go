@@ -32,7 +32,12 @@ func scanDelivery(row pgx.Row) (deliveryStatus, error) {
 }
 
 func (s server) caseDeliveryStatus(w http.ResponseWriter, r *http.Request, p session) {
+	type syncStatus struct {
+		CheckedAt *time.Time `json:"checked_at,omitempty"`
+		ErrorCode *string    `json:"error_code,omitempty"`
+	}
 	type status struct {
+		JiraSync    *syncStatus      `json:"jira_sync,omitempty"`
 		JiraEnabled bool             `json:"jira_enabled"`
 		Items       []deliveryStatus `json:"items"`
 	}
@@ -48,6 +53,22 @@ func (s server) caseDeliveryStatus(w http.ResponseWriter, r *http.Request, p ses
 			return err
 		}
 		result.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliveryStatus, error) { return scanDelivery(row) })
+		if err != nil {
+			return err
+		}
+		if jira := s.config.caseIntegrations[p.Tenant].Jira; jira != nil && jira.Sync != nil {
+			var sync syncStatus
+			err = tx.QueryRow(ctx, `SELECT j.checked_at,j.error_code FROM omnitrix.case_deliveries d
+				LEFT JOIN omnitrix.jira_sync j ON j.tenant=d.tenant AND j.delivery_id=d.id
+				WHERE d.tenant=$1 AND d.case_id=$2 AND d.kind='jira' AND d.state='delivered' AND d.destination=$3`,
+				p.Tenant, id, jira.binding()).Scan(&sync.CheckedAt, &sync.ErrorCode)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err == nil {
+				result.JiraSync = &sync
+			}
+		}
 		return err
 	})
 	if err != nil {

@@ -579,7 +579,7 @@ function CaseIntegrationStatus({ path, canCreate }: { path: string; canCreate: b
   const [sending, setSending] = useState(false);
   const [local, setLocal] = useState<CaseDelivery>();
   const [error, setError] = useState("");
-  const { data, error: loadError } = useRecord<{ jira_enabled: boolean; items: CaseDelivery[] }>(path, refresh);
+  const { data, error: loadError } = useRecord<{ jira_enabled: boolean; items: CaseDelivery[]; jira_sync?: { checked_at?: string; error_code?: string } }> (path, refresh);
 
   useEffect(() => {
     const timer = window.setInterval(() => setRefresh((value) => value + 1), 5000);
@@ -608,9 +608,51 @@ function CaseIntegrationStatus({ path, canCreate }: { path: string; canCreate: b
       {canCreate && data.jira_enabled && !jira && <button disabled={sending} onClick={() => void createTicket()}>
         Create Jira ticket
       </button>}
+      {data.jira_sync && <div>
+        <p>Jira sync · {data.jira_sync.error_code ? jiraSyncErrors[data.jira_sync.error_code] || "Retry scheduled" :
+          data.jira_sync.checked_at ? "Connected" : "Awaiting first check"}</p>
+        {data.jira_sync.checked_at && <p className="muted">Checked {formatDate(data.jira_sync.checked_at)}</p>}
+        {canCreate && <JiraCommentForm path={path + "/jira/comments"} />}
+      </div>}
       {!slack && !jira && !(canCreate && data.jira_enabled) && <p>No external deliveries for this case.</p>}
     </>}
   </div>;
+}
+
+const jiraSyncErrors: Record<string, string> = {
+  disposition_held: "Waiting for the disposition hold to end",
+  unmapped_status: "Jira status is outside the configured mapping",
+  transition_unavailable: "Jira workflow transition unavailable",
+  account_mismatch: "Jira service account needs attention",
+  issue_mismatch: "Linked Jira issue needs attention",
+  credential: "Jira credential needs attention",
+  rate_limited: "Provider rate limit. Retry scheduled",
+};
+
+function JiraCommentForm({ path }: { path: string }) {
+  const [note, setNote] = useState("");
+  const [requestID, setRequestID] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const id = requestID || crypto.randomUUID();
+    setRequestID(id);
+    setBusy(true); setStatus(""); setError("");
+    try {
+      await api(path, { method: "POST", body: JSON.stringify({ request_id: id, note }) });
+      setNote(""); setRequestID(""); setStatus("Jira comment queued.");
+    } catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  }
+  return <form onSubmit={submit}>
+    <label>Comment to share with Jira<textarea value={note} maxLength={4000} required disabled={busy}
+      onChange={(event) => { setNote(event.target.value); setRequestID(""); }} /></label>
+    <button disabled={busy}>Send Jira comment</button>
+    {status && <p role="status">{status}</p>}
+    {error && <p role="alert">{error}</p>}
+  </form>;
 }
 
 function DeliverySummary({ delivery }: { delivery: CaseDelivery }) {
@@ -1476,6 +1518,11 @@ const caseActivityLabels: Record<string, string> = {
   "integration.slack_delivered": "Slack escalation delivered", "integration.slack_failed": "Slack escalation failed",
   "integration.jira_queued": "Jira ticket queued", "integration.jira_retrying": "Jira retry scheduled",
   "integration.jira_delivered": "Jira ticket created", "integration.jira_failed": "Jira ticket creation failed",
+  "integration.jira_status_imported": "Status received from Jira", "integration.jira_status_exported": "Status sent to Jira", "integration.jira_status_reconciled": "Jira status confirmed",
+  "integration.jira_sync_delayed": "Jira sync delayed", "integration.jira_sync_recovered": "Jira sync recovered",
+  jira_comment_in: "Comment from Jira", jira_comment_out: "Comment shared with Jira",
+  "integration.jira_comment_retrying": "Jira comment retry scheduled",
+  "integration.jira_comment_delivered": "Jira comment delivered", "integration.jira_comment_failed": "Jira comment delivery failed",
 };
 
 function evidenceURL(tenant: string, kind: "alert" | "event", id: string) {

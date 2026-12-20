@@ -48,6 +48,7 @@ const activityQuery = `WITH target AS (
 	LEFT JOIN omnitrix.alerts a ON a.tenant=$1 AND a.id=x.alert_id AND $4
 	LEFT JOIN omnitrix.events e ON e.tenant=$1 AND e.id=x.event_id AND $3
 	WHERE (x.alert_id IS NULL OR $4) AND (x.event_id IS NULL OR $3)
+		AND (x.kind NOT IN ('jira_comment_in','jira_comment_out') OR $5)
 	UNION ALL
 	SELECT 'owner:'||lpad(h.revision::text,10,'0'),h.created_at,
 		CASE WHEN h.new_owner IS NULL THEN 'assignment_cleared'
@@ -67,7 +68,9 @@ const activityQuery = `WITH target AS (
 		AND log.action='integration.jira_delivered' AND $5
 	WHERE log.action IN ('case.opened','case.updated','case.sla_escalated')
 		OR ($5 AND log.action IN ('integration.slack_queued','integration.slack_retrying','integration.slack_delivered',
-			'integration.slack_failed','integration.jira_queued','integration.jira_retrying','integration.jira_delivered','integration.jira_failed'))
+			'integration.slack_failed','integration.jira_queued','integration.jira_retrying','integration.jira_delivered','integration.jira_failed','integration.jira_status_imported','integration.jira_status_exported','integration.jira_status_reconciled',
+			'integration.jira_comment_retrying','integration.jira_comment_delivered','integration.jira_comment_failed',
+			'integration.jira_sync_delayed','integration.jira_sync_recovered'))
 	UNION ALL
 	SELECT 'audit:'||log.evidence_id::text,log.created_at,log.action,log.actor,
 		jsonb_build_object('playbook',run.playbook,'run_id',run.id::text)

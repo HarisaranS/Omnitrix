@@ -129,11 +129,19 @@ func jiraResult(jira jiraDestination, key string) deliveryResult {
 }
 
 func (s server) integrationPost(ctx context.Context, endpoint, token string, payload any) (*http.Response, deliveryResult) {
-	body, err := json.Marshal(payload)
+	return s.integrationRequest(ctx, http.MethodPost, endpoint, token, payload)
+}
+
+func (s server) integrationRequest(ctx context.Context, method, endpoint, token string, payload any) (*http.Response, deliveryResult) {
+	var body []byte
+	var err error
+	if payload != nil {
+		body, err = json.Marshal(payload)
+	}
 	if err != nil {
 		return nil, deliveryResult{code: "configuration"}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, deliveryResult{code: "configuration"}
 	}

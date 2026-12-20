@@ -7,7 +7,7 @@ Two application replicas can share one PostgreSQL primary. Caddy checks each rep
 Apply the identity, collector health, entity timeline, detection management, and case coordination migrations after migration 006. Drain old instances during the upgrade. Browser sessions created by the earlier in-memory implementation require one fresh sign-in.
 
 ```sh
-psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql
+psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql
 ```
 
 Configure all API replicas with the same issuer, client ID, shared database, tenant access configuration, and public HTTPS origin. A sign-in can start on one replica and complete on another. Callback state is consumed once. A replica failure after state consumption but before session creation requires restarting sign-in. Sessions use opaque cookies with database-stored digests. The backup and restore drill excludes ephemeral sign-in state and sessions so restored instances require a fresh sign-in.

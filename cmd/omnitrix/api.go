@@ -90,6 +90,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/cases/{id}", s.authorize(s.updateCase, casesWrite))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/integrations", s.authorize(s.caseDeliveryStatus, caseCoordinate))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/integrations/jira", s.authorize(s.queueJira, caseCoordinate, caseJira))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/integrations/jira/comments", s.authorize(s.queueJiraComment, caseCoordinate, caseJira))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/case-assignees", s.authorize(s.caseAssignees, caseCoordinate))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/assignments", s.authorize(s.caseAssignmentHistory, casesRead))
 	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/cases/{id}/assignment", s.authorize(s.assignCase, caseCoordinate))

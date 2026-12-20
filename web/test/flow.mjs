@@ -278,6 +278,27 @@ try {
   await deliveryActivity.getByText("SLA escalated", { exact: true }).waitFor();
   await deliveryActivity.getByText("Analyst handoff", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create Jira ticket", exact: true }).count(), 0);
+  const jiraCommentRequests = [];
+  await page.route("**/cases/*/integrations", (route) => route.fulfill({ json: {
+    jira_enabled: true, jira_sync: { checked_at: new Date().toISOString() },
+    items: [{ kind: "jira", state: "delivered", attempt: 1, issue_key: "SOC-41", issue_url: "https://example.atlassian.net/browse/SOC-41" }],
+  } }));
+  await page.route("**/integrations/jira/comments", (route) => {
+    jiraCommentRequests.push(route.request().postDataJSON());
+    return jiraCommentRequests.length === 1
+      ? route.fulfill({ status: 503, json: { error: "Try again." } })
+      : route.fulfill({ status: 202, json: { id: jiraCommentRequests[1].request_id } });
+  });
+  await page.getByText("Jira sync · Connected", { exact: true }).waitFor({ timeout: 15000 });
+  await page.getByLabel("Comment to share with Jira").fill("Browser Jira comment fixture");
+  await page.getByRole("button", { name: "Send Jira comment", exact: true }).click();
+  await page.getByText("Try again.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Send Jira comment", exact: true }).click();
+  await page.getByText("Jira comment queued.", { exact: true }).waitFor();
+  assert.equal(jiraCommentRequests.length, 2);
+  assert.deepEqual(jiraCommentRequests[0], jiraCommentRequests[1]);
+  await page.unroute("**/cases/*/integrations");
+  await page.unroute("**/integrations/jira/comments");
   await testSetup({ page, reviewer, url, tenant, otherTenant, secret });
   await page.getByRole("button", { name: "Dashboards", exact: true }).click();
   await page.getByRole("heading", { name: "Ingestion and detection", exact: true }).waitFor();

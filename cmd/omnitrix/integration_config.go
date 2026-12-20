@@ -8,11 +8,12 @@ import (
 )
 
 type jiraDestination struct {
-	Site        string `json:"site"`
-	CloudID     string `json:"cloud_id"`
-	ProjectKey  string `json:"project_key"`
-	IssueTypeID string `json:"issue_type_id"`
-	TokenFile   string `json:"token_file"`
+	Site        string          `json:"site"`
+	CloudID     string          `json:"cloud_id"`
+	ProjectKey  string          `json:"project_key"`
+	IssueTypeID string          `json:"issue_type_id"`
+	TokenFile   string          `json:"token_file"`
+	Sync        *jiraSyncConfig `json:"sync,omitempty"`
 }
 
 type caseIntegration struct {
@@ -24,6 +25,7 @@ type caseIntegration struct {
 var (
 	jiraSitePattern    = regexp.MustCompile(`^https://[a-z0-9][a-z0-9-]*\.atlassian\.net$`)
 	jiraProjectPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,19}$`)
+	jiraAccountPattern = regexp.MustCompile(`^[A-Za-z0-9:_-]{1,128}$`)
 	jiraIssueType      = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 )
 
@@ -52,6 +54,9 @@ func (cfg *configuration) indexCaseIntegrations(tenants map[string]bool) error {
 				!jiraProjectPattern.MatchString(jira.ProjectKey) || !jiraIssueType.MatchString(jira.IssueTypeID) || !filepath.IsAbs(jira.TokenFile))) {
 			return errors.New("invalid or duplicate tenant case integration")
 		}
+		if jira != nil && jira.Sync != nil && !jira.Sync.valid() {
+			return errors.New("Jira sync requires a service account ID and distinct Jira status IDs for all case dispositions")
+		}
 		cfg.caseIntegrations[entry.Tenant] = entry
 	}
 	return nil
@@ -59,4 +64,24 @@ func (cfg *configuration) indexCaseIntegrations(tenants map[string]bool) error {
 
 func (j jiraDestination) binding() string {
 	return j.Site + "/" + j.CloudID + "/" + j.ProjectKey + "/" + j.IssueTypeID
+}
+
+type jiraSyncConfig struct {
+	AccountID string            `json:"account_id"`
+	StatusIDs map[string]string `json:"status_ids"`
+}
+
+func (cfg jiraSyncConfig) valid() bool {
+	if !jiraAccountPattern.MatchString(cfg.AccountID) || len(cfg.StatusIDs) != 4 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, state := range []string{"open", "investigating", "confirmed", "benign"} {
+		id := cfg.StatusIDs[state]
+		if !jiraIssueType.MatchString(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }
