@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import { createServer } from "node:https";
+import { join, resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
+
+export async function testCloudTrail({ binary, temp, url, token, page, otherTenant }) {
+  const checkpoint = join(temp, "cloudtrail-checkpoint");
+  const bin = join(temp, "bin");
+  const key = join(temp, "key.pem");
+  const cert = join(temp, "certificate.pem");
+  await mkdir(bin, { mode: 0o700 });
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
+    "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert,
+  ], { stdio: "ignore" });
+
+  const id = "43c6fca6-4293-4191-b4c5-d5c1012c0001";
+  const eventTime = new Date(Date.now() - 6 * 60_000).toISOString();
+  const event = {
+    eventID: id, eventTime, eventName: "ConsoleLogin", eventSource: "signin.amazonaws.com",
+    awsRegion: "us-east-1", recipientAccountId: "123456789012",
+    userIdentity: { type: "IAMUser", arn: "arn:aws:iam::123456789012:user/analyst" },
+    responseElements: { ConsoleLogin: "Failure" },
+    requestParameters: { omitted: "fixture-sensitive-field" },
+  };
+  // Stand in for the AWS CLI boundary while exercising the production connector binary and HTTPS intake.
+  await writeFile(join(bin, "aws"), `#!/usr/bin/env node
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+assert.equal(args[args.indexOf("--region") + 1], "us-east-1");
+if (args[0] === "sts") {
+  assert.equal(args[1], "get-caller-identity");
+  console.log(JSON.stringify({ Account: "123456789012" }));
+} else {
+  assert.deepEqual(args.slice(0, 3), ["cloudtrail", "lookup-events", "--no-paginate"]);
+  const input = JSON.parse(args[args.indexOf("--cli-input-json") + 1]);
+  const event = ${JSON.stringify(event)};
+  assert(input.StartTime < event.eventTime && Date.parse(event.eventTime) <= Date.parse(input.EndTime));
+  assert.equal(input.MaxResults, 50);
+  if (process.env.CLOUDTRAIL_FIXTURE === "denied") {
+    console.error("AccessDeniedException: fixture-sensitive-message");
+    process.exit(1);
+  }
+  if (process.env.CLOUDTRAIL_FIXTURE === "recover" && !fs.existsSync(process.env.CLOUDTRAIL_THROTTLE_MARKER)) {
+    fs.writeFileSync(process.env.CLOUDTRAIL_THROTTLE_MARKER, "1");
+    console.error("ThrottlingException");
+    process.exit(1);
+  }
+  if (!input.NextToken) {
+    console.log(JSON.stringify({ Events: [], NextToken: "fixture-page-two" }));
+  } else {
+    assert.equal(input.NextToken, "fixture-page-two");
+    console.log(JSON.stringify({ Events: [{ EventId: event.eventID, CloudTrailEvent: JSON.stringify(event) }] }));
+  }
+}
+`, { mode: 0o700 });
+
+  const proxy = createServer({ key: await readFile(key), cert: await readFile(cert) }, (incoming, outgoing) => {
+    const upstream = request(url + incoming.url, { method: incoming.method, headers: incoming.headers }, (response) => {
+      outgoing.writeHead(response.statusCode, response.headers);
+      response.pipe(outgoing);
+    });
+    upstream.on("error", () => outgoing.end());
+    incoming.pipe(upstream);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+
+  let child;
+  function poll(mode) {
+    child = spawn(resolve(binary), [], {
+      env: { ...process.env, PATH: bin + ":" + process.env.PATH, SSL_CERT_FILE: cert,
+        OMNITRIX_INGEST_URL: `https://127.0.0.1:${proxy.address().port}/api/v1/ingest/events`,
+        OMNITRIX_COLLECTOR_TOKEN: token, CLOUDTRAIL_CHECKPOINT_FILE: checkpoint,
+        CLOUDTRAIL_ACCOUNT_ID: "123456789012", AWS_REGION: "us-east-1", CLOUDTRAIL_FIXTURE: mode,
+        CLOUDTRAIL_THROTTLE_MARKER: join(temp, "throttled") },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    return once(child, "exit").then(([code]) => code);
+  }
+
+  async function waitForStatus(label) {
+    const source = page.getByRole("listitem").filter({ hasText: "aws-cloudtrail" });
+    const match = source.getByText(label, { exact: true });
+    for (let i = 0; i < 20 && !(await match.isVisible()); i++) {
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await setTimeout(100);
+    }
+    await match.waitFor();
+    return source;
+  }
+
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole("button", { name: "Operations", exact: true }).click();
+    assert.equal(await poll("denied"), 1);
+    await assert.rejects(readFile(checkpoint), { code: "ENOENT" });
+    const failed = await waitForStatus("Poll failed");
+    assert.match(await failed.innerText(), /AWS credentials, account, or permissions need attention/);
+    assert.doesNotMatch(await failed.innerText(), /fixture-sensitive-message/);
+
+    const recovered = poll("recover");
+    const retry = await waitForStatus("Retrying");
+    assert.match(await retry.innerText(), /AWS rate limit reached/);
+    assert.equal(await recovered, 0);
+    const healthy = await waitForStatus("Poll succeeded");
+    assert.match(await healthy.innerText(), /Attempt 2/);
+    assert.match(await healthy.innerText(), /Last successful poll/);
+    assert.equal(await poll("replay"), 0);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    const drained = page.getByText(/^0 pending of /);
+    for (let i = 0; i < 20 && !(await drained.isVisible()); i++) {
+      await setTimeout(100);
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    }
+    await drained.waitFor();
+
+    const deniedWrite = await fetch(url + "/api/v1/ingest/status", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ state: "healthy", attempt: 1 }),
+    });
+    assert.equal(deniedWrite.status, 401);
+
+    await page.getByRole("button", { name: "Events", exact: true }).click();
+    await page.getByLabel("Actor or message").fill("ConsoleLogin");
+    await page.getByRole("button", { name: "Search last 24 hours" }).click();
+    const eventButton = page.getByRole("button", { name: /signin.amazonaws.com ConsoleLogin/ });
+    await eventButton.click();
+    assert.equal(await eventButton.count(), 1);
+    await page.getByRole("heading", { name: id, exact: true }).waitFor();
+    await page.getByText("Raw evidence", { exact: true }).click();
+    assert.equal(await page.getByText(/fixture-sensitive-field/).count(), 0);
+    await page.getByRole("button", { name: "View alert" }).click();
+    await page.getByRole("button", { name: "Open case" }).click();
+    await page.getByText("Case details", { exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Failed sign-in", exact: true }).waitFor();
+    await page.getByRole("button", { name: "View alert evidence" }).waitFor();
+
+    await page.getByLabel("Workspace").selectOption(otherTenant);
+    await page.getByRole("button", { name: "Operations", exact: true }).click();
+    await page.getByText("This tenant has no configured ingestion sources.").waitFor();
+    assert.equal(await page.getByText("aws-cloudtrail", { exact: true }).count(), 0);
+    console.log("CloudTrail flow passed: denied poll, retry, pagination, replay, evidence, case creation and tenant isolation");
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill();
+      await exited;
+    }
+    await new Promise((done) => proxy.close(done));
+  }
+}

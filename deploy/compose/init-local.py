@@ -79,7 +79,7 @@ http://:8080 {{
         respond 200
     }}
     @intake {{
-        path /api/v1/ingest/events
+        path /api/v1/ingest/events /api/v1/ingest/status
         method POST
     }}
     handle @intake {{

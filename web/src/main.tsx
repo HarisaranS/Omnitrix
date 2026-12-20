@@ -305,11 +305,27 @@ type OperationsStatus = {
     status: "waiting" | "recent" | "stale";
     stale_after_minutes: number;
     last_received_at?: string;
+    run_state?: "healthy" | "retrying" | "error";
+    error_code?: string;
+    attempt?: number;
+    reported_at?: string;
+    last_success_at?: string;
   }[];
   next?: string;
 };
 
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
+const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
+const connectorErrors: Record<string, string> = {
+  aws_unavailable: "AWS request unavailable",
+  aws_throttled: "AWS rate limit reached",
+  aws_access: "AWS credentials, account, or permissions need attention",
+  aws_response: "Unexpected AWS response or collection limit reached",
+  intake_unavailable: "Omnitrix intake unavailable",
+  intake_rejected: "Omnitrix rejected an intake request or record",
+  checkpoint: "Connector checkpoint needs attention",
+};
+
 
 function OperationsPanel({ base, refresh }: { base: string; refresh: number }) {
   const [cursor, setCursor] = useState("");
@@ -336,6 +352,15 @@ function OperationsPage({ base, refresh, cursor, navigate }: {
           <strong>{source.source}</strong> · {sourceStatus[source.status]}
           <p>{source.last_received_at ? "Last event received " + formatDate(source.last_received_at) : "No events received yet."}
             {" "}Stale after {source.stale_after_minutes} minutes.</p>
+          {source.run_state && <p>
+            <strong>{connectorStates[source.run_state]}</strong>
+            {source.attempt && <> · Attempt {source.attempt}</>}
+            {source.error_code && <> · {connectorErrors[source.error_code] ?? "Connector error"}</>}
+          </p>}
+          {source.reported_at && <p className="muted">
+            Status reported {formatDate(source.reported_at)}.
+            {source.last_success_at && <> Last successful poll {formatDate(source.last_success_at)}.</>}
+          </p>}
         </li>)}
       </ul>
       {data.next && <button onClick={() => navigate(data.next ?? "")}>Next page</button>}

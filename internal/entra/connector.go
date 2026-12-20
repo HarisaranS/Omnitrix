@@ -1,7 +1,6 @@
 package entra
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,11 +10,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/HarisaranS/Omnitrix/internal/collector"
 )
 
 var eventID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
@@ -29,53 +28,11 @@ type signIn struct {
 	} `json:"status"`
 }
 
-type event struct {
-	ID         string         `json:"id"`
-	Normalized map[string]any `json:"event"`
-	Raw        signIn         `json:"raw"`
-}
-
 type Connector struct {
 	Graph, Intake *http.Client
 	Endpoint      *url.URL
 	IntakeURL     string
 	IntakeToken   string
-}
-
-func (c Connector) send(ctx context.Context, records []event) error {
-	body, err := json.Marshal(map[string][]event{"records": records})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.IntakeURL, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.IntakeToken)
-	response, err := c.Intake.Do(req)
-	if err != nil {
-		return errors.New("intake connection failed")
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("intake returned HTTP %d", response.StatusCode)
-	}
-	var outcomes []struct {
-		ID     string `json:"id"`
-		Index  int    `json:"index"`
-		Status string `json:"status"`
-	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&outcomes); err != nil || len(outcomes) != len(records) {
-		return errors.New("intake did not acknowledge the complete batch")
-	}
-	for index, outcome := range outcomes {
-		if outcome.Index != index || outcome.ID != records[index].ID ||
-			(outcome.Status != "accepted" && outcome.Status != "duplicate") {
-			return fmt.Errorf("intake rejected record at index %d", index)
-		}
-	}
-	return nil
 }
 
 func (c Connector) collect(ctx context.Context, since, until time.Time) (int, error) {
@@ -120,7 +77,7 @@ func (c Connector) collect(ctx context.Context, since, until time.Time) (int, er
 		}
 		for start := 0; start < len(events); start += 100 {
 			end := min(start+100, len(events))
-			records := make([]event, 0, end-start)
+			records := make([]collector.Record[signIn], 0, end-start)
 			for _, item := range events[start:end] {
 				if !eventID.MatchString(item.ID) || item.CreatedAt.IsZero() || item.Status.ErrorCode == nil ||
 					len(item.UserID) > 256 || strings.ContainsRune(item.UserID, 0) {
@@ -130,7 +87,7 @@ func (c Connector) collect(ctx context.Context, since, until time.Time) (int, er
 				if *item.Status.ErrorCode != 0 {
 					status = 2
 				}
-				records = append(records, event{
+				records = append(records, collector.Record[signIn]{
 					ID: item.ID, Raw: item,
 					Normalized: map[string]any{
 						"schema_version": "1.3.0", "time": item.CreatedAt.UnixMilli(), "class_uid": 3002,
@@ -138,7 +95,7 @@ func (c Connector) collect(ctx context.Context, since, until time.Time) (int, er
 					},
 				})
 			}
-			if err := c.send(ctx, records); err != nil {
+			if err := collector.Send(ctx, c.Intake, c.IntakeURL, c.IntakeToken, records); err != nil {
 				return delivered, err
 			}
 			delivered += len(records)
@@ -156,43 +113,12 @@ func (c Connector) collect(ctx context.Context, since, until time.Time) (int, er
 	return delivered, errors.New("Graph page limit reached; reduce the collection window or investigate volume")
 }
 
-func saveCheckpoint(path string, timestamp time.Time) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".entra-checkpoint-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	if _, err := fmt.Fprintln(tmp, timestamp.UTC().Format(time.RFC3339Nano)); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return err
-	}
-	directory, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return directory.Sync()
-}
-
 func CollectWindow(ctx context.Context, c Connector, state string, now time.Time) error {
-	lock, err := os.OpenFile(state+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := collector.LockCheckpoint(state)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("lock checkpoint: %w", err)
-	}
 	latest := now.Add(-5 * time.Minute).UTC()
 	cursor := latest.Add(-time.Hour)
 	if data, err := os.ReadFile(state); err == nil {
@@ -211,7 +137,7 @@ func CollectWindow(ctx context.Context, c Connector, state string, now time.Time
 	if err != nil {
 		return err
 	}
-	if err := saveCheckpoint(state, until); err != nil {
+	if err := collector.SaveCheckpoint(state, until); err != nil {
 		return err
 	}
 	log.Printf("Entra window delivered %d records through %s", count, until.Format(time.RFC3339))

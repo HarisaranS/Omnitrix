@@ -44,7 +44,7 @@ jobs:
             -c "CREATE ROLE omnitrix_app LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-app-password'" \
             -c "CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-archive-password'" \
             -c "CREATE DATABASE omnitrix_restore"
-          psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql
+          psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql
       - name: Test intake, OIDC, archive, response, Copilot, compliance and tenant boundaries
         run: go test -race -count=1 -p 1 ./...
       - name: Install PostgreSQL 16 backup clients
@@ -79,6 +79,7 @@ jobs:
           npm --prefix web ci
           npm --prefix web run build
           go build -trimpath -o "$RUNNER_TEMP/omnitrix" ./cmd/omnitrix
+          go build -trimpath -o "$RUNNER_TEMP/cloudtrail-connector" ./cmd/cloudtrail-connector
           go build -trimpath -o "$RUNNER_TEMP/entra-connector" ./cmd/entra-connector
           go build -trimpath -o "$RUNNER_TEMP/audit-archive" ./cmd/audit-archive
       - name: Check dependencies
@@ -88,6 +89,7 @@ jobs:
       - name: Test analyst workflow in Chromium
         env:
           OMNITRIX_BINARY: ${{ runner.temp }}/omnitrix
+          OMNITRIX_CLOUDTRAIL_BINARY: ${{ runner.temp }}/cloudtrail-connector
         run: |
           cd web
           npx playwright install --with-deps chromium

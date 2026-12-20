@@ -14,6 +14,11 @@ type sourceHealth struct {
 	Source         string     `json:"source"`
 	Status         string     `json:"status"`
 	StaleMinutes   int        `json:"stale_after_minutes"`
+	RunState       *string    `json:"run_state,omitempty"`
+	ErrorCode      *string    `json:"error_code,omitempty"`
+	Attempt        *int       `json:"attempt,omitempty"`
+	ReportedAt     *time.Time `json:"reported_at,omitempty"`
+	LastSuccessAt  *time.Time `json:"last_success_at,omitempty"`
 	LastReceivedAt *time.Time `json:"last_received_at,omitempty"`
 }
 
@@ -52,12 +57,14 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT latest.received_at
+		rows, err := tx.Query(ctx, `SELECT latest.received_at, health.state, health.error_code, health.attempt, health.reported_at, health.last_success_at
 			FROM unnest($2::text[]) WITH ORDINALITY AS configured(source,pos)
 			LEFT JOIN LATERAL (
 				SELECT received_at FROM omnitrix.events WHERE tenant=$1 AND source=configured.source
 				ORDER BY received_at DESC,id DESC LIMIT 1
-			) AS latest ON true ORDER BY configured.pos`, p.Tenant, sources)
+			) AS latest ON true
+			LEFT JOIN omnitrix.collector_health AS health ON health.tenant=$1 AND health.source=configured.source
+			ORDER BY configured.pos`, p.Tenant, sources)
 		if err != nil {
 			return err
 		}
@@ -65,7 +72,7 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 		for i := start; rows.Next(); i++ {
 			policy := policies[i]
 			item := sourceHealth{Source: policy.Source, StaleMinutes: policy.StaleMinutes, Status: "waiting"}
-			if err := rows.Scan(&item.LastReceivedAt); err != nil {
+			if err := rows.Scan(&item.LastReceivedAt, &item.RunState, &item.ErrorCode, &item.Attempt, &item.ReportedAt, &item.LastSuccessAt); err != nil {
 				return err
 			}
 			if item.LastReceivedAt != nil {

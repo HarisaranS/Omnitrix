@@ -4,10 +4,10 @@ Two application replicas can share one PostgreSQL primary. Caddy checks each rep
 
 ## Upgrade
 
-Apply the identity schema after migration 006. Drain old instances during the upgrade. Browser sessions created by the earlier in-memory implementation require one fresh sign-in.
+Apply the identity and collector health schemas after migration 006. Drain old instances during the upgrade. Browser sessions created by the earlier in-memory implementation require one fresh sign-in.
 
 ```sh
-psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/007_identity_failover.sql
+psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/007_identity_failover.sql -f db/008_collector_health.sql
 ```
 
 Configure all API replicas with the same issuer, client ID, shared database, tenant access configuration, and public HTTPS origin. A sign-in can start on one replica and complete on another. Callback state is consumed once. A replica failure after state consumption but before session creation requires restarting sign-in. Sessions use opaque cookies with database-stored digests. The backup and restore drill excludes ephemeral sign-in state and sessions so restored instances require a fresh sign-in.

@@ -8,16 +8,19 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
+import { testCloudTrail } from "./cloudtrail.mjs";
 
 const database = process.env.OMNITRIX_TEST_DATABASE;
 const binary = process.env.OMNITRIX_BINARY;
-assert(database && binary, "Set OMNITRIX_TEST_DATABASE and OMNITRIX_BINARY before running the browser flow.");
+const cloudTrailBinary = process.env.OMNITRIX_CLOUDTRAIL_BINARY;
+assert(database && binary && cloudTrailBinary, "Set OMNITRIX_TEST_DATABASE, OMNITRIX_BINARY and OMNITRIX_CLOUDTRAIL_BINARY.");
 
 const temp = await mkdtemp(join(tmpdir(), "omnitrix-browser-"));
 const suffix = randomBytes(6).toString("hex");
 const tenant = "blue-" + suffix;
 const otherTenant = "green-" + suffix;
 const token = randomBytes(32).toString("hex");
+const cloudTrailToken = randomBytes(32).toString("hex");
 const secret = randomBytes(32).toString("hex");
 const config = join(temp, "config.json");
 
@@ -25,7 +28,10 @@ let browser, app;
 try {
   await writeFile(config, JSON.stringify({
     tenants: [tenant, otherTenant],
-    collectors: [{ tenant, source: "browser-fixture", sha256: createHash("sha256").update(token).digest("hex") }],
+    collectors: [
+      { tenant, source: "browser-fixture", sha256: createHash("sha256").update(token).digest("hex") },
+      { tenant, source: "aws-cloudtrail", sha256: createHash("sha256").update(cloudTrailToken).digest("hex") },
+    ],
     memberships: [
       { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, response_scopes: ["response:request", "response:review"] },
       { subject: "browser-reviewer", tenant, role: "analyst", response_scopes: ["response:review"] },
@@ -200,6 +206,8 @@ try {
   await delegated.getByRole("button", { name: /Sign-in fixture/ }).click();
   await delegated.getByRole("heading", { name: "browser-event" }).waitFor();
   assert.equal(await delegated.getByRole("button", { name: "View alert" }).count(), 0);
+  await page.getByLabel("Workspace").selectOption(tenant);
+  await testCloudTrail({ binary: cloudTrailBinary, temp, url, token: cloudTrailToken, page, otherTenant });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, and scoped delegation");
 } finally {

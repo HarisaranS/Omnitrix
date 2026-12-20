@@ -77,6 +77,7 @@ func (s server) routes(static http.Handler) http.Handler {
 		reply(w, http.StatusOK, map[string]string{"status": "ready"})
 	})
 	mux.HandleFunc("POST /api/v1/ingest/events", s.ingest)
+	mux.HandleFunc("POST /api/v1/ingest/status", s.reportCollectorStatus)
 	mux.HandleFunc("GET /api/v1/session", s.session)
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts", s.authorize(s.alerts, alertsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}", s.authorize(s.alert, alertsRead, eventsRead))
@@ -233,15 +234,23 @@ func readJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool
 	return true
 }
 
-func (s server) ingest(w http.ResponseWriter, r *http.Request) {
+func (s server) collectorCredential(w http.ResponseWriter, r *http.Request) (collector, bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || len(token) < 32 || len(token) > 256 || len(r.Header.Values("Authorization")) != 1 {
 		problem(w, http.StatusUnauthorized, "Invalid collector credential.")
-		return
+		return collector{}, false
 	}
-	collector, ok := s.config.byDigest[sha256.Sum256([]byte(token))]
+	credential, ok := s.config.byDigest[sha256.Sum256([]byte(token))]
 	if !ok {
 		problem(w, http.StatusUnauthorized, "Invalid collector credential.")
+		return collector{}, false
+	}
+	return credential, true
+}
+
+func (s server) ingest(w http.ResponseWriter, r *http.Request) {
+	credential, ok := s.collectorCredential(w, r)
+	if !ok {
 		return
 	}
 	var input struct {
@@ -254,7 +263,7 @@ func (s server) ingest(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "Send between 1 and 100 records per batch.")
 		return
 	}
-	results, err := s.db.ingest(r.Context(), collector, input.Records)
+	results, err := s.db.ingest(r.Context(), credential, input.Records)
 	if errors.Is(err, errBacklog) {
 		w.Header().Set("Retry-After", "5")
 		problem(w, http.StatusServiceUnavailable, "Tenant backlog is full. Retry the batch.")
