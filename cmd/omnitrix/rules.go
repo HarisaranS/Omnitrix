@@ -28,33 +28,34 @@ import (
 )
 
 type normalizedEvent struct {
-	SentinelAlert     *sentinel.AlertEvidence `json:"sentinel_alert,omitempty"`
-	QRadar            *qradar.Evidence        `json:"qradar_offense,omitempty"`
-	VisionOne         *visionone.Evidence     `json:"vision_one_alert,omitempty"`
-	CortexXDR         *cortexxdr.Evidence     `json:"cortex_xdr_issue,omitempty"`
-	SentinelOne       *sentinelone.Evidence   `json:"sentinelone_threat,omitempty"`
-	Falcon            *falcon.Evidence        `json:"falcon_alert,omitempty"`
-	Sentinel          *sentinel.Evidence      `json:"sentinel_incident,omitempty"`
-	CEF               *cef.Evidence           `json:"cef,omitempty"`
-	OktaOrg           string                  `json:"okta_org,omitempty"`
-	WorkspaceCustomer string                  `json:"workspace_customer_id,omitempty"`
-	M365Tenant        string                  `json:"m365_tenant_id,omitempty"`
-	SchemaVersion     string                  `json:"schema_version"`
-	Time              int64                   `json:"time"`
-	ClassUID          int                     `json:"class_uid"`
-	ActivityID        *int                    `json:"activity_id"`
-	StatusID          *int                    `json:"status_id"`
-	Actor             string                  `json:"actor,omitempty"`
-	Message           string                  `json:"message,omitempty"`
-	Endpoint          *defender.Evidence      `json:"endpoint,omitempty"`
-	Firewall          *firewall.Evidence      `json:"firewall,omitempty"`
-	DNS               *dnslog.Evidence        `json:"dns,omitempty"`
-	EmailGateway      *emailgateway.Evidence  `json:"email_gateway,omitempty"`
+	SentinelOneCloud  *sentinelone.CloudEvidence `json:"sentinelone_cloud_alert,omitempty"`
+	SentinelAlert     *sentinel.AlertEvidence    `json:"sentinel_alert,omitempty"`
+	QRadar            *qradar.Evidence           `json:"qradar_offense,omitempty"`
+	VisionOne         *visionone.Evidence        `json:"vision_one_alert,omitempty"`
+	CortexXDR         *cortexxdr.Evidence        `json:"cortex_xdr_issue,omitempty"`
+	SentinelOne       *sentinelone.Evidence      `json:"sentinelone_threat,omitempty"`
+	Falcon            *falcon.Evidence           `json:"falcon_alert,omitempty"`
+	Sentinel          *sentinel.Evidence         `json:"sentinel_incident,omitempty"`
+	CEF               *cef.Evidence              `json:"cef,omitempty"`
+	OktaOrg           string                     `json:"okta_org,omitempty"`
+	WorkspaceCustomer string                     `json:"workspace_customer_id,omitempty"`
+	M365Tenant        string                     `json:"m365_tenant_id,omitempty"`
+	SchemaVersion     string                     `json:"schema_version"`
+	Time              int64                      `json:"time"`
+	ClassUID          int                        `json:"class_uid"`
+	ActivityID        *int                       `json:"activity_id"`
+	StatusID          *int                       `json:"status_id"`
+	Actor             string                     `json:"actor,omitempty"`
+	Message           string                     `json:"message,omitempty"`
+	Endpoint          *defender.Evidence         `json:"endpoint,omitempty"`
+	Firewall          *firewall.Evidence         `json:"firewall,omitempty"`
+	DNS               *dnslog.Evidence           `json:"dns,omitempty"`
+	EmailGateway      *emailgateway.Evidence     `json:"email_gateway,omitempty"`
 }
 
 func (event normalizedEvent) valid() bool {
 	findings := 0
-	for _, present := range []bool{event.Endpoint != nil, event.Sentinel != nil, event.Falcon != nil, event.SentinelOne != nil, event.CortexXDR != nil, event.VisionOne != nil, event.QRadar != nil, event.SentinelAlert != nil} {
+	for _, present := range []bool{event.Endpoint != nil, event.Sentinel != nil, event.Falcon != nil, event.SentinelOne != nil, event.CortexXDR != nil, event.VisionOne != nil, event.QRadar != nil, event.SentinelAlert != nil, event.SentinelOneCloud != nil} {
 		if present {
 			findings++
 		}
@@ -72,6 +73,10 @@ func (event normalizedEvent) valid() bool {
 	}
 	if event.CortexXDR != nil && (!event.CortexXDR.Valid() || event.Time != event.CortexXDR.Updated ||
 		event.ActivityID == nil || *event.ActivityID != event.CortexXDR.Activity() || event.StatusID == nil || *event.StatusID != 0) {
+		return false
+	}
+	if event.SentinelOneCloud != nil && (!event.SentinelOneCloud.Valid() || event.Time != event.SentinelOneCloud.Updated.UnixMilli() ||
+		event.ActivityID == nil || *event.ActivityID != event.SentinelOneCloud.Activity() || event.StatusID == nil || *event.StatusID != 0) {
 		return false
 	}
 	if event.SentinelOne != nil && (!event.SentinelOne.Valid() || event.Time != event.SentinelOne.Updated.UnixMilli() ||
@@ -169,7 +174,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	if !uuidPattern.MatchString(parsed.ID) || strings.TrimSpace(parsed.Title) == "" || len(parsed.Title) > 200 ||
 		strings.ContainsRune(parsed.Title, 0) || version < 1 || version > 2147483647 ||
 		(parsed.Source.Category != "authentication" && parsed.Source.Category != "endpoint_alert" &&
-			parsed.Source.Category != "firewall_traffic" && parsed.Source.Category != "dns_policy" && parsed.Source.Category != "email_gateway" && parsed.Source.Category != "sentinel_incident" && parsed.Source.Category != "sentinel_alert" && parsed.Source.Category != "falcon_alert" && parsed.Source.Category != "sentinelone_threat" && parsed.Source.Category != "cortex_xdr_issue" && parsed.Source.Category != "vision_one_alert" && parsed.Source.Category != "qradar_offense") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
+			parsed.Source.Category != "firewall_traffic" && parsed.Source.Category != "dns_policy" && parsed.Source.Category != "email_gateway" && parsed.Source.Category != "sentinel_incident" && parsed.Source.Category != "sentinel_alert" && parsed.Source.Category != "falcon_alert" && parsed.Source.Category != "sentinelone_threat" && parsed.Source.Category != "sentinelone_cloud_alert" && parsed.Source.Category != "cortex_xdr_issue" && parsed.Source.Category != "vision_one_alert" && parsed.Source.Category != "qradar_offense") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
 		return parsed, errors.New("invalid or unsupported rule metadata, logsource or condition")
 	}
 	switch parsed.Level {
@@ -179,7 +184,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	}
 	expectedClass := 3002
 	switch parsed.Source.Category {
-	case "endpoint_alert", "sentinel_incident", "sentinel_alert", "falcon_alert", "sentinelone_threat", "cortex_xdr_issue", "vision_one_alert", "qradar_offense":
+	case "endpoint_alert", "sentinel_incident", "sentinel_alert", "falcon_alert", "sentinelone_threat", "sentinelone_cloud_alert", "cortex_xdr_issue", "vision_one_alert", "qradar_offense":
 		expectedClass = defender.FindingClass
 	case "firewall_traffic":
 		expectedClass = firewall.NetworkClass
@@ -258,6 +263,10 @@ func (rule rule) matches(event normalizedEvent) bool {
 			}
 		case "cortex_xdr_issue":
 			if event.CortexXDR == nil {
+				return false
+			}
+		case "sentinelone_cloud_alert":
+			if event.SentinelOneCloud == nil {
 				return false
 			}
 		case "sentinelone_threat":

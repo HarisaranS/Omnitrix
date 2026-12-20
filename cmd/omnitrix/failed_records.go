@@ -163,6 +163,7 @@ func (s server) replayFailedRecord(w http.ResponseWriter, r *http.Request, p ses
 			cred.SentinelWorkspace = policies[index].SentinelWorkspace
 			cred.FalconCID = policies[index].FalconCID
 			cred.SentinelOneAccount = policies[index].SentinelOneAccount
+			cred.SentinelOneCloudSite = policies[index].SentinelOneCloudSite
 			cred.CortexXDRHost = policies[index].CortexXDRHost
 			cred.VisionOneAccount = policies[index].VisionOneAccount
 			cred.QRadarAccount = policies[index].QRadarAccount

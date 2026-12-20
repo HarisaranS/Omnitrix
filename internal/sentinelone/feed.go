@@ -144,17 +144,17 @@ func responseError(status int, retryAfter string) collector.PollFailure {
 	}
 }
 
-type page struct {
-	Data       []threat
+type page[T any] struct {
+	Data       []T
 	Errors     []json.RawMessage
 	Pagination *struct {
 		NextCursor string
 	}
 }
 
-func (c Connector) fetch(ctx context.Context, q url.Values) (page, error) {
-	var result page
-	target := c.Origin.ResolveReference(&url.URL{Path: threatsPath, RawQuery: q.Encode()})
+func fetchPage[T any](ctx context.Context, c Connector, path string, q url.Values) (page[T], error) {
+	var result page[T]
+	target := c.Origin.ResolveReference(&url.URL{Path: path, RawQuery: q.Encode()})
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return result, collector.PollFailure{Code: "sentinelone_response"}
@@ -189,9 +189,15 @@ func (c Connector) poll(ctx context.Context, from, to time.Time) error {
 		"accountIds": {c.AccountID}, "updatedAt__gte": {from.Format(time.RFC3339)}, "updatedAt__lte": {to.Format(time.RFC3339)},
 		"limit": {strconv.Itoa(pageSize)},
 	}
+	return pollPages(ctx, c, threatsPath, q, c.record, func(e Evidence) bool {
+		return !e.Updated.Before(from) && !e.Updated.After(to)
+	})
+}
+
+func pollPages[T, E any](ctx context.Context, c Connector, path string, q url.Values, normalize func(T) (collector.Record[E], error), inWindow func(E) bool) error {
 	seen := map[string]bool{}
 	for range 500 {
-		p, err := c.fetch(ctx, q)
+		p, err := fetchPage[T](ctx, c, path, q)
 		if err != nil {
 			return err
 		}
@@ -199,13 +205,13 @@ func (c Connector) poll(ctx context.Context, from, to time.Time) error {
 		if next != "" && seen[next] {
 			break
 		}
-		records := make([]collector.Record[Evidence], 0, len(p.Data))
+		records := make([]collector.Record[E], 0, len(p.Data))
 		for _, item := range p.Data {
-			record, err := c.record(item)
+			record, err := normalize(item)
 			if err != nil {
 				return err
 			}
-			if !record.Raw.Updated.Before(from) && !record.Raw.Updated.After(to) {
+			if inWindow(record.Raw) {
 				records = append(records, record)
 			}
 		}

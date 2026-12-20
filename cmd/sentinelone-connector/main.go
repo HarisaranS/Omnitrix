@@ -33,8 +33,16 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return sentinelone.Collect(ctx, sentinelone.Connector{API: client, Intake: client, Origin: origin, IntakeURL: target,
-		AccountID: accountID, APIToken: apiToken, IntakeToken: token}, dir, time.Now())
+	c := sentinelone.Connector{API: client, Intake: client, Origin: origin, IntakeURL: target,
+		AccountID: accountID, APIToken: apiToken, IntakeToken: token}
+	switch os.Getenv("SENTINELONE_FEED") {
+	case "", "threats":
+		return sentinelone.Collect(ctx, c, dir, time.Now())
+	case "cloud":
+		return sentinelone.CollectCloud(ctx, c, os.Getenv("SENTINELONE_SITE_ID"), dir, time.Now())
+	default:
+		return errors.New("SENTINELONE_FEED must be threats or cloud")
+	}
 }
 func main() {
 	if err := run(); err != nil {

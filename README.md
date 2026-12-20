@@ -128,7 +128,7 @@ The [Trend Micro Vision One connector](deploy/VISION-ONE.md) imports business-bo
 
 The [Cortex XDR connector](deploy/CORTEX-XDR.md) imports tenant-bound Cortex XDR 5.x issues as OCSF-based findings.
 
-The [SentinelOne connector](deploy/SENTINELONE.md) imports account-bound endpoint threats as OCSF-based findings.
+The [SentinelOne connector](deploy/SENTINELONE.md) imports endpoint threats and site-bound Cloud Detection alerts as OCSF-based findings.
 
 The [CrowdStrike Falcon connector](deploy/FALCON.md) imports tenant-bound Falcon alerts as OCSF-based findings.
 

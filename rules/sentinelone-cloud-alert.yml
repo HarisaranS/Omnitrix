@@ -1,0 +1,9 @@
+title: SentinelOne Cloud Detection alert
+id: de161ae6-db61-4bc1-9a2c-26017e60bb23
+logsource:
+  category: sentinelone_cloud_alert
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

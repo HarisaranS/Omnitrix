@@ -32,35 +32,37 @@ var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type collector struct {
-	Tenant             string `json:"tenant"`
-	Source             string `json:"source"`
-	Digest             string `json:"sha256"`
-	StaleMinutes       int    `json:"stale_after_minutes,omitempty"`
-	DefenderTenant     string `json:"defender_tenant_id,omitempty"`
-	M365Tenant         string `json:"m365_tenant_id,omitempty"`
-	WorkspaceCustomer  string `json:"workspace_customer_id,omitempty"`
-	OktaOrg            string `json:"okta_org,omitempty"`
-	SentinelWorkspace  string `json:"sentinel_workspace,omitempty"`
-	FalconCID          string `json:"falcon_cid,omitempty"`
-	SentinelOneAccount string `json:"sentinelone_account_id,omitempty"`
-	CortexXDRHost      string `json:"cortex_xdr_host,omitempty"`
-	VisionOneAccount   string `json:"vision_one_account,omitempty"`
-	QRadarAccount      string `json:"qradar_account,omitempty"`
+	Tenant               string `json:"tenant"`
+	Source               string `json:"source"`
+	Digest               string `json:"sha256"`
+	StaleMinutes         int    `json:"stale_after_minutes,omitempty"`
+	DefenderTenant       string `json:"defender_tenant_id,omitempty"`
+	M365Tenant           string `json:"m365_tenant_id,omitempty"`
+	WorkspaceCustomer    string `json:"workspace_customer_id,omitempty"`
+	OktaOrg              string `json:"okta_org,omitempty"`
+	SentinelWorkspace    string `json:"sentinel_workspace,omitempty"`
+	FalconCID            string `json:"falcon_cid,omitempty"`
+	SentinelOneAccount   string `json:"sentinelone_account_id,omitempty"`
+	SentinelOneCloudSite string `json:"sentinelone_cloud_site_id,omitempty"`
+	CortexXDRHost        string `json:"cortex_xdr_host,omitempty"`
+	VisionOneAccount     string `json:"vision_one_account,omitempty"`
+	QRadarAccount        string `json:"qradar_account,omitempty"`
 }
 
 type sourcePolicy struct {
-	Source             string
-	StaleMinutes       int
-	DefenderTenant     string
-	M365Tenant         string
-	WorkspaceCustomer  string
-	OktaOrg            string
-	SentinelWorkspace  string
-	FalconCID          string
-	SentinelOneAccount string
-	CortexXDRHost      string
-	VisionOneAccount   string
-	QRadarAccount      string
+	Source               string
+	StaleMinutes         int
+	DefenderTenant       string
+	M365Tenant           string
+	WorkspaceCustomer    string
+	OktaOrg              string
+	SentinelWorkspace    string
+	FalconCID            string
+	SentinelOneAccount   string
+	SentinelOneCloudSite string
+	CortexXDRHost        string
+	VisionOneAccount     string
+	QRadarAccount        string
 }
 
 type membership struct {
@@ -218,10 +220,13 @@ func parseConfig(data []byte) (configuration, error) {
 				return cfg, errors.New("QRadar collectors require a single valid console and domain binding")
 			}
 		}
+		if entry.SentinelOneCloudSite != "" && (entry.SentinelOneAccount == "" || !sentinelone.ID.MatchString(entry.SentinelOneCloudSite)) {
+			return cfg, errors.New("SentinelOne Cloud Detection collectors require an account and site binding")
+		}
 		sourceKey := [2]string{entry.Tenant, entry.Source}
 		binding := sourcePolicy{DefenderTenant: entry.DefenderTenant, M365Tenant: entry.M365Tenant,
 			WorkspaceCustomer: entry.WorkspaceCustomer, OktaOrg: entry.OktaOrg, SentinelWorkspace: entry.SentinelWorkspace,
-			FalconCID: entry.FalconCID, SentinelOneAccount: entry.SentinelOneAccount, CortexXDRHost: entry.CortexXDRHost,
+			FalconCID: entry.FalconCID, SentinelOneAccount: entry.SentinelOneAccount, SentinelOneCloudSite: entry.SentinelOneCloudSite, CortexXDRHost: entry.CortexXDRHost,
 			VisionOneAccount: entry.VisionOneAccount, QRadarAccount: entry.QRadarAccount}
 		if previous, exists := bindings[sourceKey]; exists && previous != binding {
 			return cfg, errors.New("collector credentials for the same source must share their provider tenant binding")
