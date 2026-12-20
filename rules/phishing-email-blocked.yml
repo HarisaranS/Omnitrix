@@ -1,0 +1,11 @@
+title: Phishing email blocked
+id: 5870500e-ed97-4a51-b880-bdc7e9342297
+logsource:
+  category: email_gateway
+detection:
+  selection:
+    class_uid: 4009
+    activity_id: 3
+    status_id: 2
+  condition: selection
+level: medium

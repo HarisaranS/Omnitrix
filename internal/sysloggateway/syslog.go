@@ -11,6 +11,7 @@ import (
 
 	"github.com/HarisaranS/Omnitrix/internal/collector"
 	"github.com/HarisaranS/Omnitrix/internal/dnslog"
+	"github.com/HarisaranS/Omnitrix/internal/emailgateway"
 	"github.com/HarisaranS/Omnitrix/internal/firewall"
 	"github.com/HarisaranS/Omnitrix/internal/sshlog"
 )
@@ -170,6 +171,15 @@ func normalize(frame []byte, received time.Time) (record, error) {
 			normalized["status_id"] = dnslog.BlockedStatus
 			normalized["message"] = "BIND DNS query blocked: " + dns.Query + " (" + dns.PolicyAction + ")"
 			normalized["dns"] = dns
+		}
+	}
+	if bytes.EqualFold(parts[3], []byte("fortimail")) {
+		if email, ok := emailgateway.ParseFortiMail(string(body)); ok {
+			normalized["class_uid"] = emailgateway.EmailClass
+			normalized["activity_id"] = emailgateway.ScanActivity
+			normalized["status_id"] = emailgateway.BlockedStatus
+			normalized["message"] = "FortiMail phishing email rejected · " + email.SessionID
+			normalized["email_gateway"] = email
 		}
 	}
 	return record{Normalized: normalized, Raw: raw}, nil

@@ -182,8 +182,16 @@ func TestSyslogGatewayOutage(t *testing.T) {
 	send(addressB, named+dnsB, 1)
 	send(addressB, named+strings.Replace(dnsB, " DROP ", " PASSTHRU ", 1), 1)
 	send(addressB, named+strings.Replace(dnsB, "#53201", "#99999", 1), 1)
+	const fortimail = "<30>1 - mx fortimail - - - "
+	const mailA = `type=statistics session_id="mail-a" classifier="0x33" disposition="0x04"`
+	const mailB = `type=statistics session_id="mail-b" classifier="0x33" disposition="0x4"`
+	send(addressA, fortimail+mailA, 2)
+	send(addressA, fortimail+strings.Replace(mailA, "0x04", "0x80000", 1), 1)
+	send(addressB, fortimail+mailB, 1)
+	send(addressB, fortimail+strings.Replace(mailB, "0x33", "0x17", 1), 1)
+	send(addressB, fortimail+mailB+` disposition="0x80000"`, 1)
 	wait("both disk queues with the upstream connection down", func() bool {
-		return pending(dirA) == 11 && pending(dirB) == 8 && unavailableRequests.Load() > 0
+		return pending(dirA) == 14 && pending(dirB) == 11 && unavailableRequests.Load() > 0
 	})
 	if count(a) != 0 || count(b) != 0 {
 		t.Fatal("events reached the database during outage")
@@ -197,7 +205,7 @@ func TestSyslogGatewayOutage(t *testing.T) {
 	_, stopA = start(dirA, tokenA)
 	outage.Store(false)
 	wait("durably acknowledged queues", func() bool { return pending(dirA) == 0 && pending(dirB) == 0 })
-	if !dropped.Load() || count(a) != 11 || count(b) != 8 {
+	if !dropped.Load() || count(a) != 14 || count(b) != 11 {
 		t.Fatal("recovery must survive a lost acknowledgement without loss or duplication")
 	}
 	rules, err := loadRules("../../rules")
@@ -205,28 +213,31 @@ func TestSyslogGatewayOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, fixture := range []struct {
-		tenant, sourceIP, query  string
-		events, ssh, denied, dns int
-	}{{a, "192.0.2.10", "blocked-a.example", 11, 3, 2, 2}, {b, "2001:db8::10", "blocked-b.example", 8, 2, 1, 1}} {
+		tenant, sourceIP, query, session string
+		events, ssh, denied, dns, email  int
+	}{{a, "192.0.2.10", "blocked-a.example", "mail-a", 14, 3, 2, 2, 2},
+		{b, "2001:db8::10", "blocked-b.example", "mail-b", 11, 2, 1, 1, 1}} {
 		n, err := app.db.process(ctx, fixture.tenant, rules)
 		if err != nil || n != fixture.events {
 			t.Fatalf("processed %d, expected %d: %v", n, fixture.events, err)
 		}
 		err = app.db.transaction(ctx, fixture.tenant, func(tx pgx.Tx) error {
-			var total, ssh, denied, dns int
+			var total, ssh, denied, dns, email int
 			if err := tx.QueryRow(ctx, `SELECT count(*),
 				count(*) FILTER (WHERE a.title='Failed sign-in' AND e.normalized->>'actor'='demo'),
 				count(*) FILTER (WHERE a.title='Firewall traffic denied' AND e.normalized->'firewall'->>'src_ip'=$1
 					AND e.normalized->'firewall'->>'action'='deny' AND convert_from(e.raw,'UTF8') LIKE '%fortigate%'),
 				count(*) FILTER (WHERE a.title='DNS query blocked' AND e.normalized->'dns'->>'query'=$2
-					AND convert_from(e.raw,'UTF8') LIKE '%rpz QNAME%')
+					AND convert_from(e.raw,'UTF8') LIKE '%rpz QNAME%'),
+				count(*) FILTER (WHERE a.title='Phishing email blocked' AND e.normalized->'email_gateway'->>'session_id'=$3
+					AND convert_from(e.raw,'UTF8') LIKE '%fortimail%')
 				FROM omnitrix.alerts a JOIN omnitrix.events e ON (a.tenant,a.event_id)=(e.tenant,e.id)
-				WHERE e.source='syslog-edge'`, fixture.sourceIP, fixture.query).Scan(&total, &ssh, &denied, &dns); err != nil {
+				WHERE e.source='syslog-edge'`, fixture.sourceIP, fixture.query, fixture.session).Scan(&total, &ssh, &denied, &dns, &email); err != nil {
 				return err
 			}
-			if total != fixture.ssh+fixture.denied+fixture.dns || ssh != fixture.ssh || denied != fixture.denied || dns != fixture.dns {
-				return fmt.Errorf("unexpected alerts: %d total, %d SSH, %d firewall and %d DNS; expected %d SSH, %d firewall and %d DNS",
-					total, ssh, denied, dns, fixture.ssh, fixture.denied, fixture.dns)
+			if total != fixture.ssh+fixture.denied+fixture.dns+fixture.email || ssh != fixture.ssh || denied != fixture.denied || dns != fixture.dns || email != fixture.email {
+				return fmt.Errorf("unexpected alerts: %d total, %d SSH, %d firewall, %d DNS and %d email; expected %d SSH, %d firewall, %d DNS and %d email",
+					total, ssh, denied, dns, email, fixture.ssh, fixture.denied, fixture.dns, fixture.email)
 			}
 			return nil
 		})

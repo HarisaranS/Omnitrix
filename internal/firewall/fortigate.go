@@ -1,9 +1,9 @@
 package firewall
 
 import (
+	"github.com/HarisaranS/Omnitrix/internal/logfmtfields"
 	"net/netip"
 	"strconv"
-	"strings"
 )
 
 const (
@@ -89,7 +89,7 @@ func unsigned[T ~uint16 | ~uint32](values map[string]string, key string, bits in
 
 // ParseFortiGate recognizes the FortiOS default key-value TRAFFIC format.
 func ParseFortiGate(body string) (Evidence, bool) {
-	fields, ok := trafficFields(body)
+	fields, ok := logfmtfields.Parse(body, "type", "subtype", "logid", "action", "srcip", "dstip", "srcport", "dstport", "proto", "policyid")
 	if !ok || fields["type"] != "traffic" || len(fields["logid"]) != 10 {
 		return Evidence{}, false
 	}
@@ -111,74 +111,4 @@ func ParseFortiGate(body string) (Evidence, bool) {
 		SourceIP: src.String(), DestinationIP: dst.String(), SourcePort: srcPort, DestinationPort: dstPort,
 		Protocol: uint8(proto), PolicyID: policy}
 	return result, sportOK && dportOK && policyOK && result.Valid()
-}
-
-func keyChar(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
-}
-
-func separator(c byte) bool { return c == ' ' || c == '\t' }
-
-// Keep only fields used for normalization. Still consume complete quoted
-// values so that text inside a message cannot impersonate a traffic field.
-func trafficFields(input string) (map[string]string, bool) {
-	values := make(map[string]string, 10)
-	for i := 0; i < len(input); {
-		if separator(input[i]) {
-			i++
-			continue
-		}
-		start := i
-		for i < len(input) && keyChar(input[i]) {
-			i++
-		}
-		if i == start || i == len(input) || input[i] != '=' {
-			return nil, false
-		}
-		key := input[start:i]
-		i++
-		if i == len(input) {
-			return nil, false
-		}
-		var value string
-		if input[i] == '"' {
-			var quoted strings.Builder
-			i++
-			for i < len(input) && input[i] != '"' {
-				if input[i] == '\\' && i+1 < len(input) && (input[i+1] == '\\' || input[i+1] == '"') {
-					i++
-				}
-				quoted.WriteByte(input[i])
-				i++
-			}
-			if i == len(input) {
-				return nil, false
-			}
-			i++
-			value = quoted.String()
-		} else {
-			start = i
-			for i < len(input) && !separator(input[i]) {
-				if input[i] <= ' ' || input[i] == '"' {
-					return nil, false
-				}
-				i++
-			}
-			if i == start {
-				return nil, false
-			}
-			value = input[start:i]
-		}
-		if i < len(input) && !separator(input[i]) {
-			return nil, false
-		}
-		switch key {
-		case "type", "subtype", "logid", "action", "srcip", "dstip", "srcport", "dstport", "proto", "policyid":
-			if _, duplicate := values[key]; duplicate {
-				return nil, false
-			}
-			values[key] = value
-		}
-	}
-	return values, true
 }

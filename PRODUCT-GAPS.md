@@ -7,7 +7,7 @@ The expanded product blueprint identifies the launch baseline in section 21.10, 
 | Capability | Omnitrix today | Remaining launch work |
 | --- | --- | --- |
 | Tenant administration | Guided team roles, managed connector credentials and secret references, and evidence-linked pipeline tests | Add automated identity provisioning and provider job deployment. |
-| Connector operations | Microsoft Entra, AWS CloudTrail, and Microsoft Defender for Endpoint connectors, Windows Security and Linux journald connectors, an outbound Syslog gateway for OpenSSH, FortiGate traffic, and BIND 9 DNS policy logs, authenticated batch intake, source freshness, lag and health history, missing-data alerts, and failed-record replay | Add high-throughput CloudTrail delivery and historical lag trends. |
+| Connector operations | Microsoft Entra, AWS CloudTrail, and Microsoft Defender for Endpoint connectors, Windows Security and Linux journald connectors, an outbound Syslog gateway for OpenSSH, FortiGate traffic, BIND 9 DNS policy logs, and FortiMail phishing rejects, authenticated batch intake, source freshness, lag and health history, missing-data alerts, and failed-record replay | Add high-throughput CloudTrail delivery and historical lag trends. |
 | Search and investigation | Tenant-scoped event search and an evidence-linked Defender, Entra, and CloudTrail timeline using verified device and identity aliases | Add entity graph pivots, query controls for large tenants, and measured latency under concurrent ingestion. |
 | Detection engineering | Repository rules and tenant-managed versions with historical previews, independent publication approval, and suppression | Add detection coverage reporting and richer cross-event conditions. |
 | Case handling and response | Case disposition, evidence references, audited assignments and handoffs, SLA deadlines, in-app and Slack escalation, Jira issue creation and two-way status and comment sync, approval-gated response with rollback, and a unified activity timeline | Add richer evidence collection workflows and additional ticketing providers. |
@@ -23,7 +23,7 @@ The expanded product blueprint identifies the launch baseline in section 21.10, 
 | Connector family | Shipped coverage | Remaining blueprint scope |
 | --- | --- | --- |
 | Cloud | AWS CloudTrail management-event polling | High-volume CloudTrail delivery, Azure activity logs, and Google Cloud audit logs |
-| Identity and collaboration | Microsoft Entra sign-in logs | Okta, Microsoft 365 audit, Google Workspace audit, and email gateways |
+| Identity and collaboration | Microsoft Entra sign-in logs and FortiMail phishing reject Syslog | Okta, Microsoft 365 audit, Google Workspace audit, and broader email gateway verdicts and vendor coverage |
 | Endpoint and operating system | Microsoft Defender for Endpoint alerts, Windows Security event 4625, and Linux journald OpenSSH messages | CrowdStrike, SentinelOne, and broader Windows and Linux event coverage |
 | Network | Outbound Syslog with OpenSSH, FortiGate traffic, and BIND 9 QNAME policy blocks | Additional firewall and resolver formats and broader DNS query telemetry |
 | Applications and existing platforms | Authenticated HTTPS batch intake for normalized custom events and case integrations with Slack and Jira | Native Splunk, Sentinel and QRadar intake, external SOAR connectors, and customer-operated connector deployment |
