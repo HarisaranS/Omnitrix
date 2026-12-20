@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 )
 
@@ -88,18 +87,6 @@ func SaveCheckpoint(path string, timestamp time.Time) error {
 	}
 	defer directory.Close()
 	return directory.Sync()
-}
-
-func LockCheckpoint(state string) (*os.File, error) {
-	lock, err := os.OpenFile(state+".lock", os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		lock.Close()
-		return nil, fmt.Errorf("lock checkpoint: %w", err)
-	}
-	return lock, nil
 }
 
 type Report struct {
