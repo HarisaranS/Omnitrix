@@ -1,0 +1,9 @@
+title: IBM QRadar SOAR incident
+id: 47ee3dbc-db13-4fab-b377-792f62763465
+logsource:
+  category: qradar_soar_incident
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

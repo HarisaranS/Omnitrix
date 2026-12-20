@@ -23,6 +23,7 @@ import (
 	"github.com/HarisaranS/Omnitrix/internal/falcon"
 	"github.com/HarisaranS/Omnitrix/internal/oktalog"
 	"github.com/HarisaranS/Omnitrix/internal/qradar"
+	"github.com/HarisaranS/Omnitrix/internal/qradarsoar"
 	"github.com/HarisaranS/Omnitrix/internal/sentinel"
 	"github.com/HarisaranS/Omnitrix/internal/sentinelone"
 	"github.com/HarisaranS/Omnitrix/internal/splunksoar"
@@ -51,6 +52,7 @@ type collector struct {
 	VisionOneAccount     string `json:"vision_one_account,omitempty"`
 	VisionOneOATCustomer string `json:"vision_one_oat_customer_id,omitempty"`
 	QRadarAccount        string `json:"qradar_account,omitempty"`
+	QRadarSOARAccount    string `json:"qradar_soar_account,omitempty"`
 	SplunkSOARAccount    string `json:"splunk_soar_account,omitempty"`
 }
 
@@ -70,6 +72,7 @@ type sourcePolicy struct {
 	VisionOneAccount     string
 	VisionOneOATCustomer string
 	QRadarAccount        string
+	QRadarSOARAccount    string
 	SplunkSOARAccount    string
 }
 
@@ -247,11 +250,19 @@ func parseConfig(data []byte) (configuration, error) {
 				return cfg, errors.New("Splunk SOAR collectors require a single valid origin and tenant binding")
 			}
 		}
+		if entry.QRadarSOARAccount != "" {
+			_, _, ok := qradarsoar.Scope(entry.QRadarSOARAccount)
+			if !ok || entry.DefenderTenant != "" || entry.M365Tenant != "" || entry.WorkspaceCustomer != "" || entry.OktaOrg != "" ||
+				entry.SentinelWorkspace != "" || entry.FalconCID != "" || entry.SentinelOneAccount != "" || entry.CortexXDRHost != "" ||
+				entry.VisionOneAccount != "" || entry.QRadarAccount != "" || entry.CortexXSOARHost != "" || entry.SplunkSOARAccount != "" {
+				return cfg, errors.New("QRadar SOAR collectors require a single valid origin and organization binding")
+			}
+		}
 		sourceKey := [2]string{entry.Tenant, entry.Source}
 		binding := sourcePolicy{DefenderTenant: entry.DefenderTenant, M365Tenant: entry.M365Tenant,
 			WorkspaceCustomer: entry.WorkspaceCustomer, OktaOrg: entry.OktaOrg, SentinelWorkspace: entry.SentinelWorkspace,
 			FalconCID: entry.FalconCID, SentinelOneAccount: entry.SentinelOneAccount, SentinelOneCloudSite: entry.SentinelOneCloudSite, CortexXDRHost: entry.CortexXDRHost, CortexXSOARHost: entry.CortexXSOARHost,
-			VisionOneAccount: entry.VisionOneAccount, VisionOneOATCustomer: entry.VisionOneOATCustomer, QRadarAccount: entry.QRadarAccount, SplunkSOARAccount: entry.SplunkSOARAccount}
+			VisionOneAccount: entry.VisionOneAccount, VisionOneOATCustomer: entry.VisionOneOATCustomer, QRadarAccount: entry.QRadarAccount, QRadarSOARAccount: entry.QRadarSOARAccount, SplunkSOARAccount: entry.SplunkSOARAccount}
 		if previous, exists := bindings[sourceKey]; exists && previous != binding {
 			return cfg, errors.New("collector credentials for the same source must share their provider tenant binding")
 		}

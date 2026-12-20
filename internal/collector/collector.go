@@ -108,6 +108,7 @@ func (r Report) Valid() bool {
 	switch r.ErrorCode {
 	case "qradar_access", "qradar_response", "qradar_unavailable", "qradar_throttled", "qradar_scope",
 		"vision_one_access", "vision_one_response", "vision_one_unavailable", "vision_one_throttled", "vision_one_scope",
+		"qradar_soar_access", "qradar_soar_response", "qradar_soar_unavailable", "qradar_soar_throttled", "qradar_soar_scope",
 		"splunk_soar_access", "splunk_soar_response", "splunk_soar_unavailable", "splunk_soar_throttled", "splunk_soar_scope",
 		"cortex_xsoar_access", "cortex_xsoar_response", "cortex_xsoar_unavailable", "cortex_xsoar_throttled", "cortex_xsoar_scope",
 		"cortex_xdr_access", "cortex_xdr_response", "cortex_xdr_unavailable", "cortex_xdr_throttled",

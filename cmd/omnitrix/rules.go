@@ -20,6 +20,7 @@ import (
 	"github.com/HarisaranS/Omnitrix/internal/firewall"
 	"github.com/HarisaranS/Omnitrix/internal/oktalog"
 	"github.com/HarisaranS/Omnitrix/internal/qradar"
+	"github.com/HarisaranS/Omnitrix/internal/qradarsoar"
 	"github.com/HarisaranS/Omnitrix/internal/sentinel"
 	"github.com/HarisaranS/Omnitrix/internal/sentinelone"
 	"github.com/HarisaranS/Omnitrix/internal/splunksoar"
@@ -30,6 +31,7 @@ import (
 )
 
 type normalizedEvent struct {
+	QRadarSOAR        *qradarsoar.Evidence       `json:"qradar_soar_incident,omitempty"`
 	SplunkSOAR        *splunksoar.Evidence       `json:"splunk_soar_container,omitempty"`
 	CortexXSOAR       *cortexxsoar.Evidence      `json:"cortex_xsoar_incident,omitempty"`
 	VisionOneOAT      *visionone.OATEvidence     `json:"vision_one_oat,omitempty"`
@@ -60,7 +62,7 @@ type normalizedEvent struct {
 
 func (event normalizedEvent) valid() bool {
 	findings := 0
-	for _, present := range []bool{event.Endpoint != nil, event.Sentinel != nil, event.Falcon != nil, event.SentinelOne != nil, event.CortexXDR != nil, event.VisionOne != nil, event.QRadar != nil, event.SentinelAlert != nil, event.SentinelOneCloud != nil, event.VisionOneOAT != nil, event.CortexXSOAR != nil, event.SplunkSOAR != nil} {
+	for _, present := range []bool{event.Endpoint != nil, event.Sentinel != nil, event.Falcon != nil, event.SentinelOne != nil, event.CortexXDR != nil, event.VisionOne != nil, event.QRadar != nil, event.SentinelAlert != nil, event.SentinelOneCloud != nil, event.VisionOneOAT != nil, event.CortexXSOAR != nil, event.SplunkSOAR != nil, event.QRadarSOAR != nil} {
 		if present {
 			findings++
 		}
@@ -78,6 +80,10 @@ func (event normalizedEvent) valid() bool {
 	}
 	if event.VisionOne != nil && (!event.VisionOne.Valid() || event.Time != event.VisionOne.Updated.UnixMilli() ||
 		event.ActivityID == nil || *event.ActivityID != event.VisionOne.Activity() || event.StatusID == nil || *event.StatusID != 0) {
+		return false
+	}
+	if event.QRadarSOAR != nil && (!event.QRadarSOAR.Valid() || event.Time != event.QRadarSOAR.Updated ||
+		event.ActivityID == nil || *event.ActivityID != event.QRadarSOAR.Activity() || event.StatusID == nil || *event.StatusID != 0) {
 		return false
 	}
 	if event.SplunkSOAR != nil && (!event.SplunkSOAR.Valid() || event.Time != event.SplunkSOAR.Updated.UnixMilli() ||
@@ -191,7 +197,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	if !uuidPattern.MatchString(parsed.ID) || strings.TrimSpace(parsed.Title) == "" || len(parsed.Title) > 200 ||
 		strings.ContainsRune(parsed.Title, 0) || version < 1 || version > 2147483647 ||
 		(parsed.Source.Category != "authentication" && parsed.Source.Category != "endpoint_alert" &&
-			parsed.Source.Category != "firewall_traffic" && parsed.Source.Category != "dns_policy" && parsed.Source.Category != "email_gateway" && parsed.Source.Category != "sentinel_incident" && parsed.Source.Category != "sentinel_alert" && parsed.Source.Category != "falcon_alert" && parsed.Source.Category != "sentinelone_threat" && parsed.Source.Category != "sentinelone_cloud_alert" && parsed.Source.Category != "cortex_xdr_issue" && parsed.Source.Category != "cortex_xsoar_incident" && parsed.Source.Category != "splunk_soar_container" && parsed.Source.Category != "vision_one_alert" && parsed.Source.Category != "vision_one_oat" && parsed.Source.Category != "qradar_offense") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
+			parsed.Source.Category != "firewall_traffic" && parsed.Source.Category != "dns_policy" && parsed.Source.Category != "email_gateway" && parsed.Source.Category != "sentinel_incident" && parsed.Source.Category != "sentinel_alert" && parsed.Source.Category != "falcon_alert" && parsed.Source.Category != "sentinelone_threat" && parsed.Source.Category != "sentinelone_cloud_alert" && parsed.Source.Category != "cortex_xdr_issue" && parsed.Source.Category != "cortex_xsoar_incident" && parsed.Source.Category != "splunk_soar_container" && parsed.Source.Category != "qradar_soar_incident" && parsed.Source.Category != "vision_one_alert" && parsed.Source.Category != "vision_one_oat" && parsed.Source.Category != "qradar_offense") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
 		return parsed, errors.New("invalid or unsupported rule metadata, logsource or condition")
 	}
 	switch parsed.Level {
@@ -201,7 +207,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	}
 	expectedClass := 3002
 	switch parsed.Source.Category {
-	case "endpoint_alert", "sentinel_incident", "sentinel_alert", "falcon_alert", "sentinelone_threat", "sentinelone_cloud_alert", "cortex_xdr_issue", "cortex_xsoar_incident", "splunk_soar_container", "vision_one_alert", "vision_one_oat", "qradar_offense":
+	case "endpoint_alert", "sentinel_incident", "sentinel_alert", "falcon_alert", "sentinelone_threat", "sentinelone_cloud_alert", "cortex_xdr_issue", "cortex_xsoar_incident", "splunk_soar_container", "qradar_soar_incident", "vision_one_alert", "vision_one_oat", "qradar_offense":
 		expectedClass = defender.FindingClass
 	case "firewall_traffic":
 		expectedClass = firewall.NetworkClass
@@ -280,6 +286,10 @@ func (rule rule) matches(event normalizedEvent) bool {
 			}
 		case "vision_one_alert":
 			if event.VisionOne == nil {
+				return false
+			}
+		case "qradar_soar_incident":
+			if event.QRadarSOAR == nil {
 				return false
 			}
 		case "splunk_soar_container":
