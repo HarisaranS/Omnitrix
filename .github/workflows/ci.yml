@@ -43,7 +43,8 @@ jobs:
           psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE omnitrix_app LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-app-password'" \
             -c "CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'ci-archive-password'" \
-            -c "CREATE DATABASE omnitrix_restore"
+            -c "CREATE DATABASE omnitrix_restore" \
+            -c "CREATE DATABASE omnitrix_encrypted_restore"
           psql -h 127.0.0.1 -U postgres -d omnitrix_test -v ON_ERROR_STOP=1 -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql
       - name: Test intake, OIDC, archive, response, Copilot, compliance and tenant boundaries
         run: go test -race -count=1 -p 1 ./...
@@ -74,6 +75,39 @@ jobs:
           dbname=omnitrix_restore
           PGSERVICE
           python3 deploy/restore_drill.py
+      - name: Verify the scheduled encrypted backup and isolated restore
+        env:
+          PGPASSWORD: ci-admin-password
+          OMNITRIX_BACKUP_SOURCE: ci-source
+          OMNITRIX_BACKUP_SCHEMA_VERSION: "15"
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          export PGSERVICEFILE="$RUNNER_TEMP/omnitrix-pg-service.conf"
+          cat >> "$PGSERVICEFILE" <<'PGSERVICE'
+          [ci-encrypted-restore]
+          host=127.0.0.1
+          port=5432
+          user=postgres
+          dbname=omnitrix_encrypted_restore
+          PGSERVICE
+          test_root=$(mktemp -d "$RUNNER_TEMP/omnitrix-encrypted.XXXXXX")
+          mkdir -m 700 "$test_root"/{public,private,artifacts,scratch}
+          gpg --homedir "$test_root/private" --batch --pinentry-mode loopback --passphrase '' \
+            --quick-generate-key 'Omnitrix backup fixture <backup@example.invalid>' default default 1d
+          export OMNITRIX_BACKUP_RECIPIENT
+          OMNITRIX_BACKUP_RECIPIENT=$(gpg --homedir "$test_root/private" --batch --with-colons --list-keys | awk -F: '$1=="fpr" && !seen++ {print $10}')
+          gpg --homedir "$test_root/private" --batch --export "$OMNITRIX_BACKUP_RECIPIENT" | \
+            gpg --homedir "$test_root/public" --batch --import
+          export OMNITRIX_BACKUP_DIR="$test_root/artifacts"
+          artifact=$(OMNITRIX_GPG_HOME="$test_root/public" python3 deploy/postgres_release.py backup)
+          OMNITRIX_GPG_HOME="$test_root/private" python3 deploy/postgres_release.py restore \
+            --artifact "$artifact" --target-service ci-encrypted-restore \
+            --target-database omnitrix_encrypted_restore --scratch "$test_root/scratch"
+          PYTHONPATH=deploy python3 - <<'PYTHON'
+          from restore_drill import fingerprints
+          if fingerprints("ci-source") != fingerprints("ci-encrypted-restore"):
+              raise SystemExit("Encrypted restore did not match the source")
+          PYTHON
       - name: Build console and server
         run: |
           npm --prefix web ci

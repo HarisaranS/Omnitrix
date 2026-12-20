@@ -1,0 +1,18 @@
+[Unit]
+Description=Omnitrix encrypted PostgreSQL backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=omnitrix-backup
+EnvironmentFile=/etc/omnitrix/backup.env
+ExecStart=/usr/bin/python3 /opt/omnitrix/deploy/postgres_release.py backup
+StateDirectory=omnitrix-backup
+StateDirectoryMode=0700
+TimeoutStartSec=2h
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

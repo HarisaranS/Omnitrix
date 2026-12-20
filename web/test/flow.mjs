@@ -255,6 +255,14 @@ try {
   await page.getByText("Integration credential needs attention", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create Jira ticket", exact: true }).count(), 0);
   await testSetup({ page, reviewer, url, tenant, otherTenant, secret });
+  await page.getByRole("button", { name: "Dashboards", exact: true }).click();
+  await page.getByRole("heading", { name: "Ingestion and detection", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Detection", exact: true }).waitFor();
+  await page.getByLabel("Dashboard period").selectOption("7d");
+  await page.getByRole("heading", { name: "Ingestion", exact: true }).waitFor();
+  await page.getByText("Bucket counts and delays", { exact: true }).click();
+  assert.equal(await page.getByRole("table").locator("tbody tr").count(), 7);
+  assert.equal(await delegated.getByRole("button", { name: "Dashboards", exact: true }).count(), 0);
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, and scoped delegation");
 } finally {

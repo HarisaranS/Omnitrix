@@ -14,6 +14,8 @@ TABLES = {
     "events": "tenant,id",
     "event_terms": "tenant,term,received_at,event_id",
     "alerts": "tenant,id",
+    "collector_health": "tenant,source",
+    "detection_versions": "tenant,rule_id,version",
     "cases": "tenant,id",
     "case_assignments": "tenant,case_id,revision",
     "case_notifications": "tenant,id",
@@ -67,11 +69,7 @@ def fingerprints(connection, snapshot=None):
     return results
 
 
-def main():
-    source = os.environ["OMNITRIX_BACKUP_SOURCE"]
-    target = os.environ["OMNITRIX_RESTORE_TARGET"]
-    output = Path(mkdtemp(prefix="omnitrix-restore-", dir=os.environ.get("OMNITRIX_BACKUP_DIR")))
-    backup = output / "backup.dump"
+def assert_empty_target(target):
     if query(target, "SELECT to_regnamespace('omnitrix') IS NULL") != "t":
         raise RuntimeError("restore target already contains an Omnitrix schema")
     if query(target, """
@@ -80,6 +78,14 @@ def main():
         AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)
     """) != "t":
         raise RuntimeError("restore target must be an empty disposable database")
+
+
+def main():
+    source = os.environ["OMNITRIX_BACKUP_SOURCE"]
+    target = os.environ["OMNITRIX_RESTORE_TARGET"]
+    output = Path(mkdtemp(prefix="omnitrix-restore-", dir=os.environ.get("OMNITRIX_BACKUP_DIR")))
+    backup = output / "backup.dump"
+    assert_empty_target(target)
 
     started = time.monotonic()
     with subprocess.Popen(
@@ -111,10 +117,10 @@ def main():
     if actual != expected:
         raise RuntimeError(f"restore mismatch: {[table for table in TABLES if actual[table] != expected[table]]}")
     checks = query(target, """
-        SELECT count(*) = 18 AND bool_and(relrowsecurity AND relforcerowsecurity)
+        SELECT count(*) = 20 AND bool_and(relrowsecurity AND relforcerowsecurity)
           FROM pg_class WHERE relnamespace = 'omnitrix'::regnamespace
             AND relname IN ('events', 'event_terms', 'alerts', 'cases', 'audit', 'responses', 'copilot_summaries', 'copilot_feedback', 'oidc_flows', 'oidc_sessions',
-                'case_assignments', 'case_notifications', 'case_deliveries', 'setup_members', 'setup_collectors', 'connector_history', 'source_watch', 'failed_records')
+                'case_assignments', 'case_notifications', 'case_deliveries', 'setup_members', 'setup_collectors', 'connector_history', 'source_watch', 'failed_records', 'collector_health', 'detection_versions')
     """)
     privileges = query(target, """
         SELECT has_table_privilege('omnitrix_archive','omnitrix.audit','SELECT')

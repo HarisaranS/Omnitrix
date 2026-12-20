@@ -49,8 +49,8 @@ type Case = {
   updated_at: string;
 };
 
-type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules" | "notifications" | "setup";
-type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules" | "notifications" | "setup"> | "audit"; id: string };
+type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard";
+type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard"> | "audit"; id: string };
 type Page<T> = { items: T[]; next?: string };
 const statusLabels: Record<CaseStatus, string> = {
   open: "Open",
@@ -188,6 +188,7 @@ const sections = [
   { id: "events", label: "Events", heading: "Event search", scope: "events:read" },
   { id: "rules", label: "Rules", heading: "Detection rules", scope: "rules:read" },
   { id: "setup", label: "Setup", heading: "Workspace setup", scope: "tenant:setup" },
+  { id: "dashboard", label: "Dashboards", heading: "Ingestion and detection", scope: "operations:read" },
   { id: "operations", label: "Operations", heading: "Ingestion operations", scope: "operations:read" },
   { id: "compliance", label: "Compliance", heading: "Compliance evidence", scope: "compliance:read" },
 ] as const;
@@ -231,7 +232,9 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
         {section !== "events" && section !== "compliance" && section !== "rules" && section !== "setup" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
-        {section === "compliance" ? <CompliancePanel base={base} /> : section === "setup" ? (
+        {section === "compliance" ? <CompliancePanel base={base} /> : section === "dashboard" ? (
+          <Dashboards base={base} refresh={refresh} />
+        ) : section === "setup" ? (
           <TenantSetup base={base} tenant={membership.tenant} />
         ) : section === "notifications" ? (
           <NotificationInbox base={base} refresh={refresh} changed={() => setRefresh((count) => count + 1)} openCase={showCase} />
@@ -869,6 +872,108 @@ function DetectionVersionPanel({ path, item, membership, saved }: {
     </>}
     {error && <p role="alert">{error}</p>}
   </details>;
+}
+
+type DashboardBucket = {
+  starts_at: string;
+  ingested: number;
+  replayed: number;
+  alerts: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  ingestion_lag_seconds?: number;
+  detection_delay_seconds?: number;
+};
+type DashboardData = {
+  as_of: string;
+  bucket_hours: number;
+  sample_limit: number;
+  ingestion_limited: boolean;
+  detection_limited: boolean;
+  buckets: DashboardBucket[];
+};
+
+function Dashboards({ base, refresh }: { base: string; refresh: number }) {
+  const [range, setRange] = useState("24h");
+  return <section className="panel notice">
+    <label>Dashboard period <select value={range} onChange={(event) => setRange(event.target.value)}>
+      <option value="24h">24 hourly buckets</option>
+      <option value="7d">7 daily buckets</option>
+    </select></label>
+    <DashboardResults key={range} path={base + "/dashboard?range=" + range} refresh={refresh} />
+  </section>;
+}
+
+function DashboardResults({ path, refresh }: { path: string; refresh: number }) {
+  const { data, error, login } = useRecord<DashboardData>(path, refresh);
+  if (!data) return <>
+    <p role={error ? "alert" : "status"}>{error || "Loading dashboards…"}</p>
+    {login && <a href={login}>Sign in again</a>}
+  </>;
+  const { buckets } = data;
+  const total = (key: "ingested" | "replayed" | "alerts" | "critical" | "high") =>
+    buckets.reduce((sum, bucket) => sum + bucket[key], 0);
+  const count = new Intl.NumberFormat();
+  return <div className="dashboards">
+    <div className="dashboard-heading">
+      <p>As of {formatDate(data.as_of)} · UTC buckets · Current bucket is partial</p>
+    </div>
+    <section aria-labelledby="ingestion-dashboard">
+      <h2 id="ingestion-dashboard">Ingestion</h2>
+      {data.ingestion_limited && <p role="status">Showing the newest {count.format(data.sample_limit)} records. Earlier values may be incomplete.</p>}
+      <dl className="dashboard-totals">
+        <div><dt>Live events</dt><dd>{count.format(total("ingested"))}</dd></div>
+        <div><dt>Replayed events</dt><dd>{count.format(total("replayed"))}</dd></div>
+      </dl>
+      <DashboardBars buckets={buckets} field="ingested" label="Live event volume" />
+    </section>
+    <section aria-labelledby="detection-dashboard">
+      <h2 id="detection-dashboard">Detection</h2>
+      {data.detection_limited && <p role="status">Showing the newest {count.format(data.sample_limit)} alerts. Earlier values may be incomplete.</p>}
+      <dl className="dashboard-totals">
+        <div><dt>Alerts</dt><dd>{count.format(total("alerts"))}</dd></div>
+        <div><dt>Critical and high</dt><dd>{count.format(total("critical") + total("high"))}</dd></div>
+      </dl>
+      <DashboardBars buckets={buckets} field="alerts" label="Alert volume" />
+    </section>
+    <details className="dashboard-detail">
+      <summary>Bucket counts and delays</summary>
+      <p>Ingestion lag measures event time to receipt. Detection delay measures receipt to alert creation.</p>
+      <div className="dashboard-scroll" tabIndex={0} role="region" aria-label="Dashboard table">
+        <table>
+          <thead><tr>
+            <th scope="col">Bucket (UTC)</th><th scope="col">Live</th><th scope="col">Replayed</th>
+            <th scope="col">Mean lag</th><th scope="col">Alerts</th><th scope="col">Critical</th>
+            <th scope="col">High</th><th scope="col">Medium</th><th scope="col">Low</th><th scope="col">Mean detection delay</th>
+          </tr></thead>
+          <tbody>{buckets.map((bucket) => <tr key={bucket.starts_at}>
+            <th scope="row">{bucket.starts_at.slice(0, 16).replace("T", " ")}</th>
+            <td>{bucket.ingested}</td><td>{bucket.replayed}</td>
+            <td>{bucket.ingestion_lag_seconds === undefined ? "—" : bucket.ingestion_lag_seconds.toFixed(1) + " s"}</td>
+            <td>{bucket.alerts}</td><td>{bucket.critical}</td><td>{bucket.high}</td><td>{bucket.medium}</td><td>{bucket.low}</td>
+            <td>{bucket.detection_delay_seconds === undefined ? "—" : bucket.detection_delay_seconds.toFixed(1) + " s"}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </details>
+  </div>;
+}
+
+function DashboardBars({ buckets, field, label }: {
+  buckets: DashboardBucket[]; field: "ingested" | "alerts"; label: string;
+}) {
+  const max = Math.max(1, ...buckets.map((bucket) => bucket[field]));
+  return <figure className={"dashboard-figure dashboard-" + field}>
+    <figcaption>{label}</figcaption>
+    <div className="dashboard-bars" aria-hidden="true">
+      {buckets.map((bucket) => <div key={bucket.starts_at} className="dashboard-track"
+        title={bucket.starts_at.slice(0, 16).replace("T", " ") + " UTC · " + bucket[field]}>
+        <div className="dashboard-bar" style={{ height: bucket[field] / max * 100 + "%" }} />
+      </div>)}
+    </div>
+  </figure>;
 }
 
 type OperationsStatus = {

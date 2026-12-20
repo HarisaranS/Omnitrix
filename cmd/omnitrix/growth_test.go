@@ -185,6 +185,28 @@ func TestGrowthFlow(t *testing.T) {
 	if operations.Pending != 0 || operations.OldestPendingAt != nil {
 		t.Fatalf("unexpected drained operations status: %+v", operations)
 	}
+	call("GET", path+"/dashboard", "delegate", nil, 403, nil)
+	call("GET", "tenants/"+b+"/dashboard", "admin", nil, 403, nil)
+	call("GET", path+"/dashboard?range=30d", "admin", nil, 400, nil)
+	for _, period := range []struct {
+		rangeName string
+		length    int
+	}{{"24h", 24}, {"7d", 7}} {
+		var dashboard dashboardResult
+		call("GET", path+"/dashboard?range="+period.rangeName, "admin", nil, 200, &dashboard)
+		received, alerted := 0, 0
+		for _, bucket := range dashboard.Buckets {
+			received += bucket.Ingested
+			alerted += bucket.Alerts
+			if bucket.Alerts > 0 && (bucket.Medium != bucket.Alerts || bucket.DetectionDelaySeconds == nil) {
+				t.Fatalf("invalid detection dashboard bucket: %+v", bucket)
+			}
+		}
+		if len(dashboard.Buckets) != period.length || received != 55 || alerted != 1 ||
+			dashboard.IngestionLimited || dashboard.DetectionLimited {
+			t.Fatalf("unexpected dashboard for %s: %+v", period.rangeName, dashboard)
+		}
+	}
 	var sessions []session
 	call("GET", "session", "delegate", nil, 200, &sessions)
 	if len(sessions) != 1 || sessions[0].Tenant != a || sessions[0].Provider != "partner" {

@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule daily encrypted Omnitrix database backups
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

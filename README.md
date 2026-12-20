@@ -93,6 +93,8 @@ Open **SOC Copilot** in a case to generate a local evidence summary, follow its 
 
 ## Compliance evidence
 
+**Dashboards** shows ingestion volume, alert severity, and pipeline delays. [Dashboard and release recovery guide](deploy/RELEASE-RECOVERY.md)
+
 The [CloudTrail connector](deploy/CLOUDTRAIL.md) polls AWS management events and reports run status. The **Operations** tab shows the tenant's detection queue and the time of the latest accepted event for each configured ingestion source. Direct analysts can access it. Set `stale_after_minutes` per collector in the deployment configuration (default 60, configurable from 1 to 10,080 minutes). Collector credentials for the same tenant and source must share that threshold during rotation. Sources without received events show **Waiting for events**. Freshness reflects accepted live telemetry. Operations also shows ingestion lag, health changes, missing-data alerts, and failed records with controlled replay. [Ingestion reliability guide](deploy/INGESTION-RELIABILITY.md)
 
 Tenant administrators can manage team roles, connector credential references, freshness settings, and pipeline tests from **Setup**. [Workspace onboarding guide](deploy/TENANT-SETUP.md)

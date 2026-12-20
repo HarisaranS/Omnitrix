@@ -106,6 +106,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/copilot/{summary}/feedback", s.authorize(s.submitFeedback, casesRead, alertsRead, eventsRead, casesWrite))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/compliance/reports", s.authorize(s.complianceReport, complianceRead, casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/compliance/audit/{id}", s.authorize(s.auditEvidence, complianceRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/dashboard", s.authorize(s.dashboard, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations", s.authorize(s.operations, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/health-history", s.authorize(s.connectorHistory, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/failed-records", s.authorize(s.failedRecords, operationsRead))

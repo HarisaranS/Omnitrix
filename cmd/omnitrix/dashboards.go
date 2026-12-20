@@ -1,0 +1,102 @@
+package main
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// This cap bounds per-request database work independently of tenant volume.
+const dashboardRowLimit = 25000
+
+type dashboardBucket struct {
+	StartsAt              time.Time `json:"starts_at"`
+	Ingested              int       `json:"ingested"`
+	Replayed              int       `json:"replayed"`
+	Alerts                int       `json:"alerts"`
+	Critical              int       `json:"critical"`
+	High                  int       `json:"high"`
+	Medium                int       `json:"medium"`
+	Low                   int       `json:"low"`
+	IngestionLagSeconds   *float64  `json:"ingestion_lag_seconds,omitempty"`
+	DetectionDelaySeconds *float64  `json:"detection_delay_seconds,omitempty"`
+}
+
+type dashboardResult struct {
+	AsOf             time.Time         `json:"as_of"`
+	BucketHours      int               `json:"bucket_hours"`
+	SampleLimit      int               `json:"sample_limit"`
+	IngestionLimited bool              `json:"ingestion_limited"`
+	DetectionLimited bool              `json:"detection_limited"`
+	Buckets          []dashboardBucket `json:"buckets"`
+}
+
+const dashboardSQL = `WITH bounds AS (
+	SELECT statement_timestamp() AS end_at, make_interval(hours=>$2) AS span,
+		date_bin(make_interval(hours=>$2),statement_timestamp(),timestamptz '2000-01-01 00:00:00+00') AS current_bucket
+), period AS (
+	SELECT *, current_bucket-(($3::int-1)*span) AS start_at FROM bounds
+), receipts AS MATERIALIZED (
+	SELECT e.received_at,e.was_replayed,(e.normalized->>'time')::bigint AS event_ms FROM omnitrix.events e
+	WHERE e.tenant=$1 AND e.received_at>=(SELECT start_at FROM period) AND e.received_at<=(SELECT end_at FROM period)
+	ORDER BY e.received_at DESC,e.id DESC LIMIT ($4::int+1)
+), detections AS MATERIALIZED (
+	SELECT a.event_id,a.created_at,a.severity FROM omnitrix.alerts a
+	WHERE a.tenant=$1 AND a.created_at>=(SELECT start_at FROM period) AND a.created_at<=(SELECT end_at FROM period)
+	ORDER BY a.created_at DESC,a.id DESC LIMIT ($4::int+1)
+), ingest AS (
+	SELECT date_bin(w.span,r.received_at,timestamptz '2000-01-01 00:00:00+00') AS bucket,
+		count(*) FILTER (WHERE NOT r.was_replayed) AS ingested,count(*) FILTER (WHERE r.was_replayed) AS replayed,
+		avg(extract(epoch FROM r.received_at)::double precision-r.event_ms::double precision/1000)
+			FILTER (WHERE NOT r.was_replayed) AS lag
+	FROM (SELECT * FROM receipts LIMIT $4) r,period w GROUP BY 1
+), detect AS (
+	SELECT date_bin(w.span,d.created_at,timestamptz '2000-01-01 00:00:00+00') AS bucket,count(*) AS alerts,
+		count(*) FILTER (WHERE d.severity='critical') AS critical,count(*) FILTER (WHERE d.severity='high') AS high,
+		count(*) FILTER (WHERE d.severity='medium') AS medium,count(*) FILTER (WHERE d.severity='low') AS low,
+		avg(extract(epoch FROM d.created_at-e.received_at)::double precision) AS delay
+	FROM (SELECT * FROM detections LIMIT $4) d JOIN omnitrix.events e ON e.tenant=$1 AND e.id=d.event_id
+	CROSS JOIN period w GROUP BY 1
+)
+SELECT w.end_at,
+	(SELECT count(*)>$4 FROM receipts), (SELECT count(*)>$4 FROM detections), b,
+	coalesce(i.ingested,0),coalesce(i.replayed,0),coalesce(d.alerts,0),coalesce(d.critical,0),
+	coalesce(d.high,0),coalesce(d.medium,0),coalesce(d.low,0),i.lag,d.delay
+FROM period w CROSS JOIN LATERAL generate_series(w.start_at,w.current_bucket,w.span) b
+LEFT JOIN ingest i ON i.bucket=b LEFT JOIN detect d ON d.bucket=b ORDER BY b`
+
+func (s server) dashboard(w http.ResponseWriter, r *http.Request, p session) {
+	bucketHours, buckets := 1, 24
+	switch r.URL.Query().Get("range") {
+	case "", "24h":
+	case "7d":
+		bucketHours, buckets = 24, 7
+	default:
+		problem(w, http.StatusBadRequest, "Choose a 24-hour or 7-day dashboard.")
+		return
+	}
+	result := dashboardResult{BucketHours: bucketHours, SampleLimit: dashboardRowLimit, Buckets: []dashboardBucket{}}
+	ctx := r.Context()
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='5s'"); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, dashboardSQL, p.Tenant, bucketHours, buckets, dashboardRowLimit)
+		if err != nil {
+			return err
+		}
+		result.Buckets, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (dashboardBucket, error) {
+			var b dashboardBucket
+			err := row.Scan(&result.AsOf, &result.IngestionLimited, &result.DetectionLimited, &b.StartsAt, &b.Ingested, &b.Replayed,
+				&b.Alerts, &b.Critical, &b.High, &b.Medium, &b.Low, &b.IngestionLagSeconds, &b.DetectionDelaySeconds)
+			return b, err
+		})
+		return err
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, result)
+}
