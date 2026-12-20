@@ -126,6 +126,18 @@ func (s server) escalateCases(ctx context.Context, tenant string) error {
 			return err
 		}
 		for _, item := range cases {
+			if slack := s.config.caseIntegrations[tenant].SlackWebhookFile; slack != "" {
+				tag, err := tx.Exec(ctx, `INSERT INTO omnitrix.case_deliveries (tenant,case_id,kind,destination)
+					VALUES($1,$2,'slack',$3) ON CONFLICT (tenant,case_id,kind) DO NOTHING`, tenant, item.id, slack)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 0 {
+					if err := audit(ctx, tx, tenant, "system:case-sla", "integration.slack_queued", item.id, map[string]any{}); err != nil {
+						return err
+					}
+				}
+			}
 			recipients := s.config.casePolicies[tenant].Recipients
 			if item.owner != nil && s.config.bySubject[*item.owner][tenant] == "analyst" && !slices.Contains(recipients, *item.owner) {
 				recipients = append(slices.Clone(recipients), *item.owner)

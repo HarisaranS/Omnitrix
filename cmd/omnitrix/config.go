@@ -34,12 +34,13 @@ type sourcePolicy struct {
 }
 
 type membership struct {
-	Subject           string   `json:"subject"`
-	Tenant            string   `json:"tenant"`
-	Role              string   `json:"role"`
-	ComplianceExports bool     `json:"compliance_exports,omitempty"`
-	DetectionScopes   []string `json:"detection_scopes,omitempty"`
-	ResponseScopes    []string `json:"response_scopes,omitempty"`
+	Subject            string   `json:"subject"`
+	Tenant             string   `json:"tenant"`
+	Role               string   `json:"role"`
+	JiraTicketCreation bool     `json:"jira_ticket_creation,omitempty"`
+	ComplianceExports  bool     `json:"compliance_exports,omitempty"`
+	DetectionScopes    []string `json:"detection_scopes,omitempty"`
+	ResponseScopes     []string `json:"response_scopes,omitempty"`
 }
 
 type delegation struct {
@@ -56,6 +57,7 @@ const (
 	casesRead       = "cases:read"
 	casesWrite      = "cases:write"
 	caseCoordinate  = "cases:coordinate"
+	caseJira        = "cases:jira"
 	responseRequest = "response:request"
 	responseReview  = "response:review"
 	detectionRead   = "rules:read"
@@ -66,22 +68,25 @@ const (
 )
 
 type configuration struct {
-	CaseSLAs        []caseSLAPolicy `json:"case_slas,omitempty"`
-	casePolicies    map[string]caseSLAPolicy
-	caseAnalysts    map[string][]string
-	Tenants         []string       `json:"tenants"`
-	Collectors      []collector    `json:"collectors"`
-	Memberships     []membership   `json:"memberships"`
-	Entities        []entityConfig `json:"entities,omitempty"`
-	entities        map[string]map[entityAlias]entityConfig
-	Delegations     []delegation `json:"delegations,omitempty"`
-	delegated       map[string]map[string]delegation
-	byDigest        map[[sha256.Size]byte]collector
-	sources         map[string][]sourcePolicy
-	bySubject       map[string]map[string]string
-	responseScopes  map[string]map[string][]string
-	detectionScopes map[string]map[string][]string
-	compliance      map[string]map[string]bool
+	Integrations     *caseIntegrationConfig `json:"case_integrations,omitempty"`
+	caseIntegrations map[string]caseIntegration
+	jiraSubjects     map[string]map[string]bool
+	CaseSLAs         []caseSLAPolicy `json:"case_slas,omitempty"`
+	casePolicies     map[string]caseSLAPolicy
+	caseAnalysts     map[string][]string
+	Tenants          []string       `json:"tenants"`
+	Collectors       []collector    `json:"collectors"`
+	Memberships      []membership   `json:"memberships"`
+	Entities         []entityConfig `json:"entities,omitempty"`
+	entities         map[string]map[entityAlias]entityConfig
+	Delegations      []delegation `json:"delegations,omitempty"`
+	delegated        map[string]map[string]delegation
+	byDigest         map[[sha256.Size]byte]collector
+	sources          map[string][]sourcePolicy
+	bySubject        map[string]map[string]string
+	responseScopes   map[string]map[string][]string
+	detectionScopes  map[string]map[string][]string
+	compliance       map[string]map[string]bool
 }
 
 func decodeStrict(r io.Reader, dst any) error {
@@ -118,6 +123,9 @@ func parseConfig(data []byte) (configuration, error) {
 			return cfg, errors.New("invalid or duplicate tenant")
 		}
 		tenants[tenant] = true
+	}
+	if err := cfg.indexCaseIntegrations(tenants); err != nil {
+		return cfg, err
 	}
 	cfg.byDigest = make(map[[sha256.Size]byte]collector)
 	policies := map[string]map[string]int{}
@@ -158,6 +166,7 @@ func parseConfig(data []byte) (configuration, error) {
 	cfg.responseScopes = make(map[string]map[string][]string)
 	cfg.detectionScopes = make(map[string]map[string][]string)
 	cfg.compliance = make(map[string]map[string]bool)
+	cfg.jiraSubjects = make(map[string]map[string]bool)
 	for _, entry := range cfg.Memberships {
 		if !validSubject(entry.Subject) || !tenants[entry.Tenant] || (entry.Role != "analyst" && entry.Role != "viewer") {
 			return cfg, errors.New("invalid membership")
@@ -169,6 +178,15 @@ func parseConfig(data []byte) (configuration, error) {
 			return cfg, fmt.Errorf("duplicate membership for tenant %q", entry.Tenant)
 		}
 		cfg.bySubject[entry.Subject][entry.Tenant] = entry.Role
+		if entry.JiraTicketCreation {
+			if entry.Role != "analyst" {
+				return cfg, errors.New("Jira ticket creation requires a direct analyst membership")
+			}
+			if cfg.jiraSubjects[entry.Subject] == nil {
+				cfg.jiraSubjects[entry.Subject] = make(map[string]bool)
+			}
+			cfg.jiraSubjects[entry.Subject][entry.Tenant] = true
+		}
 		if entry.ComplianceExports {
 			if cfg.compliance[entry.Subject] == nil {
 				cfg.compliance[entry.Subject] = map[string]bool{}
@@ -252,6 +270,9 @@ func (cfg configuration) access(subject, tenant string, now time.Time) session {
 		}
 		p.Scopes = append(p.Scopes, cfg.responseScopes[subject][tenant]...)
 		p.Scopes = append(p.Scopes, cfg.detectionScopes[subject][tenant]...)
+		if cfg.jiraSubjects[subject][tenant] {
+			p.Scopes = append(p.Scopes, caseJira)
+		}
 		if cfg.compliance[subject][tenant] {
 			p.Scopes = append(p.Scopes, complianceRead)
 		}

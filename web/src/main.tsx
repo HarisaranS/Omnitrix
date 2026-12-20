@@ -370,6 +370,86 @@ function NotificationInbox({ base, refresh, changed, openCase }: {
   </section>;
 }
 
+type CaseDelivery = {
+  id: string;
+  kind: "slack" | "jira";
+  state: "pending" | "working" | "retrying" | "delivered" | "failed";
+  attempt: number;
+  next_attempt_at?: string;
+  error_code?: string;
+  issue_key?: string;
+  issue_url?: string;
+};
+
+const deliveryStates = { pending: "Queued", working: "Sending", retrying: "Retry scheduled", delivered: "Delivered", failed: "Delivery failed" };
+const deliveryErrors: Record<string, string> = {
+  rate_limited: "Provider rate limit", transport: "Provider connection failed",
+  provider_unavailable: "Provider temporarily unavailable", provider_rejected: "Provider rejected the request",
+  credential: "Integration credential needs attention", configuration: "Integration configuration changed",
+  unexpected_response: "Unexpected provider response", awaiting_reconciliation: "Checking Jira for the original request",
+  delivery_unknown: "Jira could not confirm the original request. Check the project before creating a ticket manually.",
+  attempt_limit: "Retry limit reached",
+};
+
+function CaseIntegrations({ path, canCreate }: { path: string; canCreate: boolean }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Slack and Jira</summary>
+    {open && <CaseIntegrationStatus path={path} canCreate={canCreate} />}
+  </details>;
+}
+
+function CaseIntegrationStatus({ path, canCreate }: { path: string; canCreate: boolean }) {
+  const [refresh, setRefresh] = useState(0);
+  const [sending, setSending] = useState(false);
+  const [local, setLocal] = useState<CaseDelivery>();
+  const [error, setError] = useState("");
+  const { data, error: loadError } = useRecord<{ jira_enabled: boolean; items: CaseDelivery[] }>(path, refresh);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setRefresh((value) => value + 1), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+  async function createTicket() {
+    setSending(true);
+    setError("");
+    try {
+      setLocal(await api<CaseDelivery>(path + "/jira", { method: "POST", body: "{}" }));
+      setRefresh((value) => value + 1);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSending(false);
+    }
+  }
+  const slack = data?.items.find((entry) => entry.kind === "slack");
+  const jira = data?.items.find((entry) => entry.kind === "jira") ?? local;
+  return <div>
+    {(error || loadError) && <p role="alert">{error || loadError}</p>}
+    {!data && !loadError && <p role="status">Loading integrations…</p>}
+    {data && <>
+      {slack && <DeliverySummary delivery={slack} />}
+      {jira && <DeliverySummary delivery={jira} />}
+      {canCreate && data.jira_enabled && !jira && <button disabled={sending} onClick={() => void createTicket()}>
+        Create Jira ticket
+      </button>}
+      {!slack && !jira && !(canCreate && data.jira_enabled) && <p>No external deliveries for this case.</p>}
+    </>}
+  </div>;
+}
+
+function DeliverySummary({ delivery }: { delivery: CaseDelivery }) {
+  return <div>
+    <strong>{delivery.kind === "jira" ? "Jira" : "Slack escalation"} · {deliveryStates[delivery.state]}</strong>
+    {delivery.issue_url && <p><a href={delivery.issue_url} target="_blank" rel="noreferrer">{delivery.issue_key}</a></p>}
+    {delivery.attempt > 0 && <p className="muted">Attempt {delivery.attempt}
+      {delivery.next_attempt_at && <> · Next retry {formatDate(delivery.next_attempt_at)}</>}
+    </p>}
+    {delivery.error_code && <p>{deliveryErrors[delivery.error_code] ?? "Delivery needs attention"}</p>}
+    {delivery.state === "failed" && <p className="muted">Delivery reference {delivery.id}</p>}
+  </div>;
+}
+
 type CaseAssignment = {
   revision: number; actor: string; previous_owner?: string; new_owner?: string; note: string; created_at: string;
 };
@@ -997,6 +1077,8 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
       )}
       <CaseAssignments path={path} base={base} item={data} refresh={refresh}
         canAssign={membership.scopes.includes("cases:coordinate")} saved={(updated) => { setData(updated); saved(); }} />
+      {membership.scopes.includes("cases:coordinate") && <CaseIntegrations path={path + "/integrations"}
+        canCreate={membership.scopes.includes("cases:jira")} />}
       {showEvent && <EntityTimeline path={"tenants/" + encodeURIComponent(membership.tenant) + "/alerts/" + data.alert_id + "/investigation"}
         tenant={membership.tenant} refresh={refresh} showEvent={showEvent} />}
       {showEvent && <CopilotPanel path={path + "/copilot"} revision={data.revision} writable={writable} showEvent={showEvent} />}

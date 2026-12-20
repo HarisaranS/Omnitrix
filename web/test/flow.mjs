@@ -43,9 +43,13 @@ try {
     entities: [{ tenant, id: "pilot-analyst", aliases: [
       { source: "entra", actor: entraActor }, { source: "aws-cloudtrail", actor: awsActor },
     ] }],
+    case_integrations: { case_origin: "https://soc.example.invalid", tenants: [{ tenant, jira: {
+      site: "https://example.atlassian.net", cloud_id: "2a4485a8-02bf-44d7-b4ef-af330e9911c5",
+      project_key: "SOC", issue_type_id: "10001", token_file: join(temp, "unprovisioned-jira-token"),
+    } }] },
     case_slas: [{ tenant, minutes_by_severity: { high: 1 }, escalation_recipients: ["browser-analyst"] }],
     memberships: [
-      { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
+      { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, jira_ticket_creation: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
       { subject: "browser-reviewer", tenant, role: "analyst", detection_scopes: ["rules:review"], response_scopes: ["response:review"] },
       { subject: "foreign-only", tenant: otherTenant, role: "analyst" },
       { subject: "browser-analyst", tenant: otherTenant, role: "analyst", detection_scopes: ["rules:author"] },
@@ -241,6 +245,14 @@ try {
   await testCloudTrail({ binary: cloudTrailBinary, temp, url, token: cloudTrailToken, page, tenant, otherTenant, analystHeaders });
   await testDetections({ page, reviewer, secret, url, tenant, otherTenant, token, otherToken: otherBrowserToken });
   await testCaseCoordination({ page, reviewer, tenant, otherTenant, secret, url });
+  await page.getByLabel("Workspace").selectOption(tenant);
+  await page.getByRole("button", { name: "Cases", exact: true }).click();
+  await page.getByRole("button", { name: /Unexpected cloud API activity/ }).click();
+  await page.getByText("Slack and Jira", { exact: true }).click();
+  await page.getByRole("button", { name: "Create Jira ticket", exact: true }).click();
+  await page.getByText("Jira · Delivery failed", { exact: true }).waitFor({ timeout: 15000 });
+  await page.getByText("Integration credential needs attention", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create Jira ticket", exact: true }).count(), 0);
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, and scoped delegation");
 } finally {
