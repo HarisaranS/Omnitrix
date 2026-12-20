@@ -1,0 +1,9 @@
+title: SentinelOne threat
+id: 0fdc4d9b-0d72-43c2-b806-b7883e8873c8
+logsource:
+  category: sentinelone_threat
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

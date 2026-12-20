@@ -24,7 +24,7 @@ The expanded product blueprint identifies the launch baseline in section 21.10, 
 | --- | --- | --- |
 | Cloud | AWS CloudTrail management-event polling | High-volume CloudTrail delivery, Azure activity logs, and Google Cloud audit logs |
 | Identity and collaboration | Microsoft Entra sign-in logs, Microsoft 365 unified audit feed polling, Google Workspace Reports API audit polling, Okta System Log polling, and FortiMail phishing reject Syslog | Broader email gateway verdicts and vendor coverage |
-| Endpoint and operating system | Microsoft Defender for Endpoint and native CrowdStrike Falcon alerts, Windows Security event 4625, Linux journald OpenSSH messages, and CEF forwarding profiles for CrowdStrike, SentinelOne, Cortex XDR, and Trend Micro | Native SentinelOne API polling and broader endpoint event coverage |
+| Endpoint and operating system | Microsoft Defender for Endpoint alerts, native CrowdStrike Falcon alerts, and native SentinelOne threats, Windows Security event 4625, Linux journald OpenSSH messages, and CEF forwarding profiles for CrowdStrike, SentinelOne, Cortex XDR, and Trend Micro | SentinelOne Cloud Detection alerts and broader endpoint event coverage |
 | Network | Outbound Syslog with OpenSSH, FortiGate traffic, and BIND 9 QNAME policy blocks | Additional firewall and resolver formats and broader DNS query telemetry |
 | Applications and existing platforms | Splunk saved-search, Wazuh v5 findings, and Microsoft Sentinel incident pulls, HTTPS batch intake, CEF forwarding profiles, and Slack and Jira case integrations | Native QRadar intake and Sentinel alert entity collection, external SOAR connectors, and customer-operated connector deployment |
 

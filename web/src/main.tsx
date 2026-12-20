@@ -1109,6 +1109,11 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  sentinelone_access: "SentinelOne threat read permissions or credentials need attention",
+  sentinelone_response: "SentinelOne returned an unexpected threat response",
+  sentinelone_unavailable: "SentinelOne is temporarily unavailable",
+  sentinelone_throttled: "SentinelOne rate limit reached",
+  sentinelone_scope: "SentinelOne returned a threat outside the configured account",
   falcon_access: "CrowdStrike Falcon Alerts read permissions or credentials need attention",
   falcon_response: "CrowdStrike Falcon returned an unexpected alert response",
   falcon_unavailable: "CrowdStrike Falcon is temporarily unavailable",

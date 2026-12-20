@@ -106,7 +106,8 @@ func (r Report) Valid() bool {
 		return false
 	}
 	switch r.ErrorCode {
-	case "falcon_access", "falcon_response", "falcon_unavailable", "falcon_throttled", "falcon_scope",
+	case "sentinelone_access", "sentinelone_response", "sentinelone_unavailable", "sentinelone_throttled", "sentinelone_scope",
+		"falcon_access", "falcon_response", "falcon_unavailable", "falcon_throttled", "falcon_scope",
 		"sentinel_access", "sentinel_response", "sentinel_unavailable", "sentinel_throttled", "sentinel_scope",
 		"siem_access", "siem_response", "siem_unavailable",
 		"okta_access", "okta_response", "okta_unavailable", "okta_throttled",
