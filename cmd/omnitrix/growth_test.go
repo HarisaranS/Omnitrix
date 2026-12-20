@@ -109,6 +109,17 @@ func TestGrowthFlow(t *testing.T) {
 		}
 	}
 
+	path := "tenants/" + a
+	var operations operationsStatus
+	call("GET", path+"/operations", "delegate", nil, 403, nil)
+	call("GET", "tenants/"+b+"/operations", "admin", nil, 403, nil)
+	call("GET", path+"/operations?after=%20", "admin", nil, 400, nil)
+	call("GET", path+"/operations", "admin", nil, 200, &operations)
+	if operations.Pending != 0 || len(operations.Sources) != 1 ||
+		operations.Sources[0].Status != "waiting" || operations.Sources[0].StaleMinutes != 60 {
+		t.Fatalf("unexpected initial operations status: %+v", operations)
+	}
+
 	failed := fixture("seed-failure", "shared-actor", now, 2)
 	intake(tokenA, []map[string]any{
 		failed, failed, fixture("seed-failure", "conflicting-actor", now, 2),
@@ -124,13 +135,22 @@ func TestGrowthFlow(t *testing.T) {
 		expected[i] = "accepted"
 	}
 	intake(tokenA, extra, expected...)
+	call("GET", path+"/operations", "admin", nil, 200, &operations)
+	if operations.Pending != 55 || operations.OldestPendingAt == nil || len(operations.Sources) != 1 ||
+		operations.Sources[0].Status != "recent" || operations.Sources[0].LastReceivedAt == nil {
+		t.Fatalf("unexpected queued operations status: %+v", operations)
+	}
 	for _, tenant := range []string{a, b} {
 		if _, err := s.db.process(ctx, tenant, rules); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	path := "tenants/" + a
+	operations = operationsStatus{}
+	call("GET", path+"/operations", "admin", nil, 200, &operations)
+	if operations.Pending != 0 || operations.OldestPendingAt != nil {
+		t.Fatalf("unexpected drained operations status: %+v", operations)
+	}
 	var sessions []session
 	call("GET", "session", "delegate", nil, 200, &sessions)
 	if len(sessions) != 1 || sessions[0].Tenant != a || sessions[0].Provider != "partner" {

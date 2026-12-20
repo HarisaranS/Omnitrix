@@ -2,7 +2,7 @@
 
 Omnitrix is a Security Operations Center platform for small teams, enterprise SOCs, and managed security providers. The current implementation receives normalized events, evaluates versioned detections, and lets analysts investigate alerts and record case dispositions. Stage 3 adds an Entra connector, native OIDC sign-in, an external audit exporter, and a PostgreSQL restore drill. Stage 4 adds batched intake, tenant-scoped indexed search, investigation timelines, and scoped MSSP access.
 
-See the [original product blueprint](BLUEPRINT.md) and the [engineering review and release plan](ENGINEERING.md).
+See the [original product blueprint](BLUEPRINT.md) and the [engineering review and release plan](ENGINEERING.md). The [product gap analysis](PRODUCT-GAPS.md) tracks the launch work against current SOC platforms.
 
 ## Start a local deployment
 
@@ -91,6 +91,8 @@ Direct tenant analysts can use [approval-gated response playbooks](deploy/RESPON
 Open **SOC Copilot** in a case to generate a local evidence summary, follow its event citations, and record analyst feedback. [Copilot deployment and permissions](deploy/COPILOT.md)
 
 ## Compliance evidence
+
+The **Operations** tab shows the tenant's detection queue and the time of the latest accepted event for each configured ingestion source. Direct analysts can access it. Set `stale_after_minutes` per collector in the deployment configuration (default 60, configurable from 1 to 10,080 minutes). Collector credentials for the same tenant and source must share that threshold during rotation. Sources without received events show **Waiting for events**. Freshness reflects accepted telemetry and is independent of whether detection processing has completed.
 
 The **Compliance** tab generates scoped SOC 2 and ISO 27001 evidence reports and downloads them as HTML. The API also supplies JSON. [Deployment and report scope](deploy/COMPLIANCE.md)
 

@@ -38,8 +38,8 @@ type Case = {
   updated_at: string;
 };
 
-type Section = "alerts" | "cases" | "events" | "compliance";
-type Selection = { section: Exclude<Section, "compliance"> | "audit"; id: string };
+type Section = "alerts" | "cases" | "events" | "compliance" | "operations";
+type Selection = { section: Exclude<Section, "compliance" | "operations"> | "audit"; id: string };
 type Page<T> = { items: T[]; next?: string };
 const statusLabels: Record<CaseStatus, string> = {
   open: "Open",
@@ -173,6 +173,7 @@ const sections = [
   { id: "alerts", label: "Alerts", heading: "Alert queue", scope: "alerts:read" },
   { id: "cases", label: "Cases", heading: "Cases", scope: "cases:read" },
   { id: "events", label: "Events", heading: "Event search", scope: "events:read" },
+  { id: "operations", label: "Operations", heading: "Ingestion operations", scope: "operations:read" },
   { id: "compliance", label: "Compliance", heading: "Compliance evidence", scope: "compliance:read" },
 ] as const;
 
@@ -213,7 +214,9 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
         {section !== "events" && section !== "compliance" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
-        {section === "compliance" ? <CompliancePanel base={base} /> : section === "events" ? (
+        {section === "compliance" ? <CompliancePanel base={base} /> : section === "operations" ? (
+          <OperationsPanel base={base} refresh={refresh} />
+        ) : section === "events" ? (
           <EventSearch base={base} selected={selection?.section === "events" ? selection.id : undefined}
             onSelect={showEvent} onSearch={() => setSelection(undefined)} />
         ) : (
@@ -290,6 +293,54 @@ function downloadReport(report: ComplianceReport) {
   link.download = "omnitrix-" + report.framework + "-evidence.html";
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+type OperationsStatus = {
+  checked_at: string;
+  pending: number;
+  capacity: number;
+  oldest_pending_at?: string;
+  sources: {
+    source: string;
+    status: "waiting" | "recent" | "stale";
+    stale_after_minutes: number;
+    last_received_at?: string;
+  }[];
+  next?: string;
+};
+
+const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
+
+function OperationsPanel({ base, refresh }: { base: string; refresh: number }) {
+  const [cursor, setCursor] = useState("");
+  return <OperationsPage key={cursor} base={base} refresh={refresh} cursor={cursor} navigate={setCursor} />;
+}
+
+function OperationsPage({ base, refresh, cursor, navigate }: {
+  base: string; refresh: number; cursor: string; navigate: (cursor: string) => void;
+}) {
+  const path = base + "/operations" + (cursor ? "?after=" + encodeURIComponent(cursor) : "");
+  const { data, error, login } = useRecord<OperationsStatus>(path, refresh);
+  return <section className="panel notice">
+    {cursor && <button onClick={() => navigate("")}>First page</button>}
+    {login && <p><a href={login}>Sign in again</a></p>}
+    {!data ? <p role={error ? "alert" : "status"}>{error || "Loading ingestion operations…"}</p> : <>
+      <h2>Detection queue</h2>
+      <p>{data.pending} pending of {data.capacity} capacity</p>
+      {data.oldest_pending_at && <p>Oldest pending event received {formatDate(data.oldest_pending_at)}</p>}
+      <p className="muted">Checked {formatDate(data.checked_at)}</p>
+      <h2>Ingestion sources</h2>
+      {data.sources.length === 0 && <p>{cursor ? "No more sources." : "This tenant has no configured ingestion sources."}</p>}
+      <ul>
+        {data.sources.map((source) => <li key={source.source}>
+          <strong>{source.source}</strong> · {sourceStatus[source.status]}
+          <p>{source.last_received_at ? "Last event received " + formatDate(source.last_received_at) : "No events received yet."}
+            {" "}Stale after {source.stale_after_minutes} minutes.</p>
+        </li>)}
+      </ul>
+      {data.next && <button onClick={() => navigate(data.next ?? "")}>Next page</button>}
+    </>}
+  </section>;
 }
 
 function CompliancePanel({ base }: { base: string }) {
@@ -387,7 +438,7 @@ function usePage<T>(path: string, refresh: number) {
 }
 
 function Queue({ base, section, refresh, selected, onSelect }: {
-  base: string; section: Exclude<Section, "events" | "compliance">; refresh: number; selected?: string; onSelect?: (id: string) => void;
+  base: string; section: "alerts" | "cases"; refresh: number; selected?: string; onSelect?: (id: string) => void;
 }) {
   const { current, error, loading, loadMore } = usePage<Alert | Case>(base + "/" + section, refresh);
 

@@ -1,0 +1,22 @@
+# Omnitrix launch scope and product gaps
+
+The expanded product blueprint identifies the launch baseline in section 21.10, the operating screens in section 22, and the acceptance tests in section 23. The engineering release plan covers tenant isolation, durable ingestion, the analyst workflow, external identity and audit storage, and scale. [Engineering release plan](ENGINEERING.md)
+
+## Modern SOC capabilities
+
+| Capability | Omnitrix today | Remaining launch work |
+| --- | --- | --- |
+| Connector operations | Microsoft Entra connector, authenticated batch intake, and tenant-specific source freshness and detection backlog | Add health history, connector error and retry visibility, ingestion lag monitoring, and an additional cloud or endpoint connector. |
+| Search and investigation | Tenant-scoped event search and bounded related-event lookup | Add cross-source entity pivots, query controls for large tenants, and measured latency under concurrent ingestion. |
+| Detection engineering | Versioned rules in the repository process durable events | Add rule validation and historical preview, controlled publishing, detection coverage reporting, and suppression. |
+| Case handling and response | Case disposition, evidence references, and approval-gated response with audit and rollback | Add ownership, handoff and due dates, operational notifications, and generation of case activity timelines. |
+| Analyst assistance and evidence | Read-only case summaries with analyst feedback and citations, plus scoped SOC 2 and ISO 27001 evidence exports | Expand evidence coverage and validate the reports with pilot operators and auditors. |
+| Deployment and operations | Local PostgreSQL failover and quorum fixtures, OIDC gateway configuration, and S3 Object Lock integration | Verify deployment in independent failure domains, exercise live identity and retention, and publish measured recovery and throughput results. |
+
+- Microsoft Sentinel documents connector health events and operator monitoring. Omnitrix now shows when telemetry first arrives or stops arriving and whether detection work is accumulating. [Microsoft Sentinel connector health](https://learn.microsoft.com/en-us/azure/sentinel/monitor-data-connector-health)
+- Elastic Security presents detection, investigation, and response in a shared workflow. Google Security Operations emphasizes normalized telemetry, investigation, and orchestration. These capabilities support prioritizing source coverage and cross-source investigation. [Elastic Security](https://www.elastic.co/docs/solutions/security) · [Google Security Operations](https://docs.cloud.google.com/chronicle/docs/secops/secops-overview)
+- Splunk Enterprise Security documents entity risk aggregation for alerting. Omnitrix currently correlates related events with case evidence and would need a separately validated entity and risk model for this workflow. [Splunk risk-based alerting](https://help.splunk.com/en/splunk-enterprise-security-8/user-guide/8.7/mission-control/analyze-risk-with-risk-based-alerting-in-splunk-enterprise-security)
+
+## Release verification
+
+For a small deployment, validate setup, routine analyst work, and backup recovery on the supported single-environment topology. For a large deployment, additionally measure ingestion throughput, search latency, backpressure, recovery time and recovery point with concurrent tenants and independent failure domains. Verify tenant isolation, restricted provider access, evidence provenance, and least-privilege access for both sizes. Live Entra, OIDC, and S3 retention require the corresponding pilot environment.

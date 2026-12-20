@@ -103,6 +103,11 @@ try {
   await page.getByRole("button", { name: "Search last 24 hours" }).click();
   await page.getByRole("button", { name: /Earlier sign-in/ }).waitFor();
   assert.equal(await page.getByRole("button", { name: /Sign-in fixture/ }).count(), 0);
+  await page.getByRole("button", { name: "Operations", exact: true }).click();
+  await page.getByRole("heading", { name: "Ingestion operations" }).waitFor();
+  await page.getByText("browser-fixture", { exact: true }).waitFor();
+  await page.getByRole("listitem").filter({ hasText: "browser-fixture" }).filter({ hasText: "Recent" }).waitFor();
+  await page.getByText("0 pending of", { exact: false }).waitFor();
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
   await alert.click();
   await page.getByRole("button", { name: "Open case" }).click();

@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,9 +22,15 @@ var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type collector struct {
-	Tenant string `json:"tenant"`
-	Source string `json:"source"`
-	Digest string `json:"sha256"`
+	Tenant       string `json:"tenant"`
+	Source       string `json:"source"`
+	Digest       string `json:"sha256"`
+	StaleMinutes int    `json:"stale_after_minutes,omitempty"`
+}
+
+type sourcePolicy struct {
+	Source       string
+	StaleMinutes int
 }
 
 type membership struct {
@@ -48,6 +56,7 @@ const (
 	casesWrite      = "cases:write"
 	responseRequest = "response:request"
 	responseReview  = "response:review"
+	operationsRead  = "operations:read"
 	complianceRead  = "compliance:read"
 )
 
@@ -58,6 +67,7 @@ type configuration struct {
 	Delegations    []delegation `json:"delegations,omitempty"`
 	delegated      map[string]map[string]delegation
 	byDigest       map[[sha256.Size]byte]collector
+	sources        map[string][]sourcePolicy
 	bySubject      map[string]map[string]string
 	responseScopes map[string]map[string][]string
 	compliance     map[string]map[string]bool
@@ -99,6 +109,7 @@ func parseConfig(data []byte) (configuration, error) {
 		tenants[tenant] = true
 	}
 	cfg.byDigest = make(map[[sha256.Size]byte]collector)
+	policies := map[string]map[string]int{}
 	for _, entry := range cfg.Collectors {
 		digest, err := hex.DecodeString(entry.Digest)
 		if err != nil || len(digest) != sha256.Size || !tenants[entry.Tenant] || !identifier.MatchString(entry.Source) {
@@ -108,7 +119,26 @@ func parseConfig(data []byte) (configuration, error) {
 		if _, exists := cfg.byDigest[key]; exists {
 			return cfg, errors.New("duplicate collector credential")
 		}
+		if entry.StaleMinutes < 0 || entry.StaleMinutes > 10080 {
+			return cfg, errors.New("collector threshold must be between 1 and 10080 minutes, or omitted")
+		}
+		if entry.StaleMinutes == 0 {
+			entry.StaleMinutes = 60
+		}
+		if policies[entry.Tenant] == nil {
+			policies[entry.Tenant] = map[string]int{}
+		}
+		if previous, exists := policies[entry.Tenant][entry.Source]; exists && previous != entry.StaleMinutes {
+			return cfg, errors.New("collector credentials for the same source must share the freshness threshold")
+		}
+		policies[entry.Tenant][entry.Source] = entry.StaleMinutes
 		cfg.byDigest[key] = entry
+	}
+	cfg.sources = make(map[string][]sourcePolicy)
+	for tenant, sources := range policies {
+		for _, source := range slices.Sorted(maps.Keys(sources)) {
+			cfg.sources[tenant] = append(cfg.sources[tenant], sourcePolicy{source, sources[source]})
+		}
 	}
 	cfg.bySubject = make(map[string]map[string]string)
 	cfg.responseScopes = make(map[string]map[string][]string)
@@ -187,7 +217,7 @@ func (cfg configuration) access(subject, tenant string, now time.Time) session {
 	if p.Role != "" {
 		p.Scopes = []string{alertsRead, eventsRead, casesRead}
 		if p.Role == "analyst" {
-			p.Scopes = append(p.Scopes, casesWrite)
+			p.Scopes = append(p.Scopes, casesWrite, operationsRead)
 		}
 		p.Scopes = append(p.Scopes, cfg.responseScopes[subject][tenant]...)
 		if cfg.compliance[subject][tenant] {
