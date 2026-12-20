@@ -1,0 +1,27 @@
+# syntax=docker/dockerfile:1
+FROM node:22-bookworm-slim AS console
+WORKDIR /build
+COPY web/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/index.html web/tsconfig.json ./
+COPY web/src ./src
+RUN npm run build
+
+FROM golang:1.26.12-bookworm AS build
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY cmd ./cmd
+COPY internal ./internal
+RUN CGO_ENABLED=0 go build -trimpath -o /out/omnitrix ./cmd/omnitrix && \
+    CGO_ENABLED=0 go build -trimpath -o /out/entra-connector ./cmd/entra-connector && \
+    CGO_ENABLED=0 go build -trimpath -o /out/audit-archive ./cmd/audit-archive
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/ /usr/local/bin/
+COPY --from=console /build/dist /opt/omnitrix/web/dist
+COPY rules /opt/omnitrix/rules
+USER 65532:65532
+WORKDIR /opt/omnitrix
+ENTRYPOINT ["/usr/local/bin/omnitrix"]

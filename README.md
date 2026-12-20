@@ -4,6 +4,18 @@ Omnitrix is a Security Operations Center platform for small teams, enterprise SO
 
 See the [original product blueprint](BLUEPRINT.md) and the [engineering review and release plan](ENGINEERING.md).
 
+## Start a local deployment
+
+With Docker Compose, Python 3 and Apache `htpasswd` installed:
+
+```sh
+python3 deploy/compose/init-local.py
+docker compose --env-file .omnitrix-local/compose.env up --build --wait
+python3 deploy/compose/smoke.py
+```
+
+Open [the local console](http://127.0.0.1:8080). Credentials are created in the private `.omnitrix-local/credentials.json` file. [Local and managed deployment profiles](deploy/DEPLOYMENT.md)
+
 ## Run the application
 
 Use PostgreSQL 16, the Go toolchain specified in `go.mod` or a later patched release, and Node.js 22. For a fresh installation, run these commands in a dedicated database as a migration administrator authorized to bypass row security during the search backfill. Give the application role an authentication method suitable for your PostgreSQL deployment, such as a SCRAM password set via the interactive `psql` password prompt. The application role must have no additional role memberships.

@@ -1,0 +1,100 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: omnitrix
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin_password
+    secrets:
+      - db_admin_password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "omnitrix"]
+      interval: 3s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+    networks: [storage]
+
+  migrate:
+    image: postgres:16-alpine
+    user: "${OMNITRIX_UID:?Initialize a local workspace}:${OMNITRIX_GID:?Initialize a local workspace}"
+    entrypoint: ["/bin/sh", "/opt/init-database.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: omnitrix
+    secrets: [db_admin_password, db_app_password, db_archive_password]
+    volumes:
+      - ./db:/omnitrix-migrations:ro
+      - ./deploy/compose/init-database.sh:/opt/init-database.sh:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [storage]
+
+  app:
+    build: .
+    user: "${OMNITRIX_UID:?Initialize a local workspace}:${OMNITRIX_GID:?Initialize a local workspace}"
+    environment:
+      OMNITRIX_MODE: "${OMNITRIX_MODE:-all}"
+      OMNITRIX_LISTEN: "0.0.0.0:8080"
+      OMNITRIX_CONFIG: /run/secrets/app_config
+      OMNITRIX_PROXY_SECRET_FILE: /run/secrets/proxy_secret
+      DATABASE_URL_FILE: /run/secrets/database_url
+    secrets:
+      - app_config
+      - proxy_secret
+      - database_url
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/omnitrix", "ready"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+    restart: unless-stopped
+    networks: [storage, edge]
+
+  gateway:
+    image: caddy:2-alpine
+    user: "${OMNITRIX_UID:?Initialize a local workspace}:${OMNITRIX_GID:?Initialize a local workspace}"
+    entrypoint: ["caddy", "run", "--config", "/run/secrets/caddyfile", "--adapter", "caddyfile"]
+    secrets: [caddyfile]
+    ports:
+      - "127.0.0.1:${OMNITRIX_PORT:-8080}:8080"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [edge]
+
+networks:
+  storage:
+    internal: true
+  edge:
+
+volumes:
+  pgdata:
+
+secrets:
+  db_admin_password:
+    file: ./.omnitrix-local/db-admin-password
+  db_app_password:
+    file: ./.omnitrix-local/db-app-password
+  db_archive_password:
+    file: ./.omnitrix-local/db-archive-password
+  database_url:
+    file: ./.omnitrix-local/database-url
+  proxy_secret:
+    file: ./.omnitrix-local/proxy-secret
+  app_config:
+    file: ./.omnitrix-local/config.json
+  caddyfile:
+    file: ./.omnitrix-local/Caddyfile

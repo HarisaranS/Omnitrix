@@ -3,3 +3,5 @@
 /omnitrix
 /.env
 /config.local.json
+
+/.omnitrix-local/

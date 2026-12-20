@@ -1,0 +1,72 @@
+# HTTPS application profile. PostgreSQL, OIDC, and audit storage are provisioned independently.
+services:
+  app:
+    build: .
+    user: "${OMNITRIX_UID:-65532}:${OMNITRIX_GID:-65532}"
+    environment:
+      OMNITRIX_MODE: "${OMNITRIX_MODE:-all}"
+      OMNITRIX_LISTEN: "0.0.0.0:8080"
+      OMNITRIX_CONFIG: /run/secrets/app_config
+      DATABASE_URL_FILE: /run/secrets/database_url
+      OMNITRIX_OIDC_ISSUER: "${OMNITRIX_OIDC_ISSUER:?Set the trusted OIDC issuer}"
+      OMNITRIX_OIDC_CLIENT_ID: "${OMNITRIX_OIDC_CLIENT_ID:?Set the OIDC client ID}"
+      OMNITRIX_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_secret
+      OMNITRIX_PUBLIC_ORIGIN: "https://${OMNITRIX_HOST:?Set the public hostname}"
+      OMNITRIX_DB_CONNECTIONS: "${OMNITRIX_DB_CONNECTIONS:-16}"
+      OMNITRIX_DETECTION_WORKERS: "${OMNITRIX_DETECTION_WORKERS:-2}"
+    secrets: [app_config, database_url, oidc_secret]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/omnitrix", "ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  worker:
+    profiles: ["workers"]
+    build: .
+    user: "${OMNITRIX_UID:-65532}:${OMNITRIX_GID:-65532}"
+    environment:
+      OMNITRIX_MODE: worker
+      OMNITRIX_CONFIG: /run/secrets/app_config
+      DATABASE_URL_FILE: /run/secrets/database_url
+      OMNITRIX_DB_CONNECTIONS: "${OMNITRIX_DB_CONNECTIONS:-16}"
+      OMNITRIX_DETECTION_WORKERS: "${OMNITRIX_DETECTION_WORKERS:-2}"
+    secrets: [app_config, database_url]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  gateway:
+    image: caddy:2-alpine
+    environment:
+      OMNITRIX_HOST: "${OMNITRIX_HOST:?Set the public hostname}"
+      OMNITRIX_UPSTREAM: app:8080
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - gateway_data:/data
+      - gateway_config:/config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  gateway_data:
+  gateway_config:
+
+secrets:
+  app_config:
+    file: "${OMNITRIX_CONFIG_FILE:?Set the tenant membership and connector configuration path}"
+  database_url:
+    file: "${OMNITRIX_DATABASE_URL_FILE:?Set the application database URL file path}"
+  oidc_secret:
+    file: "${OMNITRIX_OIDC_SECRET_FILE:?Set the OIDC secret file path}"

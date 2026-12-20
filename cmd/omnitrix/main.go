@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -86,33 +87,87 @@ func (s store) validateRole(ctx context.Context) error {
 	return nil
 }
 
+func secretSetting(name string) (string, error) {
+	value, path := os.Getenv(name), os.Getenv(name+"_FILE")
+	if path == "" {
+		return value, nil
+	}
+	if value != "" {
+		return "", fmt.Errorf("configure either %s or %s_FILE", name, name)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) > 8192 {
+		return "", fmt.Errorf("cannot read %s_FILE", name)
+	}
+	return strings.TrimRight(string(data), "\r\n"), nil
+}
+
+func readiness() error {
+	client := http.Client{Timeout: 1500 * time.Millisecond, CheckRedirect: noRedirect}
+	response, err := client.Get("http://127.0.0.1:8080/readyz")
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return errors.New("Omnitrix is not ready")
+	}
+	return nil
+}
+
 func run() error {
+	mode := env("OMNITRIX_MODE", "all")
+	if mode != "all" && mode != "server" && mode != "worker" {
+		return errors.New("OMNITRIX_MODE must be all, server or worker")
+	}
 	cfg, err := loadConfig(env("OMNITRIX_CONFIG", "config.local.json"))
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
 	}
-	rules, err := loadRules(env("OMNITRIX_RULES", "rules"))
+	var rules []rule
+	if mode != "server" {
+		rules, err = loadRules(env("OMNITRIX_RULES", "rules"))
+		if err != nil {
+			return fmt.Errorf("rules: %w", err)
+		}
+	}
+	databaseURL, err := secretSetting("DATABASE_URL")
 	if err != nil {
-		return fmt.Errorf("rules: %w", err)
+		return err
 	}
-	proxySecret := os.Getenv("OMNITRIX_PROXY_SECRET")
-	issuer := os.Getenv("OMNITRIX_OIDC_ISSUER")
-	if os.Getenv("DATABASE_URL") == "" || (issuer == "" && len(proxySecret) < 32) {
-		return errors.New("set DATABASE_URL and configure OIDC or a trusted identity proxy")
+	if databaseURL == "" {
+		return errors.New("set DATABASE_URL or DATABASE_URL_FILE")
 	}
-	if issuer == "" && (os.Getenv("OMNITRIX_PUBLIC_ORIGIN") != "" || os.Getenv("OMNITRIX_OIDC_CLIENT_ID") != "" || os.Getenv("OMNITRIX_OIDC_CLIENT_SECRET") != "") {
-		return errors.New("incomplete OIDC configuration")
-	}
-	web := env("OMNITRIX_WEB", "web/dist")
-	if _, err := os.Stat(filepath.Join(web, "index.html")); err != nil {
-		return errors.New("build the analyst console before launching")
+	var proxySecret, issuer, clientSecret, web string
+	if mode != "worker" {
+		proxySecret, err = secretSetting("OMNITRIX_PROXY_SECRET")
+		if err != nil {
+			return err
+		}
+		clientSecret, err = secretSetting("OMNITRIX_OIDC_CLIENT_SECRET")
+		if err != nil {
+			return err
+		}
+		issuer = os.Getenv("OMNITRIX_OIDC_ISSUER")
+		if issuer == "" {
+			if os.Getenv("OMNITRIX_PUBLIC_ORIGIN") != "" || os.Getenv("OMNITRIX_OIDC_CLIENT_ID") != "" || clientSecret != "" {
+				return errors.New("incomplete OIDC configuration")
+			}
+			if len(proxySecret) < 32 {
+				return errors.New("configure OIDC or a trusted identity proxy")
+			}
+		}
+		web = env("OMNITRIX_WEB", "web/dist")
+		if _, err := os.Stat(filepath.Join(web, "index.html")); err != nil {
+			return errors.New("build the analyst console before launching")
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	connectCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	poolConfig, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
+	poolConfig, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return errors.New("invalid database connection configuration")
 	}
@@ -121,7 +176,7 @@ func run() error {
 		return errors.New("OMNITRIX_DB_CONNECTIONS must be between 4 and 256")
 	}
 	workers, err := strconv.Atoi(env("OMNITRIX_DETECTION_WORKERS", "2"))
-	if err != nil || workers < 1 || workers > min(32, connectionCount-2) {
+	if mode != "server" && (err != nil || workers < 1 || workers > min(32, connectionCount-2)) {
 		return errors.New("OMNITRIX_DETECTION_WORKERS must be between 1 and 32, with two connections available to the API")
 	}
 	poolConfig.MaxConns = int32(connectionCount)
@@ -138,7 +193,7 @@ func run() error {
 		identityCtx, done := context.WithTimeout(ctx, 10*time.Second)
 		defer done()
 		s.identity, err = newIdentityGateway(identityCtx, &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect},
-			issuer, os.Getenv("OMNITRIX_PUBLIC_ORIGIN"), os.Getenv("OMNITRIX_OIDC_CLIENT_ID"), os.Getenv("OMNITRIX_OIDC_CLIENT_SECRET"), cfg)
+			issuer, os.Getenv("OMNITRIX_PUBLIC_ORIGIN"), os.Getenv("OMNITRIX_OIDC_CLIENT_ID"), clientSecret, cfg)
 		if err != nil {
 			return err
 		}
@@ -147,10 +202,18 @@ func run() error {
 		return err
 	}
 	var detectionWorkers sync.WaitGroup
-	for offset := range workers {
-		detectionWorkers.Go(func() { s.detectionWorker(ctx, rules, offset) })
+	if mode != "server" {
+		for offset := range workers {
+			detectionWorkers.Go(func() { s.detectionWorker(ctx, rules, offset) })
+		}
+		detectionWorkers.Go(func() { s.responseWorker(ctx) })
 	}
-	detectionWorkers.Go(func() { s.responseWorker(ctx) })
+	if mode == "worker" {
+		slog.Info("Omnitrix workers started", "detection_workers", workers)
+		<-ctx.Done()
+		detectionWorkers.Wait()
+		return nil
+	}
 	httpServer := &http.Server{
 		Addr:              env("OMNITRIX_LISTEN", "127.0.0.1:8080"),
 		Handler:           http.TimeoutHandler(s.routes(http.FileServer(http.Dir(web))), 15*time.Second, "Request timed out. Retry safely."),
@@ -178,6 +241,12 @@ func run() error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "ready" {
+		if readiness() != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("Omnitrix stopped", "error", err)
 		os.Exit(1)
