@@ -1,0 +1,9 @@
+title: ServiceNow security incident
+id: 92721468-1359-4b13-b4f4-9d57e163fa8d
+logsource:
+  category: servicenow_sir_incident
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

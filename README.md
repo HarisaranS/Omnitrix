@@ -122,6 +122,8 @@ The [Okta System Log connector](deploy/OKTA-SYSTEM-LOG.md) polls org-bound audit
 
 [Splunk, Wazuh, and CEF ingestion](deploy/SIEM-AND-CEF.md) supports native SIEM pulls and outbound forwarding profiles for endpoint, XDR, and network products.
 
+The [ServiceNow SIR connector](deploy/SERVICENOW-SIR.md) imports domain-bound security incidents as OCSF-based findings.
+
 The [IBM QRadar SOAR connector](deploy/QRADAR-SOAR.md) imports organization-bound incidents as OCSF-based findings.
 
 The [Splunk SOAR connector](deploy/SPLUNK-SOAR.md) imports tenant-bound case containers as OCSF-based findings.
