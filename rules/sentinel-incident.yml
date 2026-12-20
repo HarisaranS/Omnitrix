@@ -1,0 +1,9 @@
+title: Microsoft Sentinel incident
+id: 2ea1a595-47cb-4f7f-9d31-10bfa17daff2
+logsource:
+  category: sentinel_incident
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

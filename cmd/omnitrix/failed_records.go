@@ -45,7 +45,7 @@ func quarantineFailures(ctx context.Context, tx pgx.Tx, c collector, records []j
 			continue
 		}
 		var payload []byte
-		if result.Status == "invalid" && c.DefenderTenant == "" && c.M365Tenant == "" && c.WorkspaceCustomer == "" && c.OktaOrg == "" && len(records[i]) <= failedPayloadLimit && utf8.Valid(records[i]) {
+		if result.Status == "invalid" && c.DefenderTenant == "" && c.M365Tenant == "" && c.WorkspaceCustomer == "" && c.OktaOrg == "" && c.SentinelWorkspace == "" && len(records[i]) <= failedPayloadLimit && utf8.Valid(records[i]) {
 			payload = records[i]
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO omnitrix.failed_records(tenant,source,source_event_id,reason,fingerprint,payload)
@@ -160,6 +160,7 @@ func (s server) replayFailedRecord(w http.ResponseWriter, r *http.Request, p ses
 			cred.M365Tenant = policies[index].M365Tenant
 			cred.WorkspaceCustomer = policies[index].WorkspaceCustomer
 			cred.OktaOrg = policies[index].OktaOrg
+			cred.SentinelWorkspace = policies[index].SentinelWorkspace
 		} else {
 			if len(s.config.setupAdmins[p.Tenant]) == 0 {
 				return errReplayUnsafe

@@ -125,6 +125,14 @@ func prepareIntake(records []json.RawMessage, credential collector) (preparedInt
 			result.Status, result.ID = "tenant_mismatch", ""
 			continue
 		}
+		workspace := ""
+		if event.Sentinel != nil {
+			workspace = event.Sentinel.Workspace
+		}
+		if workspace != credential.SentinelWorkspace {
+			result.Status, result.ID = "tenant_mismatch", ""
+			continue
+		}
 		if err != nil || !event.valid() || (credential.DefenderTenant != "" && event.Endpoint == nil) {
 			continue
 		}
@@ -221,6 +229,16 @@ func (batch preparedIntake) persist(ctx context.Context, tx pgx.Tx, c collector,
 	return results, audit(ctx, tx, c.Tenant, "collector:"+c.Source, "events.accepted", c.Source, map[string]int{"accepted": count})
 }
 
+func providerFinding(event normalizedEvent) (scope, id, severity string) {
+	if item := event.Endpoint; item != nil {
+		return item.TenantID, item.AlertID, item.Severity
+	}
+	if item := event.Sentinel; item != nil {
+		return item.Workspace, item.ID, item.AlertSeverity()
+	}
+	return "", "", ""
+}
+
 func (s store) process(ctx context.Context, tenant string, rules []rule) (int, error) {
 	var processed int
 	err := s.transaction(ctx, tenant, func(tx pgx.Tx) error {
@@ -259,19 +277,16 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 			})
 		}
 		// Workers acquire provider finding keys in a consistent order.
-		if slices.ContainsFunc(events, func(e pendingEvent) bool { return e.event.Endpoint != nil }) {
+		if slices.ContainsFunc(events, func(e pendingEvent) bool {
+			return e.event.Endpoint != nil || e.event.Sentinel != nil
+		}) {
 			slices.SortStableFunc(events, func(a, b pendingEvent) int {
-				left, right := a.event.Endpoint, b.event.Endpoint
-				switch {
-				case left == nil && right == nil:
-					return 0
-				case left == nil:
-					return -1
-				case right == nil:
-					return 1
-				default:
-					return cmp.Or(cmp.Compare(a.source, b.source), cmp.Compare(left.TenantID, right.TenantID), cmp.Compare(left.AlertID, right.AlertID))
+				left, leftID, _ := providerFinding(a.event)
+				right, rightID, _ := providerFinding(b.event)
+				if left == "" || right == "" {
+					return cmp.Compare(left, right)
 				}
+				return cmp.Or(cmp.Compare(a.source, b.source), cmp.Compare(left, right), cmp.Compare(leftID, rightID))
 			})
 		}
 		active := slices.Concat(rules, managed)
@@ -283,12 +298,12 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 				if (rule.eventSource != "" && rule.eventSource != event.source) || !rule.matches(event.event) {
 					continue
 				}
-				if rule.Source.Category == "endpoint_alert" {
-					endpoint := event.event.Endpoint
+				if rule.Source.Category == "endpoint_alert" || rule.Source.Category == "sentinel_incident" {
+					scope, findingID, severity := providerFinding(event.event)
 					batch.Queue(`INSERT INTO omnitrix.alerts
 						(tenant,event_id,rule_id,rule_version,title,severity,provider_source,provider_tenant,provider_finding_id)
 						VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
-						tenant, event.id, rule.ID, rule.Version, rule.Title, endpoint.Severity, event.source, endpoint.TenantID, endpoint.AlertID)
+						tenant, event.id, rule.ID, rule.Version, rule.Title, severity, event.source, scope, findingID)
 					continue
 				}
 				if rule.suppressionMinutes > 0 && strings.TrimSpace(event.event.Actor) != "" {

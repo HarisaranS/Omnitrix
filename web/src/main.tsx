@@ -1109,6 +1109,11 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  sentinel_access: "Microsoft Sentinel reader permissions or credentials need attention",
+  sentinel_response: "Microsoft Sentinel returned an unexpected incident response",
+  sentinel_unavailable: "Microsoft Sentinel is temporarily unavailable",
+  sentinel_throttled: "Microsoft Sentinel rate limit reached",
+  sentinel_scope: "Microsoft Sentinel returned data outside the configured Azure workspace",
   siem_access: "SIEM credentials or search permissions need attention",
   siem_response: "SIEM returned an unsupported, incomplete, or oversized result",
   siem_unavailable: "SIEM provider temporarily unavailable",

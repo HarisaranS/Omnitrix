@@ -121,3 +121,5 @@ The [Google Workspace audit connector](deploy/GOOGLE-WORKSPACE-AUDIT.md) polls c
 The [Okta System Log connector](deploy/OKTA-SYSTEM-LOG.md) polls org-bound audit activity and feeds explicit failed sign-ins into detection.
 
 [Splunk, Wazuh, and CEF ingestion](deploy/SIEM-AND-CEF.md) supports native SIEM pulls and outbound forwarding profiles for endpoint, XDR, and network products.
+
+The [Microsoft Sentinel connector](deploy/SENTINEL.md) imports Azure workspace incidents as OCSF-based findings.
