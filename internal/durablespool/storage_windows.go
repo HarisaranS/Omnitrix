@@ -1,4 +1,4 @@
-package windowsevent
+package durablespool
 
 import (
 	"syscall"

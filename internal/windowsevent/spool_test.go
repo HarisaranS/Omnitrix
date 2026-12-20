@@ -50,7 +50,7 @@ func TestSpoolRecoversAcknowledgedFile(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("expected one durably queued event: %d %v", n, err)
 	}
-	name := filepath.Join(dir, batchName(1))
+	name := filepath.Join(dir, "00000000000000000001.batch")
 	saved, err := os.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)

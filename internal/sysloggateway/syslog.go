@@ -5,14 +5,12 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"regexp"
 	"strconv"
-	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/HarisaranS/Omnitrix/internal/collector"
+	"github.com/HarisaranS/Omnitrix/internal/sshlog"
 )
 
 const maxFrame = 16 << 10
@@ -27,7 +25,6 @@ type record = collector.Record[Evidence]
 var (
 	errFrame   = errors.New("invalid or oversized syslog frame")
 	errMessage = errors.New("invalid RFC 5424 message")
-	sshFailure = regexp.MustCompile(`^Failed (?:password|publickey|keyboard-interactive/pam) for (?:invalid user )?([^ ]{1,128}) from [^ ]+ port [0-9]+(?: |$)`)
 )
 
 // readFrame accepts RFC 6587 octet counting. Embedded line breaks never split an event.
@@ -98,22 +95,6 @@ func messageBody(data []byte) ([]byte, bool) {
 	return bytes.TrimPrefix(data[1:], []byte("\xef\xbb\xbf")), true
 }
 
-func displayText(data []byte, limit int) string {
-	text := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, strings.ToValidUTF8(string(data), "�"))
-	if len(text) > limit {
-		text = text[:limit]
-		for !utf8.ValidString(text) {
-			text = text[:len(text)-1]
-		}
-	}
-	return text
-}
-
 func normalize(frame []byte, received time.Time) (record, error) {
 	parts := bytes.SplitN(frame, []byte(" "), 7)
 	if len(parts) != 7 || len(parts[0]) < 4 || parts[0][0] != '<' || !bytes.HasSuffix(parts[0], []byte(">1")) {
@@ -156,13 +137,13 @@ func normalize(frame []byte, received time.Time) (record, error) {
 	}
 	class, activity, status := 990001, 0, 0 // Omnitrix extension for unclassified Syslog.
 	actor := ""
-	message := displayText(body, 4096)
+	message := sshlog.Display(body, 4096)
 	if message == "" {
-		message = displayText(parts[3], 48) + " syslog message"
+		message = sshlog.Display(parts[3], 48) + " syslog message"
 	}
 	if string(parts[3]) == "sshd" || string(parts[3]) == "sshd-session" {
-		if match := sshFailure.FindStringSubmatch(message); match != nil {
-			class, activity, status, actor = 3002, 1, 2, displayText([]byte(match[1]), 256)
+		if user, ok := sshlog.FailureActor(message); ok {
+			class, activity, status, actor = 3002, 1, 2, user
 		}
 	}
 	raw := Evidence{Message: string(frame)}

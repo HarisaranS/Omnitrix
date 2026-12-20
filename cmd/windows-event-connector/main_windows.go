@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -43,46 +42,7 @@ func run(ctx context.Context) error {
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	var nextSend, nextRead time.Time
-	backoff := time.Second
-	for ctx.Err() == nil {
-		var delivered, collected int
-		if !time.Now().Before(nextSend) {
-			delivered, err = spool.Forward(ctx, client)
-			if err != nil {
-				var delivery windowsevent.DeliveryError
-				if !errors.As(err, &delivery) {
-					return err
-				}
-				slog.Warn("Windows intake unavailable; keeping queued records", "error", delivery, "pending_batches", spool.Pending())
-				nextSend = time.Now().Add(backoff)
-				backoff = min(30*time.Second, backoff*2)
-			} else if delivered > 0 {
-				if backoff > time.Second {
-					slog.Info("Windows event forwarding recovered")
-				}
-				backoff = time.Second
-			}
-		}
-		if !time.Now().Before(nextRead) {
-			collected, err = spool.Collect(ctx, windowsevent.ReadSecurity)
-			if err != nil {
-				var read windowsevent.ReadError
-				if !errors.As(err, &read) {
-					return err
-				}
-				slog.Warn("Windows Security channel read failed; retaining bookmark", "error", read)
-				nextRead = time.Now().Add(30 * time.Second)
-			}
-		}
-		if delivered == 0 && collected == 0 {
-			select {
-			case <-ctx.Done():
-			case <-time.After(time.Second):
-			}
-		}
-	}
-	return ctx.Err()
+	return spool.Run(ctx, client, windowsevent.ReadSecurity)
 }
 
 func main() {

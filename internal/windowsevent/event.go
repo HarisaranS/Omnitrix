@@ -13,18 +13,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/HarisaranS/Omnitrix/internal/collector"
+	"github.com/HarisaranS/Omnitrix/internal/durablespool"
 )
 
 const (
-	BatchSize        = 8
+	BatchSize        = durablespool.BatchSize
 	maxEventBytes    = 12 << 10
 	maxBookmarkBytes = 4 << 10
 )
 
-type Cursor struct {
-	Bookmark string `json:"bookmark"`
-	EventID  string `json:"event_id"`
-}
+type Cursor = durablespool.Cursor
 
 type Observation struct {
 	XML      string
@@ -33,9 +31,11 @@ type Observation struct {
 
 type Reader func(context.Context, Cursor, string) ([]Observation, error)
 
-type EventRecord = collector.Record[struct {
+type Evidence struct {
 	XML string `json:"windows_event_xml"`
-}]
+}
+
+type EventRecord = collector.Record[Evidence]
 
 type failedSignIn struct {
 	XMLName xml.Name `xml:"http://schemas.microsoft.com/win/2004/08/events/event Event"`

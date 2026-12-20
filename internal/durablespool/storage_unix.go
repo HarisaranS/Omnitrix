@@ -1,6 +1,6 @@
 //go:build !windows
 
-package windowsevent
+package durablespool
 
 import (
 	"os"

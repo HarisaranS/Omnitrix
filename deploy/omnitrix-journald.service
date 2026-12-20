@@ -1,0 +1,25 @@
+[Unit]
+Description=Omnitrix journald connector
+Wants=network-online.target
+After=network-online.target systemd-journald.service
+
+[Service]
+Type=simple
+User=omnitrix-journald
+SupplementaryGroups=systemd-journal
+StateDirectory=omnitrix-journald
+StateDirectoryMode=0700
+Environment=JOURNALD_SPOOL_DIR=/var/lib/omnitrix-journald
+EnvironmentFile=/etc/omnitrix/journald.env
+ExecStart=/usr/local/bin/journald-connector
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -117,6 +117,7 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/cloudtrail-connector" ./cmd/cloudtrail-connector
           go build -trimpath -o "$RUNNER_TEMP/entra-connector" ./cmd/entra-connector
           go build -trimpath -o "$RUNNER_TEMP/syslog-gateway" ./cmd/syslog-gateway
+          go build -trimpath -o "$RUNNER_TEMP/journald-connector" ./cmd/journald-connector
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/windows-event-connector.exe" ./cmd/windows-event-connector
           go build -trimpath -o "$RUNNER_TEMP/audit-archive" ./cmd/audit-archive
       - name: Check dependencies
