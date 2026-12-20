@@ -1,0 +1,9 @@
+title: Trend Micro Vision One alert
+id: f349b227-adbc-4899-bbef-4b56ec59af80
+logsource:
+  category: vision_one_alert
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

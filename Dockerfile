@@ -16,6 +16,7 @@ COPY internal ./internal
 RUN CGO_ENABLED=0 go build -trimpath -o /out/omnitrix ./cmd/omnitrix && \
     CGO_ENABLED=0 go build -trimpath -o /out/defender-connector ./cmd/defender-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/cloudtrail-connector ./cmd/cloudtrail-connector && \
+    CGO_ENABLED=0 go build -trimpath -o /out/vision-one-connector ./cmd/vision-one-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/cortex-xdr-connector ./cmd/cortex-xdr-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/sentinelone-connector ./cmd/sentinelone-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/falcon-connector ./cmd/falcon-connector && \

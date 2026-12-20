@@ -23,6 +23,7 @@ import (
 	"github.com/HarisaranS/Omnitrix/internal/oktalog"
 	"github.com/HarisaranS/Omnitrix/internal/sentinel"
 	"github.com/HarisaranS/Omnitrix/internal/sentinelone"
+	"github.com/HarisaranS/Omnitrix/internal/visionone"
 	"github.com/HarisaranS/Omnitrix/internal/workspaceaudit"
 )
 
@@ -42,6 +43,7 @@ type collector struct {
 	FalconCID          string `json:"falcon_cid,omitempty"`
 	SentinelOneAccount string `json:"sentinelone_account_id,omitempty"`
 	CortexXDRHost      string `json:"cortex_xdr_host,omitempty"`
+	VisionOneAccount   string `json:"vision_one_account,omitempty"`
 }
 
 type sourcePolicy struct {
@@ -55,6 +57,7 @@ type sourcePolicy struct {
 	FalconCID          string
 	SentinelOneAccount string
 	CortexXDRHost      string
+	VisionOneAccount   string
 }
 
 type membership struct {
@@ -200,10 +203,16 @@ func parseConfig(data []byte) (configuration, error) {
 			entry.FalconCID != "" || entry.SentinelOneAccount != "") {
 			return cfg, errors.New("Cortex XDR collectors require a single valid API hostname binding")
 		}
+		if entry.VisionOneAccount != "" && (!visionone.ValidAccount(entry.VisionOneAccount) || entry.DefenderTenant != "" ||
+			entry.M365Tenant != "" || entry.WorkspaceCustomer != "" || entry.OktaOrg != "" || entry.SentinelWorkspace != "" ||
+			entry.FalconCID != "" || entry.SentinelOneAccount != "" || entry.CortexXDRHost != "") {
+			return cfg, errors.New("Vision One collectors require a single valid regional business binding")
+		}
 		sourceKey := [2]string{entry.Tenant, entry.Source}
 		binding := sourcePolicy{DefenderTenant: entry.DefenderTenant, M365Tenant: entry.M365Tenant,
 			WorkspaceCustomer: entry.WorkspaceCustomer, OktaOrg: entry.OktaOrg, SentinelWorkspace: entry.SentinelWorkspace,
-			FalconCID: entry.FalconCID, SentinelOneAccount: entry.SentinelOneAccount, CortexXDRHost: entry.CortexXDRHost}
+			FalconCID: entry.FalconCID, SentinelOneAccount: entry.SentinelOneAccount, CortexXDRHost: entry.CortexXDRHost,
+			VisionOneAccount: entry.VisionOneAccount}
 		if previous, exists := bindings[sourceKey]; exists && previous != binding {
 			return cfg, errors.New("collector credentials for the same source must share their provider tenant binding")
 		}

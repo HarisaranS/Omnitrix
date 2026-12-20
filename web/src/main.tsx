@@ -1109,6 +1109,11 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  vision_one_access: "Trend Micro Vision One read permissions or credentials need attention",
+  vision_one_response: "Trend Micro Vision One returned an unexpected response",
+  vision_one_unavailable: "Trend Micro Vision One is temporarily unavailable",
+  vision_one_throttled: "Trend Micro Vision One rate limit reached",
+  vision_one_scope: "Trend Micro Vision One returned a mismatched business or pagination link",
   cortex_xdr_access: "Cortex XDR issue read permissions or credentials need attention",
   cortex_xdr_response: "Cortex XDR returned an unexpected or incomplete issue response",
   cortex_xdr_unavailable: "Cortex XDR is temporarily unavailable",

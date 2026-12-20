@@ -20,12 +20,14 @@ import (
 	"github.com/HarisaranS/Omnitrix/internal/oktalog"
 	"github.com/HarisaranS/Omnitrix/internal/sentinel"
 	"github.com/HarisaranS/Omnitrix/internal/sentinelone"
+	"github.com/HarisaranS/Omnitrix/internal/visionone"
 	"github.com/HarisaranS/Omnitrix/internal/workspaceaudit"
 
 	"gopkg.in/yaml.v3"
 )
 
 type normalizedEvent struct {
+	VisionOne         *visionone.Evidence    `json:"vision_one_alert,omitempty"`
 	CortexXDR         *cortexxdr.Evidence    `json:"cortex_xdr_issue,omitempty"`
 	SentinelOne       *sentinelone.Evidence  `json:"sentinelone_threat,omitempty"`
 	Falcon            *falcon.Evidence       `json:"falcon_alert,omitempty"`
@@ -49,12 +51,16 @@ type normalizedEvent struct {
 
 func (event normalizedEvent) valid() bool {
 	findings := 0
-	for _, present := range []bool{event.Endpoint != nil, event.Sentinel != nil, event.Falcon != nil, event.SentinelOne != nil, event.CortexXDR != nil} {
+	for _, present := range []bool{event.Endpoint != nil, event.Sentinel != nil, event.Falcon != nil, event.SentinelOne != nil, event.CortexXDR != nil, event.VisionOne != nil} {
 		if present {
 			findings++
 		}
 	}
 	if findings > 1 || (event.ClassUID == defender.FindingClass) != (findings == 1) || (event.Endpoint != nil && !event.Endpoint.Valid()) {
+		return false
+	}
+	if event.VisionOne != nil && (!event.VisionOne.Valid() || event.Time != event.VisionOne.Updated.UnixMilli() ||
+		event.ActivityID == nil || *event.ActivityID != event.VisionOne.Activity() || event.StatusID == nil || *event.StatusID != 0) {
 		return false
 	}
 	if event.CortexXDR != nil && (!event.CortexXDR.Valid() || event.Time != event.CortexXDR.Updated ||
@@ -152,7 +158,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	if !uuidPattern.MatchString(parsed.ID) || strings.TrimSpace(parsed.Title) == "" || len(parsed.Title) > 200 ||
 		strings.ContainsRune(parsed.Title, 0) || version < 1 || version > 2147483647 ||
 		(parsed.Source.Category != "authentication" && parsed.Source.Category != "endpoint_alert" &&
-			parsed.Source.Category != "firewall_traffic" && parsed.Source.Category != "dns_policy" && parsed.Source.Category != "email_gateway" && parsed.Source.Category != "sentinel_incident" && parsed.Source.Category != "falcon_alert" && parsed.Source.Category != "sentinelone_threat" && parsed.Source.Category != "cortex_xdr_issue") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
+			parsed.Source.Category != "firewall_traffic" && parsed.Source.Category != "dns_policy" && parsed.Source.Category != "email_gateway" && parsed.Source.Category != "sentinel_incident" && parsed.Source.Category != "falcon_alert" && parsed.Source.Category != "sentinelone_threat" && parsed.Source.Category != "cortex_xdr_issue" && parsed.Source.Category != "vision_one_alert") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
 		return parsed, errors.New("invalid or unsupported rule metadata, logsource or condition")
 	}
 	switch parsed.Level {
@@ -162,7 +168,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	}
 	expectedClass := 3002
 	switch parsed.Source.Category {
-	case "endpoint_alert", "sentinel_incident", "falcon_alert", "sentinelone_threat", "cortex_xdr_issue":
+	case "endpoint_alert", "sentinel_incident", "falcon_alert", "sentinelone_threat", "cortex_xdr_issue", "vision_one_alert":
 		expectedClass = defender.FindingClass
 	case "firewall_traffic":
 		expectedClass = firewall.NetworkClass
@@ -229,6 +235,10 @@ func (rule rule) matches(event normalizedEvent) bool {
 		switch rule.Source.Category {
 		case "endpoint_alert":
 			if event.Endpoint == nil {
+				return false
+			}
+		case "vision_one_alert":
+			if event.VisionOne == nil {
 				return false
 			}
 		case "cortex_xdr_issue":
