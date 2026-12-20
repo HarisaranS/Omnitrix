@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -158,19 +161,19 @@ func (s store) ingest(ctx context.Context, c collector, records []json.RawMessag
 func (s store) process(ctx context.Context, tenant string, rules []rule) (int, error) {
 	var processed int
 	err := s.transaction(ctx, tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id::text, normalized FROM omnitrix.events
+		rows, err := tx.Query(ctx, `SELECT id::text, source, normalized FROM omnitrix.events
 			WHERE tenant = $1 AND processed_at IS NULL ORDER BY received_at, id LIMIT 128 FOR UPDATE SKIP LOCKED`, tenant)
 		if err != nil {
 			return err
 		}
 		type pendingEvent struct {
-			id    string
-			event normalizedEvent
+			id, source string
+			event      normalizedEvent
 		}
 		var events []pendingEvent
 		for rows.Next() {
 			var event pendingEvent
-			if err := rows.Scan(&event.id, &event.event); err != nil {
+			if err := rows.Scan(&event.id, &event.source, &event.event); err != nil {
 				rows.Close()
 				return err
 			}
@@ -179,17 +182,40 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 		if err := rows.Err(); err != nil || len(events) == 0 {
 			return err
 		}
+		managed, err := publishedDetections(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		// Acquire suppression keys in the same order across workers. Preserve arrival order within a key.
+		if slices.ContainsFunc(managed, func(r rule) bool { return r.suppressionMinutes > 0 }) {
+			slices.SortStableFunc(events, func(a, b pendingEvent) int {
+				if order := cmp.Compare(a.source, b.source); order != 0 {
+					return order
+				}
+				return cmp.Compare(a.event.Actor, b.event.Actor)
+			})
+		}
+		active := slices.Concat(rules, managed)
 		batch := &pgx.Batch{}
 		ids := make([]string, 0, len(events))
 		for _, event := range events {
 			ids = append(ids, event.id)
-			for _, rule := range rules {
-				if rule.matches(event.event) {
-					batch.Queue(`INSERT INTO omnitrix.alerts (tenant, event_id, rule_id, rule_version, title, severity)
-						VALUES ($1, $2, $3, $4, $5, $6)
-						ON CONFLICT (tenant, event_id, rule_id, rule_version) DO NOTHING`,
-						tenant, event.id, rule.ID, rule.Version, rule.Title, rule.Level)
+			for _, rule := range active {
+				if (rule.eventSource != "" && rule.eventSource != event.source) || !rule.matches(event.event) {
+					continue
 				}
+				if rule.suppressionMinutes > 0 && strings.TrimSpace(event.event.Actor) != "" {
+					batch.Queue(`INSERT INTO omnitrix.alerts
+						(tenant,event_id,rule_id,rule_version,title,severity,suppression_source,suppression_actor,suppression_bucket)
+						VALUES ($1,$2,$3,$4,$5,$6,$7,$8,floor(extract(epoch FROM transaction_timestamp()) / ($9::int * 60))::bigint)
+						ON CONFLICT DO NOTHING`,
+						tenant, event.id, rule.ID, rule.Version, rule.Title, rule.Level, event.source, event.event.Actor, rule.suppressionMinutes)
+					continue
+				}
+				batch.Queue(`INSERT INTO omnitrix.alerts (tenant, event_id, rule_id, rule_version, title, severity)
+					VALUES ($1, $2, $3, $4, $5, $6)
+					ON CONFLICT (tenant, event_id, rule_id, rule_version) DO NOTHING`,
+					tenant, event.id, rule.ID, rule.Version, rule.Title, rule.Level)
 			}
 		}
 		batch.Queue(`UPDATE omnitrix.events SET processed_at = clock_timestamp()

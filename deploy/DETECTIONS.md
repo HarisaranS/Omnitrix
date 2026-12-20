@@ -1,0 +1,18 @@
+# Tenant detection rules
+
+Apply migrations [010](../db/010_detection_management.sql) and [011](../db/011_detection_suppression.sql) before starting upgraded API or detection workers. Run 011 outside an enclosing transaction so PostgreSQL can create the suppression index concurrently.
+
+## Access and workflow
+
+Grant `rules:author` or `rules:review` in the `detection_scopes` array of a direct analyst's tenant membership. Assign the permissions to separate people for normal operations. A person cannot decide their own draft even if they hold both permissions. Granting either scope enables the **Rules** workspace for that tenant. Repository-supplied rules still run alongside the tenant rules.
+
+1. An author creates a rule draft. Select authentication or API activity and optionally specify an exact activity ID, status ID, and collector source. All configured conditions must match.
+2. An author or reviewer runs a historical dry run. Select a lookback of 1–168 hours. The preview scans up to the 10,000 newest events received in that interval and links to up to 20 matches. It reports pre-suppression matches and indicates when the sample is limited. A dry run records the result for review and creates no alerts.
+3. A different reviewer publishes or rejects the draft. Publishing requires a completed dry run for that version. A published replacement supersedes the prior version atomically. Workers pick up the new version on their next rule read. Events already processed stay processed.
+4. Use **Draft next version** to change an approved definition. To disable a rule, clear **Enable after publishing** in the next version and follow the same review workflow. To restore an earlier definition, create a new draft with those settings. Existing alerts retain the version that produced them.
+
+Definitions are immutable after a draft is saved. Reviewers can reject a draft to permit another version. The catalog supports up to 64 managed rules per tenant and preserves version history and audit records for draft creation, dry runs, publication, and rejection.
+
+## Suppression
+
+Set the interval to 1–1,440 minutes to allow one alert for each exact source and actor per rule version in each fixed UTC interval. Intervals are calculated from Unix epoch boundaries using the worker transaction time. Alerts near opposite sides of a boundary can occur close together. Events with missing actors remain individually alertable. Suppression affects alert creation while retaining the underlying events for search and investigations. Set the interval to 0 to disable suppression.

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
+import { testDetections } from "./detections.mjs";
 import { awsActor, entraActor, testCloudTrail } from "./cloudtrail.mjs";
 
 const database = process.env.OMNITRIX_TEST_DATABASE;
@@ -22,6 +23,7 @@ const otherTenant = "green-" + suffix;
 const token = randomBytes(32).toString("hex");
 const cloudTrailToken = randomBytes(32).toString("hex");
 const entraToken = randomBytes(32).toString("hex");
+const otherBrowserToken = randomBytes(32).toString("hex");
 const otherEntraToken = randomBytes(32).toString("hex");
 const secret = randomBytes(32).toString("hex");
 const config = join(temp, "config.json");
@@ -34,15 +36,16 @@ try {
       { tenant, source: "browser-fixture", sha256: createHash("sha256").update(token).digest("hex") },
       { tenant, source: "aws-cloudtrail", sha256: createHash("sha256").update(cloudTrailToken).digest("hex") },
       { tenant, source: "entra", sha256: createHash("sha256").update(entraToken).digest("hex") },
+      { tenant: otherTenant, source: "browser-fixture", sha256: createHash("sha256").update(otherBrowserToken).digest("hex") },
       { tenant: otherTenant, source: "entra", sha256: createHash("sha256").update(otherEntraToken).digest("hex") },
     ],
     entities: [{ tenant, id: "pilot-analyst", aliases: [
       { source: "entra", actor: entraActor }, { source: "aws-cloudtrail", actor: awsActor },
     ] }],
     memberships: [
-      { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, response_scopes: ["response:request", "response:review"] },
-      { subject: "browser-reviewer", tenant, role: "analyst", response_scopes: ["response:review"] },
-      { subject: "browser-analyst", tenant: otherTenant, role: "analyst" },
+      { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
+      { subject: "browser-reviewer", tenant, role: "analyst", detection_scopes: ["rules:review"], response_scopes: ["response:review"] },
+      { subject: "browser-analyst", tenant: otherTenant, role: "analyst", detection_scopes: ["rules:author"] },
     ],
     delegations: [{
       provider: "browser-mssp", subject: "browser-delegate", tenant,
@@ -233,6 +236,7 @@ try {
     assert((await response.json()).every((item) => item.status === "accepted"));
   }
   await testCloudTrail({ binary: cloudTrailBinary, temp, url, token: cloudTrailToken, page, tenant, otherTenant, analystHeaders });
+  await testDetections({ page, reviewer, secret, url, tenant, otherTenant, token, otherToken: otherBrowserToken });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, and scoped delegation");
 } finally {

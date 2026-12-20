@@ -45,8 +45,8 @@ type Case = {
   updated_at: string;
 };
 
-type Section = "alerts" | "cases" | "events" | "compliance" | "operations";
-type Selection = { section: Exclude<Section, "compliance" | "operations"> | "audit"; id: string };
+type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules";
+type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules"> | "audit"; id: string };
 type Page<T> = { items: T[]; next?: string };
 const statusLabels: Record<CaseStatus, string> = {
   open: "Open",
@@ -180,6 +180,7 @@ const sections = [
   { id: "alerts", label: "Alerts", heading: "Alert queue", scope: "alerts:read" },
   { id: "cases", label: "Cases", heading: "Cases", scope: "cases:read" },
   { id: "events", label: "Events", heading: "Event search", scope: "events:read" },
+  { id: "rules", label: "Rules", heading: "Detection rules", scope: "rules:read" },
   { id: "operations", label: "Operations", heading: "Ingestion operations", scope: "operations:read" },
   { id: "compliance", label: "Compliance", heading: "Compliance evidence", scope: "compliance:read" },
 ] as const;
@@ -218,10 +219,12 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
       </nav>
       <div className="heading">
         <h1>{current.heading}</h1>
-        {section !== "events" && section !== "compliance" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
+        {section !== "events" && section !== "compliance" && section !== "rules" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
-        {section === "compliance" ? <CompliancePanel base={base} /> : section === "operations" ? (
+        {section === "compliance" ? <CompliancePanel base={base} /> : section === "rules" ? (
+          <DetectionPanel base={base} membership={membership} />
+        ) : section === "operations" ? (
           <OperationsPanel base={base} refresh={refresh} />
         ) : section === "events" ? (
           <EventSearch base={base} selected={selection?.section === "events" ? selection.id : undefined}
@@ -300,6 +303,172 @@ function downloadReport(report: ComplianceReport) {
   link.download = "omnitrix-" + report.framework + "-evidence.html";
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+type DetectionDefinition = {
+  title: string; severity: string; class_uid: number; source?: string; activity_id?: number;
+  status_id?: number; suppression_minutes: number; enabled: boolean;
+};
+type DetectionRun = {
+  from: string; to: string; scanned: number; matched: number; truncated: boolean;
+  examples: { id: string; source: string; source_event_id: string; time: number }[];
+};
+type DetectionVersion = {
+  id: string; version: number; definition: DetectionDefinition; author: string; reviewer?: string;
+  state: "draft" | "published" | "superseded" | "rejected";
+  tested_at?: string; last_dry_run?: DetectionRun;
+};
+
+function DetectionPanel({ base, membership }: { base: string; membership: Membership }) {
+  const [refresh, setRefresh] = useState(0);
+  const [selected, setSelected] = useState("");
+  const [creating, setCreating] = useState(false);
+  const path = base + "/rules";
+  const { data, error } = useRecord<{ items: DetectionVersion[] }>(path, refresh);
+  const canAuthor = membership.scopes.includes("rules:author");
+  function saved(version: DetectionVersion) {
+    setCreating(false);
+    setSelected(version.id);
+    setRefresh((count) => count + 1);
+  }
+  return <section className="panel notice">
+    {canAuthor && <button onClick={() => setCreating(!creating)}>{creating ? "Cancel new rule" : "New rule"}</button>}
+    {creating && <DetectionForm key="new" path={path} saved={saved} />}
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading rules…</p>}
+    {data?.items.length === 0 && <p>No tenant rules yet.</p>}
+    {data && <ul className="entity-events" aria-label="Tenant rules">
+      {data.items.map((item) => <li key={item.id}>
+        <button aria-expanded={item.id === selected} onClick={() => setSelected(item.id === selected ? "" : item.id)}>
+          {item.definition.title} · v{item.version} {item.state}
+        </button>
+        {item.id === selected && <DetectionHistory key={item.id} path={path + "/" + item.id + "/versions"}
+          membership={membership} refresh={refresh} saved={saved} />}
+      </li>)}
+    </ul>}
+  </section>;
+}
+
+function DetectionForm({ path, original, saved }: {
+  path: string; original?: DetectionDefinition; saved: (version: DetectionVersion) => void;
+}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const activity = form.get("activity");
+    const status = form.get("status");
+    const input: DetectionDefinition = {
+      title: String(form.get("title")), severity: String(form.get("severity")), class_uid: Number(form.get("class")),
+      source: String(form.get("source")), suppression_minutes: Number(form.get("suppression")),
+      enabled: form.has("enabled"),
+      activity_id: activity === "" ? undefined : Number(activity),
+      status_id: status === "" ? undefined : Number(status),
+    };
+    setBusy(true);
+    setError("");
+    try {
+      saved(await api<DetectionVersion>(path, { method: "POST", body: JSON.stringify(input) }));
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form className="search-form notice" onSubmit={submit}>
+    <label>Rule title<input name="title" maxLength={200} defaultValue={original?.title} required /></label>
+    <label>Severity<select name="severity" defaultValue={original?.severity ?? "medium"}>
+      {["low", "medium", "high", "critical"].map((level) => <option key={level}>{level}</option>)}
+    </select></label>
+    <label>Event class<select name="class" defaultValue={original?.class_uid ?? 3002}>
+      <option value={3002}>Authentication</option><option value={6003}>API activity</option>
+    </select></label>
+    <label>Activity ID<input name="activity" type="number" min={0} max={2147483647} defaultValue={original?.activity_id} /></label>
+    <label>Status ID<input name="status" type="number" min={0} max={2147483647} defaultValue={original?.status_id} /></label>
+    <label>Exact source (optional)<input name="source" maxLength={128} defaultValue={original?.source} /></label>
+    <label>Suppression minutes (0 disables)<input name="suppression" type="number" min={0} max={1440}
+      defaultValue={original?.suppression_minutes ?? 0} required /></label>
+    <label><input type="checkbox" name="enabled" defaultChecked={original?.enabled ?? true} /> Enable after publishing</label>
+    <button disabled={busy}>Save draft</button>
+    {error && <p role="alert">{error}</p>}
+  </form>;
+}
+
+function DetectionHistory({ path, membership, refresh, saved }: {
+  path: string; membership: Membership; refresh: number; saved: (version: DetectionVersion) => void;
+}) {
+  const [before, setBefore] = useState(0);
+  const [editing, setEditing] = useState(false);
+  const { data, error } = useRecord<{ items: DetectionVersion[]; next?: number }>(
+    path + (before ? "?before=" + before : ""), refresh);
+  const latest = data?.items[0];
+  return <div>
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading versions…</p>}
+    {!before && latest && latest.state !== "draft" && membership.scopes.includes("rules:author") &&
+      <button onClick={() => setEditing(!editing)}>{editing ? "Cancel draft" : "Draft next version"}</button>}
+    {editing && latest && <DetectionForm key={latest.version} path={path} original={latest.definition}
+      saved={(item) => { setEditing(false); saved(item); }} />}
+    {data?.items.map((item) => <DetectionVersionPanel key={item.version} path={path + "/" + item.version}
+      item={item} membership={membership} saved={saved} />)}
+    {before > 0 && <button onClick={() => { setBefore(0); setEditing(false); }}>Latest versions</button>}
+    {data?.next && <button onClick={() => { setBefore(data.next!); setEditing(false); }}>Older versions</button>}
+  </div>;
+}
+
+function DetectionVersionPanel({ path, item, membership, saved }: {
+  path: string; item: DetectionVersion; membership: Membership; saved: (version: DetectionVersion) => void;
+}) {
+  const [hours, setHours] = useState(24);
+  const [run, setRun] = useState<DetectionRun>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const d = item.definition;
+  const reviewedByAnotherUser = membership.scopes.includes("rules:review") && item.author !== "user:" + membership.subject;
+  async function act(action: "dry-run" | "publish" | "reject") {
+    setBusy(true);
+    setError("");
+    try {
+      if (action === "dry-run") {
+        setRun(await api<DetectionRun>(path + "/dry-run", { method: "POST", body: JSON.stringify({ hours }) }));
+        saved(item);
+      } else {
+        saved(await api<DetectionVersion>(path + "/decision", { method: "POST", body: JSON.stringify({ decision: action }) }));
+      }
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const result = run ?? item.last_dry_run;
+  return <details open={item.state === "draft"}>
+    <summary>Version {item.version} · {item.state}</summary>
+    <p>{d.title} · {d.severity} · {d.enabled ? "Enabled on publication" : "Disabled on publication"}</p>
+    <p>Class {d.class_uid} · Activity {d.activity_id ?? "any"} · Status {d.status_id ?? "any"} · Source {d.source || "any"}</p>
+    <p>{d.suppression_minutes ? "One alert per source and actor in each " + d.suppression_minutes + "-minute interval" : "Suppression off"}</p>
+    <p className="muted">Author {item.author}{item.reviewer ? " · Reviewer " + item.reviewer : ""}</p>
+    <label>Historical lookback <select value={hours} onChange={(event) => setHours(Number(event.target.value))}>
+      <option value={1}>1 hour</option><option value={24}>24 hours</option><option value={168}>7 days</option>
+    </select></label>
+    <button disabled={busy} onClick={() => void act("dry-run")}>Run historical dry run</button>
+    {result && <div>
+      <p role="status">{result.matched} {result.matched === 1 ? "match" : "matches"} in {result.scanned} {result.scanned === 1 ? "event" : "events"} before suppression. {result.truncated ? "Sample limited to the 10,000 newest events." : ""}</p>
+      <p className="muted">{formatDate(result.from)} to {formatDate(result.to)}</p>
+      {result.examples.length > 0 && <ul aria-label="Dry-run evidence">
+        {result.examples.map((e) => <li key={e.id}>
+          <a href={"/?" + new URLSearchParams({ evidence: "event", tenant: membership.tenant, id: e.id })}>{e.source_event_id}</a>
+          {" · "}{e.source} · {formatDate(e.time)}
+        </li>)}
+      </ul>}
+    </div>}
+    {item.state === "draft" && reviewedByAnotherUser && <>
+      <button disabled={busy || (!item.tested_at && !run)} onClick={() => void act("publish")}>Approve and publish</button>
+      <button disabled={busy} onClick={() => void act("reject")}>Reject draft</button>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </details>;
 }
 
 type OperationsStatus = {

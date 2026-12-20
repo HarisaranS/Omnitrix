@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { setTimeout } from "node:timers/promises";
+
+export async function testDetections({ page, reviewer, secret, url, tenant, otherTenant, token, otherToken }) {
+  function call(subject, path, input) {
+    return fetch(url + "/api/v1/tenants/" + path, {
+      method: input === undefined ? "GET" : "POST",
+      headers: {
+        "X-Omnitrix-Subject": subject, "X-Omnitrix-Proxy-Secret": secret,
+        "Content-Type": "application/json", "X-Omnitrix-Request": "analyst-console",
+      },
+      body: input === undefined ? undefined : JSON.stringify(input),
+    });
+  }
+  const owner = "browser-analyst";
+  const approver = "browser-reviewer";
+  const title = "Unexpected cloud API activity";
+  const path = tenant + "/rules";
+  async function intake(records, credential = token) {
+    const response = await fetch(url + "/api/v1/ingest/events", {
+      method: "POST", headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
+      body: JSON.stringify({ records: records.map(([id, actor]) => ({
+        id, event: { schema_version: "1.3.0", time: Date.now(), class_uid: 6003,
+          activity_id: 0, status_id: 2, actor },
+      })) }),
+    });
+    assert.equal(response.status, 200);
+    assert((await response.json()).every((item) => item.status === "accepted"));
+  }
+  async function drain() {
+    for (let i = 0; i < 50; i++) {
+      const response = await call(owner, tenant + "/operations");
+      assert.equal(response.status, 200);
+      if ((await response.json()).pending === 0) return;
+      await setTimeout(100);
+    }
+    assert.fail("Detection queue did not drain");
+  }
+  async function managedAlerts(ruleID) {
+    const response = await call(owner, tenant + "/alerts");
+    assert.equal(response.status, 200);
+    return (await response.json()).items.filter((item) => item.rule_id === ruleID);
+  }
+
+  await page.getByLabel("Workspace").selectOption(tenant);
+  await page.getByRole("button", { name: "Rules", exact: true }).click();
+  await page.getByRole("button", { name: "New rule", exact: true }).click();
+  await page.getByLabel("Rule title").fill(title);
+  await page.getByLabel("Event class").selectOption("6003");
+  await page.getByLabel("Status ID", { exact: true }).fill("2");
+  await page.getByLabel("Exact source (optional)").fill("browser-fixture");
+  await page.getByLabel("Suppression minutes (0 disables)").fill("1440");
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await page.getByRole("button", { name: title + " · v1 draft", exact: true }).waitFor();
+
+  const catalog = await call(owner, path);
+  assert.equal(catalog.status, 200);
+  const rule = (await catalog.json()).items.find((item) => item.definition.title === title);
+  assert(rule);
+  const history = path + "/" + rule.id + "/versions";
+  const v1 = history + "/1";
+  assert.equal((await call(approver, v1 + "/decision", { decision: "publish" })).status, 409);
+  assert.equal((await call(owner, otherTenant + "/rules/" + rule.id + "/versions", rule.definition)).status, 404);
+
+  await intake([["historical-api-event", "dry-run-actor"]]);
+  await intake([["foreign-api-event", "dry-run-actor"]], otherToken);
+  await drain();
+  assert.equal((await managedAlerts(rule.id)).length, 0);
+  await page.getByRole("button", { name: "Run historical dry run", exact: true }).click();
+  await page.getByText(/1 match in \d+ events? before suppression/).waitFor();
+  await page.getByRole("link", { name: "historical-api-event" }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "foreign-api-event" }).count(), 0);
+  assert.equal((await call(owner, v1 + "/decision", { decision: "publish" })).status, 409);
+  assert.equal((await managedAlerts(rule.id)).length, 0);
+
+  await reviewer.getByRole("button", { name: "Rules", exact: true }).click();
+  await reviewer.getByRole("button", { name: title + " · v1 draft", exact: true }).click();
+  await reviewer.getByText(/1 match in \d+ events? before suppression/).waitFor();
+  await reviewer.getByRole("button", { name: "Approve and publish", exact: true }).click();
+  await reviewer.getByRole("button", { name: title + " · v1 published", exact: true }).waitFor();
+
+  await intake([["duplicate-actor-a", "same-actor"], ["duplicate-actor-b", "same-actor"], ["distinct-actor", "other-actor"]]);
+  await drain();
+  const firstAlerts = await managedAlerts(rule.id);
+  assert.equal(firstAlerts.length, 2);
+  assert(firstAlerts.every((alert) => alert.rule_version === 1));
+
+  await page.getByRole("button", { name: "Alerts", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(title) }).first().click();
+  await page.getByRole("button", { name: "Open case", exact: true }).click();
+  await page.getByText("Case details", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: title, exact: true }).waitFor();
+
+  await page.getByRole("button", { name: "Rules", exact: true }).click();
+  await page.getByRole("button", { name: title + " · v1 published", exact: true }).click();
+  await page.getByRole("button", { name: "Draft next version", exact: true }).click();
+  await page.getByLabel("Enable after publishing").uncheck();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await page.getByRole("button", { name: title + " · v2 draft", exact: true }).waitFor();
+
+  await intake([["before-disable", "new-actor"]]);
+  await drain();
+  assert.equal((await managedAlerts(rule.id)).length, 3);
+
+  await reviewer.reload();
+  await reviewer.getByRole("button", { name: "Rules", exact: true }).click();
+  await reviewer.getByRole("button", { name: title + " · v2 draft", exact: true }).click();
+  await reviewer.getByRole("button", { name: "Run historical dry run", exact: true }).click();
+  await reviewer.getByRole("button", { name: "Approve and publish", exact: true }).click();
+  await reviewer.getByRole("button", { name: title + " · v2 published", exact: true }).waitFor();
+
+  await intake([["after-disable", "post-publish-actor"]]);
+  await drain();
+  assert.equal((await managedAlerts(rule.id)).length, 3);
+  const versions = await call(owner, history);
+  assert.equal(versions.status, 200);
+  assert.deepEqual((await versions.json()).items.map((item) => [item.version, item.state, item.definition.enabled]),
+    [[2, "published", false], [1, "superseded", true]]);
+  await page.getByLabel("Workspace").selectOption(otherTenant);
+  await page.getByRole("button", { name: "Rules", exact: true }).click();
+  await page.getByText("No tenant rules yet.").waitFor();
+  console.log("Detection workflow passed: drafts, historical dry runs, independent approval, suppression, case creation and version history");
+}

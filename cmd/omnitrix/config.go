@@ -38,6 +38,7 @@ type membership struct {
 	Tenant            string   `json:"tenant"`
 	Role              string   `json:"role"`
 	ComplianceExports bool     `json:"compliance_exports,omitempty"`
+	DetectionScopes   []string `json:"detection_scopes,omitempty"`
 	ResponseScopes    []string `json:"response_scopes,omitempty"`
 }
 
@@ -56,23 +57,27 @@ const (
 	casesWrite      = "cases:write"
 	responseRequest = "response:request"
 	responseReview  = "response:review"
+	detectionRead   = "rules:read"
+	detectionAuthor = "rules:author"
+	detectionReview = "rules:review"
 	operationsRead  = "operations:read"
 	complianceRead  = "compliance:read"
 )
 
 type configuration struct {
-	Tenants        []string       `json:"tenants"`
-	Collectors     []collector    `json:"collectors"`
-	Memberships    []membership   `json:"memberships"`
-	Entities       []entityConfig `json:"entities,omitempty"`
-	entities       map[string]map[entityAlias]entityConfig
-	Delegations    []delegation `json:"delegations,omitempty"`
-	delegated      map[string]map[string]delegation
-	byDigest       map[[sha256.Size]byte]collector
-	sources        map[string][]sourcePolicy
-	bySubject      map[string]map[string]string
-	responseScopes map[string]map[string][]string
-	compliance     map[string]map[string]bool
+	Tenants         []string       `json:"tenants"`
+	Collectors      []collector    `json:"collectors"`
+	Memberships     []membership   `json:"memberships"`
+	Entities        []entityConfig `json:"entities,omitempty"`
+	entities        map[string]map[entityAlias]entityConfig
+	Delegations     []delegation `json:"delegations,omitempty"`
+	delegated       map[string]map[string]delegation
+	byDigest        map[[sha256.Size]byte]collector
+	sources         map[string][]sourcePolicy
+	bySubject       map[string]map[string]string
+	responseScopes  map[string]map[string][]string
+	detectionScopes map[string]map[string][]string
+	compliance      map[string]map[string]bool
 }
 
 func decodeStrict(r io.Reader, dst any) error {
@@ -147,6 +152,7 @@ func parseConfig(data []byte) (configuration, error) {
 	}
 	cfg.bySubject = make(map[string]map[string]string)
 	cfg.responseScopes = make(map[string]map[string][]string)
+	cfg.detectionScopes = make(map[string]map[string][]string)
 	cfg.compliance = make(map[string]map[string]bool)
 	for _, entry := range cfg.Memberships {
 		if !validSubject(entry.Subject) || !tenants[entry.Tenant] || (entry.Role != "analyst" && entry.Role != "viewer") {
@@ -164,6 +170,19 @@ func parseConfig(data []byte) (configuration, error) {
 				cfg.compliance[entry.Subject] = map[string]bool{}
 			}
 			cfg.compliance[entry.Subject][entry.Tenant] = true
+		}
+		if len(entry.DetectionScopes) > 0 {
+			seen := map[string]bool{}
+			for _, scope := range entry.DetectionScopes {
+				if entry.Role != "analyst" || (scope != detectionAuthor && scope != detectionReview) || seen[scope] {
+					return cfg, errors.New("invalid detection permission on direct membership")
+				}
+				seen[scope] = true
+			}
+			if cfg.detectionScopes[entry.Subject] == nil {
+				cfg.detectionScopes[entry.Subject] = map[string][]string{}
+			}
+			cfg.detectionScopes[entry.Subject][entry.Tenant] = append([]string{detectionRead}, entry.DetectionScopes...)
 		}
 		if len(entry.ResponseScopes) > 0 {
 			seen := map[string]bool{}
@@ -225,6 +244,7 @@ func (cfg configuration) access(subject, tenant string, now time.Time) session {
 			p.Scopes = append(p.Scopes, casesWrite, operationsRead)
 		}
 		p.Scopes = append(p.Scopes, cfg.responseScopes[subject][tenant]...)
+		p.Scopes = append(p.Scopes, cfg.detectionScopes[subject][tenant]...)
 		if cfg.compliance[subject][tenant] {
 			p.Scopes = append(p.Scopes, complianceRead)
 		}

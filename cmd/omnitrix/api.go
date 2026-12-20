@@ -98,6 +98,12 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/compliance/reports", s.authorize(s.complianceReport, complianceRead, casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/compliance/audit/{id}", s.authorize(s.auditEvidence, complianceRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations", s.authorize(s.operations, operationsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/rules", s.authorize(s.detectionCatalog, detectionRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/rules", s.authorize(s.createDetection, detectionAuthor))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/rules/{id}/versions", s.authorize(s.detectionHistory, detectionRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/rules/{id}/versions", s.authorize(s.createDetection, detectionAuthor))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/rules/{id}/versions/{version}/dry-run", s.authorize(s.dryRunDetection, detectionRead, eventsRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/rules/{id}/versions/{version}/decision", s.authorize(s.decideDetection, detectionReview))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusNotFound, "Endpoint not found.")
 	})

@@ -47,11 +47,14 @@ func (value *selectionValue) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type rule struct {
-	ID      string `yaml:"id"`
-	Title   string `yaml:"title"`
-	Level   string `yaml:"level"`
-	Version int    `yaml:"-"`
-	Source  struct {
+	ID                 string `yaml:"id"`
+	Title              string `yaml:"title"`
+	Level              string `yaml:"level"`
+	Version            int    `yaml:"-"`
+	managed            bool
+	eventSource        string
+	suppressionMinutes int
+	Source             struct {
 		Category string `yaml:"category"`
 	} `yaml:"logsource"`
 	Detection struct {
@@ -131,7 +134,7 @@ func loadRules(dir string) ([]rule, error) {
 }
 
 func (rule rule) matches(event normalizedEvent) bool {
-	if event.ClassUID != 3002 || event.ActivityID == nil || event.StatusID == nil {
+	if (!rule.managed && event.ClassUID != 3002) || event.ActivityID == nil || event.StatusID == nil {
 		return false
 	}
 	for field, value := range rule.Detection.Selection {
