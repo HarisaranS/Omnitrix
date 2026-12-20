@@ -38,8 +38,8 @@ type Case = {
   updated_at: string;
 };
 
-type Section = "alerts" | "cases" | "events";
-type Selection = { section: Section; id: string };
+type Section = "alerts" | "cases" | "events" | "compliance";
+type Selection = { section: Exclude<Section, "compliance"> | "audit"; id: string };
 type Page<T> = { items: T[]; next?: string };
 const statusLabels: Record<CaseStatus, string> = {
   open: "Open",
@@ -106,11 +106,25 @@ function Severity({ level }: { level: string }) {
   return <span className={"severity severity-" + level}>{level}</span>;
 }
 
+function evidenceLocation() {
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get("id") ?? "";
+  const kind = params.get("evidence");
+  const tenant = params.get("tenant") ?? "";
+  if (!tenant || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return undefined;
+  switch (kind) {
+    case "case": return { tenant, id, section: "cases" as const };
+    case "event": return { tenant, id, section: "events" as const };
+    case "audit": return { tenant, id, section: "audit" as const };
+  }
+}
+
 function App() {
   const [retry, setRetry] = useState(0);
   const { data: memberships, error, login } = useRecord<Membership[]>("session", retry);
-  const [tenant, setTenant] = useState("");
-  const membership = memberships?.find((item) => item.tenant === tenant) ?? memberships?.[0];
+  const [link, setLink] = useState(evidenceLocation);
+  const [tenant, setTenant] = useState(() => link?.tenant ?? "");
+  const membership = memberships?.find((item) => item.tenant === tenant) ?? (link ? undefined : memberships?.[0]);
 
   const [signOutError, setSignOutError] = useState("");
   async function signOut() {
@@ -133,7 +147,7 @@ function App() {
         {membership && (
           <div className="identity">
             <label htmlFor="workspace">Workspace</label>
-            <select id="workspace" value={membership.tenant} onChange={(event) => setTenant(event.target.value)}>
+            <select id="workspace" value={membership.tenant} onChange={(event) => { setLink(undefined); setTenant(event.target.value); }}>
               {memberships?.map((item) => <option key={item.tenant}>{item.tenant}</option>)}
             </select>
             <span className="role">{membership.provider ? "MSSP · " + membership.provider : membership.role}</span>
@@ -143,11 +157,11 @@ function App() {
       </header>
       <main id="main">
         {signOutError && <p role="alert">{signOutError}</p>}
-        {membership ? <Workspace key={membership.tenant} membership={membership} /> : (
+        {membership ? <Workspace key={membership.tenant} membership={membership} linked={link} /> : (
           <section className="panel notice">
             <h1>Analyst console</h1>
-            {error ? <><p role="alert">{error}</p>{login ? <a href={login}>Sign in</a> : <button onClick={() => setRetry(retry + 1)}>Try again</button>}</>
-              : <p role="status">Loading your workspaces…</p>}
+            {error ? <><p role="alert">{error}</p>{login ? <a href={link ? login + "?return_to=" + encodeURIComponent("/" + window.location.search) : login}>Sign in</a> : <button onClick={() => setRetry(retry + 1)}>Try again</button>}</>
+              : memberships && link ? <p role="alert">This evidence workspace is unavailable.</p> : <p role="status">Loading your workspaces…</p>}
           </section>
         )}
       </main>
@@ -159,12 +173,13 @@ const sections = [
   { id: "alerts", label: "Alerts", heading: "Alert queue", scope: "alerts:read" },
   { id: "cases", label: "Cases", heading: "Cases", scope: "cases:read" },
   { id: "events", label: "Events", heading: "Event search", scope: "events:read" },
+  { id: "compliance", label: "Compliance", heading: "Compliance evidence", scope: "compliance:read" },
 ] as const;
 
-function Workspace({ membership }: { membership: Membership }) {
+function Workspace({ membership, linked }: { membership: Membership; linked?: Selection }) {
   const permitted = sections.filter((item) => membership.scopes.includes(item.scope));
-  const [active, setActive] = useState<Section>();
-  const [selection, setSelection] = useState<Selection>();
+  const [active, setActive] = useState<Section | undefined>(linked?.section === "audit" ? "compliance" : linked?.section);
+  const [selection, setSelection] = useState<Selection | undefined>(linked);
   const [refresh, setRefresh] = useState(0);
   const base = "tenants/" + encodeURIComponent(membership.tenant);
   const current = permitted.find((item) => item.id === active) ?? permitted[0];
@@ -195,10 +210,10 @@ function Workspace({ membership }: { membership: Membership }) {
       </nav>
       <div className="heading">
         <h1>{current.heading}</h1>
-        {section !== "events" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
+        {section !== "events" && section !== "compliance" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
-        {section === "events" ? (
+        {section === "compliance" ? <CompliancePanel base={base} /> : section === "events" ? (
           <EventSearch base={base} selected={selection?.section === "events" ? selection.id : undefined}
             onSelect={showEvent} onSearch={() => setSelection(undefined)} />
         ) : (
@@ -209,7 +224,7 @@ function Workspace({ membership }: { membership: Membership }) {
         {selection && (
           <section className="panel detail" aria-label="Investigation details">
             <div className="detail-toolbar">
-              <span>{selection.section === "alerts" ? "Alert details" : selection.section === "cases" ? "Case details" : "Event details"}</span>
+              <span>{selection.section === "alerts" ? "Alert details" : selection.section === "cases" ? "Case details" : selection.section === "audit" ? "Audit record" : "Event details"}</span>
               <button onClick={() => setSelection(undefined)}>Close</button>
             </div>
             {selection.section === "alerts" ? (
@@ -219,6 +234,8 @@ function Workspace({ membership }: { membership: Membership }) {
               <CaseDetail key={selection.id} path={base + "/cases/" + selection.id} refresh={refresh}
                 writable={mayWriteCase} membership={membership} showEvent={maySeeAlert ? showEvent : undefined} saved={() => setRefresh((count) => count + 1)}
                 showAlert={maySeeAlert ? showAlert : undefined} />
+            ) : selection.section === "audit" ? (
+              <AuditDetail path={base + "/compliance/audit/" + selection.id} />
             ) : (
               <EventDetail key={selection.id} path={base + "/events/" + selection.id}
                 showAlert={maySeeAlert ? showAlert : undefined} />
@@ -228,6 +245,122 @@ function Workspace({ membership }: { membership: Membership }) {
       </div>
     </>
   );
+}
+
+type ComplianceEvidence = { id: string; kind: string; time: string; label: string; href: string };
+type ComplianceReport = {
+  framework: "soc2" | "iso27001"; edition: string; tenant: string; from: string; to: string;
+  generated_at: string; scope: string; version: number;
+  sections: { control: string; title: string; evidence: ComplianceEvidence[]; truncated: boolean }[];
+};
+type AuditEvidence = { id: string; time: string; actor: string; action: string; resource?: string };
+const frameworkLabel = { soc2: "SOC 2", iso27001: "ISO 27001" };
+
+function downloadReport(report: ComplianceReport) {
+  const title = frameworkLabel[report.framework] + " evidence report";
+  const doc = document.implementation.createHTMLDocument(title);
+  const charset = doc.createElement("meta");
+  charset.setAttribute("charset", "utf-8");
+  doc.head.prepend(charset);
+  function append(parent: HTMLElement, tag: string, value: string) {
+    const child = doc.createElement(tag);
+    child.textContent = value;
+    parent.append(child);
+    return child;
+  }
+  append(doc.body, "h1", title);
+  append(doc.body, "p", report.edition + " · Mapping version " + report.version);
+  append(doc.body, "p", "Tenant " + report.tenant + " · " + report.from + " to " + report.to);
+  append(doc.body, "p", "Generated " + report.generated_at);
+  append(doc.body, "p", report.scope);
+  for (const section of report.sections) {
+    append(doc.body, "h2", section.control + " · " + section.title);
+    if (!section.evidence.length) append(doc.body, "p", "No matching evidence in this window.");
+    if (section.truncated) append(doc.body, "p", "Showing the latest 50 evidence records.");
+    const list = append(doc.body, "ul", "");
+    for (const item of section.evidence) {
+      const row = append(list, "li", item.kind + " · " + item.time + " · ");
+      const link = append(row, "a", item.label) as HTMLAnchorElement;
+      link.href = new URL(item.href, window.location.origin).href;
+    }
+  }
+  const url = URL.createObjectURL(new Blob(["<!doctype html>\n", doc.documentElement.outerHTML], { type: "text/html;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "omnitrix-" + report.framework + "-evidence.html";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function CompliancePanel({ base }: { base: string }) {
+  const [report, setReport] = useState<ComplianceReport>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function generate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    setBusy(true);
+    setReport(undefined);
+    setError("");
+    try {
+      setReport(await api<ComplianceReport>(base + "/compliance/reports", {
+        method: "POST", body: JSON.stringify({ framework: fields.get("framework"), days: Number(fields.get("days")) }),
+      }));
+    } catch (failure) {
+      setError(message(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel notice compliance">
+      <form onSubmit={generate}>
+        <label htmlFor="compliance-framework">Framework</label>
+        <select id="compliance-framework" name="framework">
+          <option value="soc2">SOC 2</option><option value="iso27001">ISO 27001</option>
+        </select>
+        <label htmlFor="compliance-window">Reporting window</label>
+        <select id="compliance-window" name="days" defaultValue="30">
+          {[7, 30, 90].map((days) => <option key={days} value={days}>Last {days} days</option>)}
+        </select>
+        <button type="submit" disabled={busy}>{busy ? "Generating…" : "Generate report"}</button>
+      </form>
+      {error && <p role="alert">{error}</p>}
+      {report && (
+        <div>
+          <h2>{frameworkLabel[report.framework]} evidence report</h2>
+          <p>{report.scope}</p>
+          <button onClick={() => downloadReport(report)}>Download HTML report</button>
+          {report.sections.map((section) => (
+            <section key={section.control}>
+              <h3>{section.control} · {section.title}</h3>
+              {!section.evidence.length && <p>No matching evidence in this window.</p>}
+              {section.truncated && <p>Showing the latest 50 evidence records.</p>}
+              <ul>{section.evidence.map((item, index) => (
+                <li key={index}>
+                  <a href={item.href} target="_blank" rel="noopener">{item.label}</a>
+                  <span className="muted"> · {item.kind} · {formatDate(item.time)}</span>
+                </li>
+              ))}</ul>
+            </section>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AuditDetail({ path }: { path: string }) {
+  const { data, error } = useRecord<AuditEvidence>(path, 0);
+  if (!data || error) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading audit record…"}</p>;
+  return <div className="detail-body">
+    <h2>{data.action}</h2>
+    <p>Recorded {formatDate(data.time)}</p>
+    <p>Actor {data.actor}</p>
+    {data.resource && <p>Resource {data.resource}</p>}
+  </div>;
 }
 
 function usePage<T>(path: string, refresh: number) {
@@ -254,7 +387,7 @@ function usePage<T>(path: string, refresh: number) {
 }
 
 function Queue({ base, section, refresh, selected, onSelect }: {
-  base: string; section: Exclude<Section, "events">; refresh: number; selected?: string; onSelect?: (id: string) => void;
+  base: string; section: Exclude<Section, "events" | "compliance">; refresh: number; selected?: string; onSelect?: (id: string) => void;
 }) {
   const { current, error, loading, loadMore } = usePage<Alert | Case>(base + "/" + section, refresh);
 

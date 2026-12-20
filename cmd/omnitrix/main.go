@@ -72,6 +72,12 @@ func (s store) validateRole(ctx context.Context) error {
 	if err != nil || !isolated {
 		return errors.New("database migration or row isolation check failed")
 	}
+	var evidenceReady bool
+	err = s.pool.QueryRow(ctx, `SELECT has_column_privilege(current_user,'omnitrix.audit','evidence_id','SELECT')
+        AND NOT has_column_privilege(current_user,'omnitrix.audit','details','SELECT')`).Scan(&evidenceReady)
+	if err != nil || !evidenceReady {
+		return errors.New("compliance audit projection check failed")
+	}
 	var durable bool
 	err = s.pool.QueryRow(ctx, `SELECT current_setting('fsync') = 'on' AND current_setting('synchronous_commit') <> 'off'`).Scan(&durable)
 	if err != nil || !durable {

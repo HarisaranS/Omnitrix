@@ -19,6 +19,7 @@ const flowCookie = "__Host-omnitrix-flow"
 const sessionCookie = "__Host-omnitrix-session"
 
 type loginFlow struct {
+	returnTo        string
 	nonce, verifier string
 	expires         time.Time
 }
@@ -104,7 +105,8 @@ func setIdentityCookie(w http.ResponseWriter, name, token string, expires time.T
 func (g *identityGateway) login(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	state := opaqueToken()
-	flow := loginFlow{opaqueToken(), oauth2.GenerateVerifier(), now.Add(5 * time.Minute)}
+	flow := loginFlow{returnTo: evidenceReturn(r.URL.Query().Get("return_to")), nonce: opaqueToken(),
+		verifier: oauth2.GenerateVerifier(), expires: now.Add(5 * time.Minute)}
 	g.mu.Lock()
 	for id, pending := range g.flows {
 		if !now.Before(pending.expires) {
@@ -191,7 +193,7 @@ func (g *identityGateway) callback(w http.ResponseWriter, r *http.Request) {
 	g.sessions[sessionID] = loginSession{id.Subject, expires}
 	g.mu.Unlock()
 	setIdentityCookie(w, sessionCookie, sessionID, expires)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, flow.returnTo, http.StatusSeeOther)
 }
 
 func (g *identityGateway) subject(r *http.Request) string {
@@ -225,4 +227,19 @@ func (g *identityGateway) logout(w http.ResponseWriter, r *http.Request) {
 
 func noRedirect(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
+}
+
+// Reconstruct an allowed console evidence path rather than using a supplied redirect verbatim.
+func evidenceReturn(raw string) string {
+	parsed, err := url.ParseRequestURI(raw)
+	if err != nil || parsed.Host != "" || parsed.Scheme != "" || parsed.Path != "/" {
+		return "/"
+	}
+	values := parsed.Query()
+	tenant, kind, id := values.Get("tenant"), values.Get("evidence"), values.Get("id")
+	if !identifier.MatchString(tenant) || !uuidPattern.MatchString(id) ||
+		(kind != "case" && kind != "event" && kind != "audit") {
+		return "/"
+	}
+	return evidenceHref(tenant, kind, id)
 }

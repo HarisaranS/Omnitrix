@@ -109,6 +109,8 @@ def main():
     privileges = query(target, """
         SELECT has_table_privilege('omnitrix_archive','omnitrix.audit','SELECT')
         AND NOT has_table_privilege('omnitrix_app','omnitrix.audit','SELECT')
+        AND has_column_privilege('omnitrix_app','omnitrix.audit','evidence_id','SELECT')
+        AND NOT has_column_privilege('omnitrix_app','omnitrix.audit','details','SELECT')
         AND NOT has_table_privilege('omnitrix_archive','omnitrix.events','SELECT')
     """)
     if checks != "t" or privileges != "t":

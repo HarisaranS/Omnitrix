@@ -156,7 +156,8 @@ func TestPilotIdentityFlow(t *testing.T) {
 		return resp
 	}
 	call(app.Client(), "GET", app.URL+"/api/v1/session", "", nil, 401)
-	login := call(app.Client(), "GET", app.URL+"/auth/login", "", nil, 303)
+	target := evidenceHref(tenant, "case", "18467d00-c7d9-4ca0-9a9f-6bfda886870c")
+	login := call(app.Client(), "GET", app.URL+"/auth/login?"+url.Values{"return_to": {target}}.Encode(), "", nil, 303)
 	state := login.Cookies()[0]
 	if !state.Secure || !state.HttpOnly || state.SameSite != http.SameSiteLaxMode {
 		t.Fatal("OIDC flow cookie lacks required attributes")
@@ -165,6 +166,9 @@ func TestPilotIdentityFlow(t *testing.T) {
 	callbackURL := auth.Header.Get("Location")
 	call(app.Client(), "GET", callbackURL, "", nil, 401)
 	callback := call(app.Client(), "GET", callbackURL, "", state, 303)
+	if callback.Header.Get("Location") != target {
+		t.Fatal("evidence link was lost during sign-in")
+	}
 	call(app.Client(), "GET", callbackURL, "", state, 401)
 	var session *http.Cookie
 	for _, cookie := range callback.Cookies() {

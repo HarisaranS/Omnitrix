@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -27,7 +27,7 @@ try {
     tenants: [tenant, otherTenant],
     collectors: [{ tenant, source: "browser-fixture", sha256: createHash("sha256").update(token).digest("hex") }],
     memberships: [
-      { subject: "browser-analyst", tenant, role: "analyst", response_scopes: ["response:request", "response:review"] },
+      { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, response_scopes: ["response:request", "response:review"] },
       { subject: "browser-reviewer", tenant, role: "analyst", response_scopes: ["response:review"] },
       { subject: "browser-analyst", tenant: otherTenant, role: "analyst" },
     ],
@@ -75,11 +75,12 @@ try {
   assert.deepEqual((await submitted.json()).map((result) => result.status), ["accepted", "accepted"]);
 
   browser = await chromium.launch({ executablePath: process.env.OMNITRIX_CHROME || undefined });
-  const page = await browser.newPage({
+  const analystContext = await browser.newContext({
     // In a deployed environment these headers are injected by the authenticated gateway.
     extraHTTPHeaders: { "X-Omnitrix-Subject": "browser-analyst", "X-Omnitrix-Proxy-Secret": secret },
     viewport: { width: 1280, height: 800 },
   });
+  const page = await analystContext.newPage();
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -145,6 +146,35 @@ try {
   await page.getByRole("button", { name: /Failed sign-in Benign/i }).click();
   assert.equal(await page.getByLabel("Analyst notes").inputValue(), "Reviewed the source event in the browser flow.");
 
+  await page.getByRole("button", { name: "Compliance", exact: true }).click();
+  await page.getByRole("button", { name: "Generate report" }).click();
+  await page.getByRole("heading", { name: "SOC 2 evidence report" }).waitFor();
+  const links = [];
+  for (const kind of ["case", "event", "audit"]) {
+    const evidence = page.locator('a[href*="evidence=' + kind + '"]').first();
+    await evidence.waitFor();
+    links.push(await evidence.getAttribute("href"));
+  }
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download HTML report" }).click();
+  const download = await downloadPromise;
+  assert.equal(download.suggestedFilename(), "omnitrix-soc2-evidence.html");
+  const html = await readFile(await download.path(), "utf8");
+  assert(html.includes("CC7.2") && html.includes(url + "/?evidence=audit"));
+  await page.getByLabel("Framework").selectOption("iso27001");
+  await page.getByRole("button", { name: "Generate report" }).click();
+  await page.getByRole("heading", { name: "ISO 27001 evidence report" }).waitFor();
+  for (const [index, label] of ["Case details", "Event details", "Audit record"].entries()) {
+    const target = await page.context().newPage();
+    await target.goto(url + links[index]);
+    await target.getByText(label, { exact: true }).waitFor();
+    if (index === 0) await target.getByRole("heading", { name: "Failed sign-in", exact: true }).waitFor();
+    if (index === 1) await target.getByRole("heading", { name: "browser-event", exact: true }).waitFor();
+    if (index === 2) await target.getByText(/Actor user:browser-analyst/).waitFor();
+    await target.close();
+  }
+  await page.getByRole("button", { name: "Cases", exact: true }).click();
+  await page.getByRole("button", { name: /Failed sign-in Benign/i }).click();
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
     const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
@@ -160,12 +190,13 @@ try {
   await delegated.getByRole("heading", { name: "Event search" }).waitFor();
   assert.equal(await delegated.getByRole("button", { name: "Alerts", exact: true }).count(), 0);
   assert.equal(await delegated.getByRole("button", { name: "Cases", exact: true }).count(), 0);
+  assert.equal(await delegated.getByRole("button", { name: "Compliance", exact: true }).count(), 0);
   assert.equal(await delegated.getByLabel("Workspace").locator("option").count(), 1);
   await delegated.getByRole("button", { name: /Sign-in fixture/ }).click();
   await delegated.getByRole("heading", { name: "browser-event" }).waitFor();
   assert.equal(await delegated.getByRole("button", { name: "View alert" }).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, tenant switching, and scoped delegation");
+  console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, and scoped delegation");
 } finally {
   try {
     await browser?.close();

@@ -6,7 +6,7 @@ The initial summarizer runs locally and composes fixed observations from normali
 
 ## Upgrade
 
-Apply this migration to an existing playbook-enabled database before starting the current release.
+Apply this migration to an existing playbook-enabled database. Apply the [compliance migration](COMPLIANCE.md) before starting the current release.
 
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/005_copilot.sql

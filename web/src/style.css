@@ -43,7 +43,7 @@ button:disabled { cursor: default; opacity: .65; }
 .identity { min-width: 0; }
 .identity select { min-width: 0; max-width: min(22ch, 35vw); }
 main { max-width: 1500px; margin: 0 auto; padding: clamp(1rem, 4vw, 3rem); }
-.sections { display: flex; gap: 1.5rem; border-bottom: 1px solid var(--line); margin-bottom: 1.5rem; }
+.sections { display: flex; flex-wrap: wrap; gap: 1.5rem; border-bottom: 1px solid var(--line); margin-bottom: 1.5rem; }
 .sections button { background: transparent; border: 0; padding: .6rem .25rem .75rem; border-radius: 0; color: var(--muted); }
 .sections button[aria-current] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
 .heading { margin-bottom: 1rem; }
@@ -124,3 +124,7 @@ textarea { width: 100%; resize: vertical; }
 .copilot ol { padding-inline-start: 1.25rem; }
 .copilot li { margin-bottom: 1rem; }
 .copilot li button { overflow-wrap: anywhere; max-width: 100%; text-align: left; }
+
+.compliance h3 { margin-block: 1.25rem .5rem; }
+.compliance li { margin-block: .35rem; overflow-wrap: anywhere; }
+.compliance form { margin: 0 0 1rem; }

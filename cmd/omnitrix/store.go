@@ -17,7 +17,11 @@ type store struct {
 }
 
 func (s store) transaction(ctx context.Context, tenant string, fn func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return s.transactionOptions(ctx, tenant, pgx.TxOptions{}, fn)
+}
+
+func (s store) transactionOptions(ctx context.Context, tenant string, opts pgx.TxOptions, fn func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.pool, opts, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, "SELECT set_config('omnitrix.tenant', $1, true)", tenant)
 		// Bind the tenant to this transaction, including transactions sharing a pool connection.
 		if err != nil {

@@ -26,10 +26,11 @@ type collector struct {
 }
 
 type membership struct {
-	Subject        string   `json:"subject"`
-	Tenant         string   `json:"tenant"`
-	Role           string   `json:"role"`
-	ResponseScopes []string `json:"response_scopes,omitempty"`
+	Subject           string   `json:"subject"`
+	Tenant            string   `json:"tenant"`
+	Role              string   `json:"role"`
+	ComplianceExports bool     `json:"compliance_exports,omitempty"`
+	ResponseScopes    []string `json:"response_scopes,omitempty"`
 }
 
 type delegation struct {
@@ -47,6 +48,7 @@ const (
 	casesWrite      = "cases:write"
 	responseRequest = "response:request"
 	responseReview  = "response:review"
+	complianceRead  = "compliance:read"
 )
 
 type configuration struct {
@@ -58,6 +60,7 @@ type configuration struct {
 	byDigest       map[[sha256.Size]byte]collector
 	bySubject      map[string]map[string]string
 	responseScopes map[string]map[string][]string
+	compliance     map[string]map[string]bool
 }
 
 func decodeStrict(r io.Reader, dst any) error {
@@ -109,6 +112,7 @@ func parseConfig(data []byte) (configuration, error) {
 	}
 	cfg.bySubject = make(map[string]map[string]string)
 	cfg.responseScopes = make(map[string]map[string][]string)
+	cfg.compliance = make(map[string]map[string]bool)
 	for _, entry := range cfg.Memberships {
 		if !validSubject(entry.Subject) || !tenants[entry.Tenant] || (entry.Role != "analyst" && entry.Role != "viewer") {
 			return cfg, errors.New("invalid membership")
@@ -120,6 +124,12 @@ func parseConfig(data []byte) (configuration, error) {
 			return cfg, fmt.Errorf("duplicate membership for tenant %q", entry.Tenant)
 		}
 		cfg.bySubject[entry.Subject][entry.Tenant] = entry.Role
+		if entry.ComplianceExports {
+			if cfg.compliance[entry.Subject] == nil {
+				cfg.compliance[entry.Subject] = map[string]bool{}
+			}
+			cfg.compliance[entry.Subject][entry.Tenant] = true
+		}
 		if len(entry.ResponseScopes) > 0 {
 			seen := map[string]bool{}
 			for _, scope := range entry.ResponseScopes {
@@ -180,6 +190,9 @@ func (cfg configuration) access(subject, tenant string, now time.Time) session {
 			p.Scopes = append(p.Scopes, casesWrite)
 		}
 		p.Scopes = append(p.Scopes, cfg.responseScopes[subject][tenant]...)
+		if cfg.compliance[subject][tenant] {
+			p.Scopes = append(p.Scopes, complianceRead)
+		}
 		return p
 	}
 	grant, exists := cfg.delegated[subject][tenant]

@@ -42,7 +42,7 @@ func TestGrowthFlow(t *testing.T) {
 	cfg, err := parseConfig([]byte(fmt.Sprintf(`{
 		"tenants":[%q,%q],
 		"collectors":[{"tenant":%q,"source":"identity","sha256":"%x"},{"tenant":%q,"source":"identity","sha256":"%x"}],
-		"memberships":[{"subject":"admin","tenant":%q,"role":"analyst","response_scopes":["response:request","response:review"]},{"subject":"reviewer","tenant":%q,"role":"analyst","response_scopes":["response:review"]}],
+		"memberships":[{"subject":"admin","tenant":%q,"role":"analyst","compliance_exports":true,"response_scopes":["response:request","response:review"]},{"subject":"reviewer","tenant":%q,"role":"analyst","response_scopes":["response:review"]}],
 		"delegations":[
 			{"provider":"partner","subject":"delegate","tenant":%q,"scopes":["alerts:read","events:read","cases:read"],"expires_at":%q},
 			{"provider":"partner","subject":"writer","tenant":%q,"scopes":["cases:read","cases:write"],"expires_at":%q},
@@ -305,12 +305,49 @@ func TestGrowthFlow(t *testing.T) {
 		t.Fatal("Copilot modified the case")
 	}
 
+	reportPath := path + "/compliance/reports"
+	var report complianceReport
+	call("POST", reportPath, "reviewer", map[string]any{"framework": "soc2", "days": 30}, 403, nil)
+	call("POST", "tenants/"+b+"/compliance/reports", "admin", map[string]any{"framework": "soc2", "days": 30}, 403, nil)
+	call("POST", reportPath, "admin", map[string]any{"framework": "soc2", "days": 91}, 400, nil)
+	for _, framework := range []string{"soc2", "iso27001"} {
+		call("POST", reportPath, "admin", map[string]any{"framework": framework, "days": 30}, 200, &report)
+		if report.Framework != framework || report.Tenant != a || len(report.Sections) < 3 || len(report.Sections[0].Evidence) != 1 ||
+			len(report.Sections[1].Evidence) != 1 || report.Sections[1].Evidence[0].ID != opened.ID || len(report.Sections[2].Evidence) == 0 {
+			t.Fatalf("unexpected compliance report: %+v", report)
+		}
+		if report.Sections[0].Evidence[0].ID != claims[0].Citations[0].EventID {
+			t.Fatal("report did not cite the originating event")
+		}
+		for _, section := range report.Sections {
+			for _, ref := range section.Evidence {
+				if ref.Href != evidenceHref(a, ref.Kind, ref.ID) {
+					t.Fatalf("invalid evidence link: %+v", ref)
+				}
+			}
+		}
+	}
+	auditRef := report.Sections[2].Evidence[0]
+	auditPath := path + "/compliance/audit/" + auditRef.ID
+	call("GET", auditPath, "reviewer", nil, 403, nil)
+	var record complianceAuditRow
+	call("GET", auditPath, "admin", nil, 200, &record)
+	if record.ID != auditRef.ID || record.Action != auditRef.Label {
+		t.Fatalf("unexpected audit evidence: %+v", record)
+	}
+
 	if auditDSN := os.Getenv("OMNITRIX_TEST_ARCHIVE_DATABASE"); auditDSN != "" {
 		archive, err := pgxpool.New(ctx, auditDSN)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer archive.Close()
+		var foreignEvidence string
+		if err := archive.QueryRow(ctx, `SELECT evidence_id::text FROM omnitrix.audit WHERE tenant=$1 LIMIT 1`, b).Scan(&foreignEvidence); err != nil {
+			t.Fatal(err)
+		}
+		call("GET", path+"/compliance/audit/"+foreignEvidence, "admin", nil, 404, nil)
+
 		var executed, rolledBack int
 		if err := archive.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='response.executed'),
             count(*) FILTER (WHERE action='response.rolled_back') FROM omnitrix.audit WHERE tenant=$1`, a).Scan(&executed, &rolledBack); err != nil || executed != 2 || rolledBack != 2 {
