@@ -1,0 +1,9 @@
+title: Cortex XDR issue
+id: b4c4bb2a-56b7-4d1b-9b68-ec6b9ade32da
+logsource:
+  category: cortex_xdr_issue
+detection:
+  selection:
+    class_uid: 2004
+  condition: selection
+level: medium

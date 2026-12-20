@@ -1109,6 +1109,10 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  cortex_xdr_access: "Cortex XDR issue read permissions or credentials need attention",
+  cortex_xdr_response: "Cortex XDR returned an unexpected or incomplete issue response",
+  cortex_xdr_unavailable: "Cortex XDR is temporarily unavailable",
+  cortex_xdr_throttled: "Cortex XDR rate limit reached",
   sentinelone_access: "SentinelOne threat read permissions or credentials need attention",
   sentinelone_response: "SentinelOne returned an unexpected threat response",
   sentinelone_unavailable: "SentinelOne is temporarily unavailable",

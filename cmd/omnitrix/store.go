@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -137,7 +138,12 @@ func prepareIntake(records []json.RawMessage, credential collector) (preparedInt
 		if event.SentinelOne != nil {
 			sentinelOneAccount = event.SentinelOne.AccountID
 		}
-		if workspace != credential.SentinelWorkspace || falconCID != credential.FalconCID || sentinelOneAccount != credential.SentinelOneAccount {
+		cortexHost := ""
+		if event.CortexXDR != nil {
+			cortexHost = event.CortexXDR.Host
+		}
+		if workspace != credential.SentinelWorkspace || falconCID != credential.FalconCID ||
+			sentinelOneAccount != credential.SentinelOneAccount || cortexHost != credential.CortexXDRHost {
 			result.Status, result.ID = "tenant_mismatch", ""
 			continue
 		}
@@ -250,6 +256,9 @@ func providerFinding(event normalizedEvent) (scope, id, severity string) {
 	if item := event.SentinelOne; item != nil {
 		return item.AccountID, item.ID, item.AlertSeverity()
 	}
+	if item := event.CortexXDR; item != nil {
+		return item.Host, strconv.FormatInt(item.ID, 10), item.AlertSeverity()
+	}
 	return "", "", ""
 }
 
@@ -313,7 +322,7 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 				if (rule.eventSource != "" && rule.eventSource != event.source) || !rule.matches(event.event) {
 					continue
 				}
-				if rule.Source.Category == "endpoint_alert" || rule.Source.Category == "sentinel_incident" || rule.Source.Category == "falcon_alert" || rule.Source.Category == "sentinelone_threat" {
+				if rule.Source.Category == "endpoint_alert" || rule.Source.Category == "sentinel_incident" || rule.Source.Category == "falcon_alert" || rule.Source.Category == "sentinelone_threat" || rule.Source.Category == "cortex_xdr_issue" {
 					scope, findingID, severity := providerFinding(event.event)
 					batch.Queue(`INSERT INTO omnitrix.alerts
 						(tenant,event_id,rule_id,rule_version,title,severity,provider_source,provider_tenant,provider_finding_id)
