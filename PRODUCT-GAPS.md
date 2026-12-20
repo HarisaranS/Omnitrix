@@ -7,7 +7,7 @@ The expanded product blueprint identifies the launch baseline in section 21.10, 
 | Capability | Omnitrix today | Remaining launch work |
 | --- | --- | --- |
 | Connector operations | Microsoft Entra and AWS CloudTrail connectors, authenticated batch intake, source freshness and detection backlog, and CloudTrail poll and retry status | Add connector health history, ingestion lag monitoring, high-throughput CloudTrail delivery, and endpoint connector coverage. |
-| Search and investigation | Tenant-scoped event search and bounded related-event lookup | Add cross-source entity pivots, query controls for large tenants, and measured latency under concurrent ingestion. |
+| Search and investigation | Tenant-scoped event search and an evidence-linked Entra and CloudTrail timeline using configured identity aliases | Add entity graph pivots, query controls for large tenants, and measured latency under concurrent ingestion. |
 | Detection engineering | Versioned rules in the repository process durable events | Add rule validation and historical preview, controlled publishing, detection coverage reporting, and suppression. |
 | Case handling and response | Case disposition, evidence references, and approval-gated response with audit and rollback | Add ownership, handoff and due dates, operational notifications, and generation of case activity timelines. |
 | Analyst assistance and evidence | Read-only case summaries with analyst feedback and citations, plus scoped SOC 2 and ISO 27001 evidence exports | Expand evidence coverage and validate the reports with pilot operators and auditors. |

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
-import { testCloudTrail } from "./cloudtrail.mjs";
+import { awsActor, entraActor, testCloudTrail } from "./cloudtrail.mjs";
 
 const database = process.env.OMNITRIX_TEST_DATABASE;
 const binary = process.env.OMNITRIX_BINARY;
@@ -21,6 +21,8 @@ const tenant = "blue-" + suffix;
 const otherTenant = "green-" + suffix;
 const token = randomBytes(32).toString("hex");
 const cloudTrailToken = randomBytes(32).toString("hex");
+const entraToken = randomBytes(32).toString("hex");
+const otherEntraToken = randomBytes(32).toString("hex");
 const secret = randomBytes(32).toString("hex");
 const config = join(temp, "config.json");
 
@@ -31,7 +33,12 @@ try {
     collectors: [
       { tenant, source: "browser-fixture", sha256: createHash("sha256").update(token).digest("hex") },
       { tenant, source: "aws-cloudtrail", sha256: createHash("sha256").update(cloudTrailToken).digest("hex") },
+      { tenant, source: "entra", sha256: createHash("sha256").update(entraToken).digest("hex") },
+      { tenant: otherTenant, source: "entra", sha256: createHash("sha256").update(otherEntraToken).digest("hex") },
     ],
+    entities: [{ tenant, id: "pilot-analyst", aliases: [
+      { source: "entra", actor: entraActor }, { source: "aws-cloudtrail", actor: awsActor },
+    ] }],
     memberships: [
       { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, response_scopes: ["response:request", "response:review"] },
       { subject: "browser-reviewer", tenant, role: "analyst", response_scopes: ["response:review"] },
@@ -101,8 +108,8 @@ try {
   await page.getByText("Raw evidence", { exact: true }).click();
   await page.getByText(/<button>Untrusted markup/).waitFor();
   assert.equal(await page.getByRole("button", { name: "Untrusted markup" }).count(), 0);
-  await page.getByText("Related events", { exact: true }).click();
-  await page.getByRole("button", { name: /Earlier sign-in/ }).click();
+  await page.getByText("Entity timeline", { exact: true }).click();
+  await page.getByRole("link", { name: /Earlier sign-in/ }).click();
   await page.getByRole("heading", { name: "related-browser-event" }).waitFor();
   await page.getByRole("button", { name: "Events", exact: true }).click();
   await page.getByLabel("Actor or message").fill("Earlier");
@@ -207,7 +214,25 @@ try {
   await delegated.getByRole("heading", { name: "browser-event" }).waitFor();
   assert.equal(await delegated.getByRole("button", { name: "View alert" }).count(), 0);
   await page.getByLabel("Workspace").selectOption(tenant);
-  await testCloudTrail({ binary: cloudTrailBinary, temp, url, token: cloudTrailToken, page, otherTenant });
+  const analystHeaders = { "X-Omnitrix-Subject": "browser-analyst", "X-Omnitrix-Proxy-Secret": secret };
+  const fixture = (id, stamp, message) => ({
+    id, event: { schema_version: "1.3.0", time: stamp, class_uid: 3002, activity_id: 1,
+      status_id: 1, actor: entraActor, message }, raw: { id, userId: entraActor },
+  });
+  for (const [credential, records] of [
+    [entraToken, [fixture("entra-sign-in", now - 7 * 60_000, "Entra sign-in"),
+      fixture("entra-old", now - 60 * 60_000, "Outside correlation window")]],
+    [otherEntraToken, [fixture("other-entra", now - 7 * 60_000, "Other tenant Entra sign-in")]],
+    [token, [fixture("unmapped-source", now - 7 * 60_000, "Unmapped source with matching actor")]],
+  ]) {
+    const response = await fetch(url + "/api/v1/ingest/events", {
+      method: "POST", headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
+      body: JSON.stringify({ records }),
+    });
+    assert.equal(response.status, 200);
+    assert((await response.json()).every((item) => item.status === "accepted"));
+  }
+  await testCloudTrail({ binary: cloudTrailBinary, temp, url, token: cloudTrailToken, page, tenant, otherTenant, analystHeaders });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, and scoped delegation");
 } finally {

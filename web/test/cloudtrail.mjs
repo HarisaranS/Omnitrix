@@ -7,7 +7,10 @@ import { createServer } from "node:https";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
-export async function testCloudTrail({ binary, temp, url, token, page, otherTenant }) {
+export const entraActor = "c436b1fe-74f8-443f-b3d6-b255dc38095c";
+export const awsActor = "arn:aws:iam::123456789012:user/analyst";
+
+export async function testCloudTrail({ binary, temp, url, token, page, tenant, otherTenant, analystHeaders }) {
   const checkpoint = join(temp, "cloudtrail-checkpoint");
   const bin = join(temp, "bin");
   const key = join(temp, "key.pem");
@@ -23,7 +26,7 @@ export async function testCloudTrail({ binary, temp, url, token, page, otherTena
   const event = {
     eventID: id, eventTime, eventName: "ConsoleLogin", eventSource: "signin.amazonaws.com",
     awsRegion: "us-east-1", recipientAccountId: "123456789012",
-    userIdentity: { type: "IAMUser", arn: "arn:aws:iam::123456789012:user/analyst" },
+    userIdentity: { type: "IAMUser", arn: awsActor },
     responseElements: { ConsoleLogin: "Failure" },
     requestParameters: { omitted: "fixture-sensitive-field" },
   };
@@ -141,11 +144,28 @@ if (args[0] === "sts") {
     await page.getByRole("heading", { name: "Failed sign-in", exact: true }).waitFor();
     await page.getByRole("button", { name: "View alert evidence" }).waitFor();
 
+    await page.getByText("Entity timeline", { exact: true }).click();
+    const timeline = page.getByRole("list", { name: "Entity events, newest first" });
+    await page.getByText("pilot-analyst", { exact: true }).waitFor();
+    await timeline.getByRole("link", { name: "Entra sign-in", exact: true }).waitFor();
+    const links = timeline.getByRole("link");
+    assert.deepEqual(await links.allTextContents(), ["signin.amazonaws.com ConsoleLogin", "Entra sign-in"]);
+    const entraLink = new URL(await links.nth(1).getAttribute("href"), url);
+    assert.equal(entraLink.searchParams.get("tenant"), tenant);
+    const evidenceID = entraLink.searchParams.get("id");
+    const foreign = await fetch(url + "/api/v1/tenants/" + otherTenant + "/events/" + evidenceID,
+      { headers: analystHeaders });
+    assert.equal(foreign.status, 404);
+    await links.nth(1).click();
+    await page.getByRole("heading", { name: "entra-sign-in", exact: true }).waitFor();
+    await page.getByText("Raw evidence", { exact: true }).click();
+    await page.getByText(new RegExp(entraActor)).last().waitFor();
+
     await page.getByLabel("Workspace").selectOption(otherTenant);
     await page.getByRole("button", { name: "Operations", exact: true }).click();
-    await page.getByText("This tenant has no configured ingestion sources.").waitFor();
+    await page.getByRole("heading", { name: "Ingestion sources" }).waitFor();
     assert.equal(await page.getByText("aws-cloudtrail", { exact: true }).count(), 0);
-    console.log("CloudTrail flow passed: denied poll, retry, pagination, replay, evidence, case creation and tenant isolation");
+    console.log("CloudTrail flow passed: denied poll, retry, pagination, replay, case creation, Entra correlation links and tenant isolation");
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "exit");

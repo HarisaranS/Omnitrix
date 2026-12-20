@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -177,58 +176,4 @@ func (s server) eventDetail(w http.ResponseWriter, r *http.Request, p session) {
 		return
 	}
 	reply(w, http.StatusOK, evidence)
-}
-
-type investigation struct {
-	Actor         string     `json:"actor,omitempty"`
-	WindowMinutes int        `json:"window_minutes"`
-	Related       []eventRow `json:"related"`
-	Truncated     bool       `json:"truncated"`
-}
-
-func (s server) investigation(w http.ResponseWriter, r *http.Request, p session) {
-	id := r.PathValue("id")
-	ctx := r.Context()
-	result := investigation{WindowMinutes: 15, Related: []eventRow{}}
-	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		var seedID string
-		var seedTime int64
-		err := tx.QueryRow(ctx, `SELECT e.id::text, coalesce(e.normalized->>'actor',''), (e.normalized->>'time')::bigint
-			FROM omnitrix.alerts a JOIN omnitrix.events e ON (a.tenant,a.event_id) = (e.tenant,e.id)
-			WHERE a.tenant=$1 AND a.id=$2`, p.Tenant, id).Scan(&seedID, &result.Actor, &seedTime)
-		if err != nil {
-			return err
-		}
-		result.Related, result.Truncated, err = relatedEvents(ctx, tx, p.Tenant, seedID, result.Actor, seedTime, result.WindowMinutes, pageSize)
-		if err != nil {
-			return err
-		}
-		return auditRead(ctx, tx, p, "investigation.read", id, map[string]int{"related_count": len(result.Related)})
-	})
-	if err != nil {
-		dbError(w, err)
-		return
-	}
-	reply(w, http.StatusOK, result)
-}
-
-func relatedEvents(ctx context.Context, tx pgx.Tx, tenant, seedID, actor string, seedTime int64, minutes, limit int) ([]eventRow, bool, error) {
-	if strings.TrimSpace(actor) == "" {
-		return []eventRow{}, false, nil
-	}
-	window := int64(minutes) * time.Minute.Milliseconds()
-	rows, err := tx.Query(ctx, `SELECT `+eventFields+` FROM omnitrix.events e
-        WHERE e.tenant=$1 AND e.normalized->>'actor'=$2 AND e.id<>$3
-        AND (e.normalized->>'time')::bigint BETWEEN $4 AND $5
-        ORDER BY (e.normalized->>'time')::bigint DESC, e.id DESC LIMIT $6`,
-		tenant, actor, seedID, seedTime-window, seedTime+window, limit+1)
-	if err != nil {
-		return nil, false, err
-	}
-	events, err := scanEvents(rows)
-	if err != nil {
-		return nil, false, err
-	}
-	truncated := len(events) > limit
-	return events[:min(len(events), limit)], truncated, nil
 }

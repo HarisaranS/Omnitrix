@@ -128,3 +128,7 @@ textarea { width: 100%; resize: vertical; }
 .compliance h3 { margin-block: 1.25rem .5rem; }
 .compliance li { margin-block: .35rem; overflow-wrap: anywhere; }
 .compliance form { margin: 0 0 1rem; }
+
+.entity-events { list-style: none; margin: 0; padding: 0; }
+.entity-events li { display: grid; gap: .25rem; padding: .6rem 0; border-top: 1px solid var(--line); }
+.entity-events span, .entity-events time { color: var(--muted); }

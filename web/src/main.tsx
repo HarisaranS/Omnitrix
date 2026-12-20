@@ -23,7 +23,14 @@ type EventRecord = {
   raw?: string;
 };
 type Evidence = Alert & Omit<EventRecord, "id">;
-type Investigation = { actor?: string; window_minutes: number; related: EventRecord[]; truncated: boolean };
+type Investigation = {
+  actor?: string;
+  entity_id?: string;
+  seed: EventRecord;
+  window_minutes: number;
+  related: EventRecord[];
+  truncated: boolean;
+};
 type CaseStatus = "open" | "investigating" | "confirmed" | "benign";
 type Case = {
   id: string;
@@ -231,7 +238,7 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
               <button onClick={() => setSelection(undefined)}>Close</button>
             </div>
             {selection.section === "alerts" ? (
-              <AlertDetail key={selection.id} path={base + "/alerts/" + selection.id} refresh={refresh}
+              <AlertDetail key={selection.id} path={base + "/alerts/" + selection.id} tenant={membership.tenant} refresh={refresh}
                 writable={mayWriteCase} showCase={showCase} showEvent={showEvent} />
             ) : selection.section === "cases" ? (
               <CaseDetail key={selection.id} path={base + "/cases/" + selection.id} refresh={refresh}
@@ -495,12 +502,11 @@ function Queue({ base, section, refresh, selected, onSelect }: {
   );
 }
 
-function AlertDetail({ path, refresh, writable, showCase, showEvent }: {
-  path: string; refresh: number; writable: boolean; showCase: (id: string) => void; showEvent: (id: string) => void;
+function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
+  path: string; tenant: string; refresh: number; writable: boolean; showCase: (id: string) => void; showEvent: (id: string) => void;
 }) {
   const { data, error } = useRecord<Evidence>(path, refresh);
   const [opening, setOpening] = useState(false);
-  const [correlate, setCorrelate] = useState(false);
   const [actionError, setActionError] = useState("");
   async function openCase() {
     setOpening(true);
@@ -528,10 +534,7 @@ function AlertDetail({ path, refresh, writable, showCase, showEvent }: {
       </dl>
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
-      <details onToggle={(event) => setCorrelate(event.currentTarget.open)}>
-        <summary>Related events</summary>
-        {correlate && <RelatedEvents path={path + "/investigation"} refresh={refresh} showEvent={showEvent} />}
-      </details>
+      <EntityTimeline path={path + "/investigation"} tenant={tenant} refresh={refresh} showEvent={showEvent} />
       {actionError && <p role="alert">{actionError}</p>}
       {data.case_id ? <button className="primary" onClick={() => showCase(data.case_id!)}>View case</button> :
         writable && <button className="primary" disabled={opening} onClick={openCase}>{opening ? "Opening…" : "Open case"}</button>}
@@ -602,19 +605,43 @@ function EventSearchResults({ path, selected, onSelect }: {
 }
 
 
-function RelatedEvents({ path, refresh, showEvent }: {
-  path: string; refresh: number; showEvent: (id: string) => void;
+function EntityTimeline({ path, tenant, refresh, showEvent }: {
+  path: string; tenant: string; refresh: number; showEvent: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Entity timeline</summary>
+    {open && <TimelineEntries path={path} tenant={tenant} refresh={refresh} showEvent={showEvent} />}
+  </details>;
+}
+
+function TimelineEntries({ path, tenant, refresh, showEvent }: {
+  path: string; tenant: string; refresh: number; showEvent: (id: string) => void;
 }) {
   const { data, error } = useRecord<Investigation>(path, refresh);
-  if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading related events…"}</p>;
-  return (
-    <div className="notice">
-      {data.actor ? <p>Actor {data.actor} · ±{data.window_minutes} minutes</p> : <p>This event has no actor to correlate.</p>}
-      {data.actor && data.related.length === 0 && <p>No related events in this window.</p>}
-      {data.related.length > 0 && <div className="queue"><EventRows items={data.related} onSelect={showEvent} /></div>}
-      {data.truncated && <p>Showing the latest 50 related events.</p>}
-    </div>
-  );
+  if (error || !data) return <p role={error ? "alert" : "status"}>{error || "Loading entity timeline…"}</p>;
+  const events = [data.seed, ...data.related].sort((a, b) => b.event.time - a.event.time);
+  return <div>
+    {data.entity_id ? <p><strong>{data.entity_id}</strong> · Configured identity aliases</p> :
+      data.actor ? <p>Actor {data.actor} · Same-source matches</p> : <p>No actor was recorded for the alert event.</p>}
+    <p className="muted">±{data.window_minutes} minutes around the alert event</p>
+    {data.actor && data.related.length === 0 && <p>No related events in this window.</p>}
+    <ol className="entity-events" aria-label="Entity events, newest first">
+      {events.map((item) => (
+        <li key={item.id}>
+          <a href={"/?" + new URLSearchParams({ evidence: "event", tenant, id: item.id })}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              showEvent(item.id);
+            }}>{item.event.message || item.source_event_id}</a>
+          <span>{item.source} · {item.event.actor || item.source_event_id}</span>
+          <time>{formatDate(item.event.time)}{item.id === data.seed.id ? " · Alert event" : ""}</time>
+        </li>
+      ))}
+    </ol>
+    {data.truncated && <p>Showing the 50 most recent matches and the alert event.</p>}
+  </div>;
 }
 
 function EventDetail({ path, showAlert }: { path: string; showAlert?: (id: string) => void }) {
@@ -649,6 +676,8 @@ function CaseDetail({ path, refresh, writable, saved, showAlert, membership, sho
       {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
         <dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl>
       )}
+      {showEvent && <EntityTimeline path={"tenants/" + encodeURIComponent(membership.tenant) + "/alerts/" + data.alert_id + "/investigation"}
+        tenant={membership.tenant} refresh={refresh} showEvent={showEvent} />}
       {showEvent && <CopilotPanel path={path + "/copilot"} revision={data.revision} writable={writable} showEvent={showEvent} />}
       <ResponsePanel path={path + "/responses"} refresh={refresh} membership={membership} changed={saved} />
     </div>

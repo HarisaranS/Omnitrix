@@ -61,9 +61,11 @@ const (
 )
 
 type configuration struct {
-	Tenants        []string     `json:"tenants"`
-	Collectors     []collector  `json:"collectors"`
-	Memberships    []membership `json:"memberships"`
+	Tenants        []string       `json:"tenants"`
+	Collectors     []collector    `json:"collectors"`
+	Memberships    []membership   `json:"memberships"`
+	Entities       []entityConfig `json:"entities,omitempty"`
+	entities       map[string]map[entityAlias]entityConfig
 	Delegations    []delegation `json:"delegations,omitempty"`
 	delegated      map[string]map[string]delegation
 	byDigest       map[[sha256.Size]byte]collector
@@ -139,6 +141,9 @@ func parseConfig(data []byte) (configuration, error) {
 		for _, source := range slices.Sorted(maps.Keys(sources)) {
 			cfg.sources[tenant] = append(cfg.sources[tenant], sourcePolicy{source, sources[source]})
 		}
+	}
+	if err := cfg.indexEntities(policies); err != nil {
+		return cfg, err
 	}
 	cfg.bySubject = make(map[string]map[string]string)
 	cfg.responseScopes = make(map[string]map[string][]string)

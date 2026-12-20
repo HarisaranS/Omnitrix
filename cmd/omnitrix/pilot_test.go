@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	collectorprotocol "github.com/HarisaranS/Omnitrix/internal/collector"
 	"github.com/HarisaranS/Omnitrix/internal/entra"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -44,13 +45,22 @@ func TestPilotIdentityFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	const token = "integration-entra-collector-fixture-only"
+	const cloudToken = "integration-cloud-collector-fixture-only"
+	const cloudActor = "arn:aws:iam::123456789012:user/pilot"
 	tenant := "pilot-" + time.Now().UTC().Format("20060102T150405.000000000")
 	memberships := map[string]map[string]string{"pilot-subject": {tenant: "analyst"}}
 	cfg := configuration{
 		Tenants: []string{tenant}, bySubject: memberships,
+		Entities: []entityConfig{{Tenant: tenant, ID: "pilot-entity", Aliases: []entityAlias{
+			{Source: "entra", Actor: "fixture-user"}, {Source: "cloudtrail", Actor: cloudActor},
+		}}},
 		byDigest: map[[sha256.Size]byte]collector{
-			sha256.Sum256([]byte(token)): {Tenant: tenant, Source: "entra"},
+			sha256.Sum256([]byte(token)):      {Tenant: tenant, Source: "entra"},
+			sha256.Sum256([]byte(cloudToken)): {Tenant: tenant, Source: "cloudtrail"},
 		},
+	}
+	if err := cfg.indexEntities(map[string]map[string]int{tenant: {"entra": 60, "cloudtrail": 60}}); err != nil {
+		t.Fatal(err)
 	}
 	s := server{db: store{pool}, config: cfg, proxySecret: "unused-header-in-native-mode"}
 	app := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -284,7 +294,14 @@ func TestPilotIdentityFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if processed, err := s.db.process(ctx, tenant, rules); err != nil || processed != 2 {
+	if err := collectorprotocol.Send(ctx, app.Client(), connector.IntakeURL, cloudToken, []collectorprotocol.Record[map[string]string]{{
+		ID: "aws-api-event", Normalized: map[string]any{"schema_version": "1.3.0", "time": now.Add(-9 * time.Minute).UnixMilli(),
+			"class_uid": 6003, "activity_id": 0, "status_id": 1, "actor": cloudActor, "message": "iam.amazonaws.com ListRoles"},
+		Raw: map[string]string{"eventName": "ListRoles"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := s.db.process(ctx, tenant, rules); err != nil || processed != 3 {
 		t.Fatalf("detection worker processed %d records: %v", processed, err)
 	}
 	path := app.URL + "/api/v1/tenants/" + tenant
@@ -299,6 +316,13 @@ func TestPilotIdentityFlow(t *testing.T) {
 	if err := json.NewDecoder(evidence.Body).Decode(&detail); err != nil || detail.SourceID != "graph-failure" ||
 		!strings.Contains(detail.Raw, "50126") || strings.Contains(detail.Raw, "excluded@example.invalid") {
 		t.Fatalf("unexpected Entra evidence: %+v, %v", detail, err)
+	}
+	var timeline investigation
+	investigated := call(app.Client(), "GET", alertPath+"/investigation", "", session, 200)
+	if err := json.NewDecoder(investigated.Body).Decode(&timeline); err != nil || timeline.EntityID != "pilot-entity" ||
+		timeline.Seed.SourceID != "graph-failure" || len(timeline.Related) != 2 ||
+		timeline.Related[0].SourceID != "aws-api-event" || timeline.Related[1].SourceID != "graph-success" {
+		t.Fatalf("unexpected cross-provider timeline: %+v, %v", timeline, err)
 	}
 	opened := call(app.Client(), "POST", alertPath+"/case", "{}", session, 201)
 	var c caseRow

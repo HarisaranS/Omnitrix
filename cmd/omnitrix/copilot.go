@@ -161,7 +161,7 @@ func (s server) generateSummary(w http.ResponseWriter, r *http.Request, p sessio
 		if err != nil {
 			return err
 		}
-		related, truncated, err := relatedEvents(ctx, tx, p.Tenant, seed.ID, seed.Event.Actor, seed.Event.Time, copilotWindowMinutes, copilotRelatedLimit)
+		related, truncated, err := s.config.correlateEvents(ctx, tx, p.Tenant, seed, copilotWindowMinutes, copilotRelatedLimit)
 		if err != nil {
 			return err
 		}
