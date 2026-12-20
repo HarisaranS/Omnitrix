@@ -122,3 +122,34 @@ jobs:
             docker compose -f compose.yaml -f compose.failover.yaml --env-file .omnitrix-local/compose.env \
               -p omnitrix-failover-ci --profile ha down
           fi
+
+  quorum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OMNITRIX_UPSTREAM: "app:8080 app-standby:8080"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.12'
+      - name: Initialize the quorum lab
+        run: |
+          if ! command -v htpasswd >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y apache2-utils
+          fi
+          python3 deploy/compose/init-local.py --database-ha
+      - name: Start three voters and database nodes
+        run: |
+          docker compose -f compose.yaml -f compose.quorum.yaml --env-file .omnitrix-local/compose.env \
+            -p omnitrix-quorum-ci --profile ha up --build --wait --wait-timeout 180
+      - name: Verify host loss and partition fencing
+        run: bash deploy/compose/quorum/drill.sh .omnitrix-local omnitrix-quorum-ci
+      - name: Stop the lab
+        if: always()
+        run: |
+          if test -f .omnitrix-local/compose.env; then
+            docker compose -f compose.yaml -f compose.quorum.yaml --env-file .omnitrix-local/compose.env \
+              -p omnitrix-quorum-ci --profile ha down
+          fi

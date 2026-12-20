@@ -132,6 +132,8 @@ http://:8080 {{
     write(directory, "database-url", f"postgres://omnitrix_app:{db_password}@db:5432/omnitrix?sslmode=disable")
     if args.database_ha:
         write(directory, "db-replication-password", secrets.token_hex(32))
+        write(directory, "database-quorum-url",
+              f"postgres://omnitrix_app:{db_password}@db-router:5432/omnitrix?sslmode=disable&connect_timeout=2")
         write(directory, "database-ha-url",
               f"postgres://omnitrix_app:{db_password}@db:5432,db-standby:5432/omnitrix"
               "?sslmode=disable&target_session_attrs=read-write&connect_timeout=2")

@@ -51,6 +51,8 @@ bash deploy/compose/failover/controller.sh "$lab/config" omnitrix-failover
 Run the drill or the standalone controller for a project. The drill starts and stops its own controller. A controller interrupted during transition leaves a marker and refuses to resume automatically. Inspect which node is writable and verify the fence before recovery. The remaining primary temporarily runs without a synchronous partner during rebuild. Old timeline directories are retained, so allow space for a full copy on each rebuild.
 
 ## Production topology
+See [quorum-based multi-host HA](MULTI-HOST.md) for a three-node PostgreSQL and etcd topology and the network partition drill.
+
 
 Run the gateways and APIs in separate failure domains behind a redundant external load balancer. Configure a managed PostgreSQL HA cluster or a provisioned primary election and fencing system, with a writable-primary endpoint or the tested multi-host DSN. The local lab has one Docker host, one entry proxy, and a host-side controller that requires Docker control-plane access. Validate host or zone loss and the desired recovery objectives in your deployment.
 

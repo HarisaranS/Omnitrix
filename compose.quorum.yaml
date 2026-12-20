@@ -1,0 +1,77 @@
+# Local fault lab. Separate containers model nodes and separate networks model the control and data planes.
+services:
+  db:
+    profiles: [unused-single-db]
+  migrate:
+    environment:
+      PGHOST: db-router
+    depends_on: !override
+      db-router:
+        condition: service_started
+    entrypoint: ["/bin/sh", "/opt/quorum/migrate.sh"]
+    volumes:
+      - ./deploy/compose/quorum:/opt/quorum:ro
+  db-router:
+    image: haproxy:3.2-alpine
+    volumes:
+      - ./deploy/compose/quorum/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    networks: [storage]
+    depends_on: [pg1, pg2, pg3]
+  etcd1:
+    image: gcr.io/etcd-development/etcd:v3.5.25
+    command: ["/usr/local/bin/etcd", "--name=etcd1", "--data-dir=/data", "--listen-client-urls=http://0.0.0.0:2379", "--advertise-client-urls=http://etcd1:2379", "--listen-peer-urls=http://0.0.0.0:2380", "--initial-advertise-peer-urls=http://etcd1:2380", "--initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380"]
+    networks: [quorum]
+    volumes: [etcd1_data:/data]
+  pg1: &pg
+    build: ./deploy/compose/quorum
+    entrypoint: ["/bin/sh", "/opt/quorum/start.sh"]
+    secrets: [db_admin_password, db_replication_password]
+    networks: [quorum, storage]
+    depends_on: [etcd1, etcd2, etcd3]
+    environment:
+      PATRONI_NAME: pg1
+      OMNITRIX_LAB_WATCHDOG: "off"
+    volumes:
+      - pg1_data:/var/lib/postgresql/data
+      - ./deploy/compose/quorum:/opt/quorum:ro
+  etcd2:
+    image: gcr.io/etcd-development/etcd:v3.5.25
+    command: ["/usr/local/bin/etcd", "--name=etcd2", "--data-dir=/data", "--listen-client-urls=http://0.0.0.0:2379", "--advertise-client-urls=http://etcd2:2379", "--listen-peer-urls=http://0.0.0.0:2380", "--initial-advertise-peer-urls=http://etcd2:2380", "--initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380"]
+    networks: [quorum]
+    volumes: [etcd2_data:/data]
+  pg2:
+    <<: *pg
+    environment:
+      PATRONI_NAME: pg2
+      OMNITRIX_LAB_WATCHDOG: "off"
+    volumes:
+      - pg2_data:/var/lib/postgresql/data
+      - ./deploy/compose/quorum:/opt/quorum:ro
+  etcd3:
+    image: gcr.io/etcd-development/etcd:v3.5.25
+    command: ["/usr/local/bin/etcd", "--name=etcd3", "--data-dir=/data", "--listen-client-urls=http://0.0.0.0:2379", "--advertise-client-urls=http://etcd3:2379", "--listen-peer-urls=http://0.0.0.0:2380", "--initial-advertise-peer-urls=http://etcd3:2380", "--initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380"]
+    networks: [quorum]
+    volumes: [etcd3_data:/data]
+  pg3:
+    <<: *pg
+    environment:
+      PATRONI_NAME: pg3
+      OMNITRIX_LAB_WATCHDOG: "off"
+    volumes:
+      - pg3_data:/var/lib/postgresql/data
+      - ./deploy/compose/quorum:/opt/quorum:ro
+networks:
+  quorum:
+    internal: true
+volumes:
+  pg1_data:
+  pg2_data:
+  pg3_data:
+  etcd1_data:
+  etcd2_data:
+  etcd3_data:
+secrets:
+  db_replication_password:
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/db-replication-password"
+  database_url:
+    file: "${OMNITRIX_LOCAL_DIR:-./.omnitrix-local}/database-quorum-url"
