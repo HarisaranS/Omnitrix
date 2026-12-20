@@ -85,6 +85,8 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/alerts/{id}/case", s.authorize(s.openCase, alertsRead, casesWrite))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases", s.authorize(s.cases, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}", s.authorize(s.caseDetail, casesRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/timeline", s.authorize(s.caseTimeline, casesRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/timeline", s.authorize(s.appendCaseActivity, casesRead, casesWrite))
 	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/cases/{id}", s.authorize(s.updateCase, casesWrite))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/integrations", s.authorize(s.caseDeliveryStatus, caseCoordinate))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/integrations/jira", s.authorize(s.queueJira, caseCoordinate, caseJira))
@@ -522,10 +524,14 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 	id := r.PathValue("id")
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		var previous string
+		var previous, previousNote string
+		var previousAt time.Time
 		var revision int
-		err := tx.QueryRow(ctx, `SELECT status, revision FROM omnitrix.cases WHERE tenant = $1 AND id = $2 FOR UPDATE`,
-			p.Tenant, id).Scan(&previous, &revision)
+		err := tx.QueryRow(ctx, `SELECT status, revision, note, coalesce((
+			SELECT created_at FROM omnitrix.audit WHERE tenant=$1 AND resource=$2::text AND action='case.updated'
+			ORDER BY created_at DESC LIMIT 1),updated_at)
+			FROM omnitrix.cases WHERE tenant = $1 AND id = $2::uuid FOR UPDATE`,
+			p.Tenant, id).Scan(&previous, &revision, &previousNote, &previousAt)
 		if err != nil {
 			return err
 		}
@@ -553,6 +559,9 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 		}
 		item, err = scanCase(tx.QueryRow(ctx, caseSelect+" WHERE c.tenant = $1 AND c.id = $2", p.Tenant, id))
 		if err != nil {
+			return err
+		}
+		if err := saveDispositionActivity(ctx, tx, p, id, previousNote, input.Note, previousAt); err != nil {
 			return err
 		}
 		return audit(ctx, tx, p.Tenant, p.actor(), "case.updated", id, map[string]any{

@@ -266,7 +266,7 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
             ) : selection.section === "audit" ? (
               <AuditDetail path={base + "/compliance/audit/" + selection.id} />
             ) : (
-              <EventDetail key={selection.id} path={base + "/events/" + selection.id}
+              <EventDetail key={selection.id} path={base + "/events/" + selection.id} tenant={membership.tenant}
                 showAlert={maySeeAlert ? showAlert : undefined} />
             )}
           </section>
@@ -1317,6 +1317,7 @@ function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
     <div className="detail-body">
       <Severity level={data.severity} />
       <h2>{data.title}</h2>
+      <p><a href={evidenceURL(tenant, "alert", path.slice(path.lastIndexOf("/") + 1))}>Permanent alert link</a></p>
       <dl>
         <dt>Source</dt><dd>{data.source}</dd>
         <dt>Source event ID</dt><dd>{data.source_event_id}</dd>
@@ -1436,13 +1437,14 @@ function TimelineEntries({ path, tenant, refresh, showEvent }: {
   </div>;
 }
 
-function EventDetail({ path, showAlert }: { path: string; showAlert?: (id: string) => void }) {
+function EventDetail({ path, tenant, showAlert }: { path: string; tenant: string; showAlert?: (id: string) => void }) {
   const { data, error } = useRecord<EventRecord>(path, 0);
   if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading event…"}</p>;
   const alertID = data.alert_id;
   return (
     <div className="detail-body">
       <h2>{data.source_event_id}</h2>
+      <p><a href={evidenceURL(tenant, "event", data.id)}>Permanent event link</a></p>
       <p>{data.source} · {formatDate(data.event.time)}</p>
       {data.event.message && <p>{data.event.message}</p>}
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
@@ -1450,6 +1452,132 @@ function EventDetail({ path, showAlert }: { path: string; showAlert?: (id: strin
       {alertID && showAlert && <button onClick={() => showAlert(alertID)}>View alert</button>}
     </div>
   );
+}
+
+type CaseActivityEntry = {
+  id: string;
+  kind: string;
+  created_at: string;
+  actor?: string;
+  detail: {
+    note?: string; label?: string; event_id?: string; alert_id?: string; previous_owner?: string;
+    new_owner?: string; playbook?: string; run_id?: string; issue_key?: string; issue_url?: string;
+  };
+};
+
+const caseActivityLabels: Record<string, string> = {
+  "case.opened": "Case opened", "case.updated": "Disposition updated", "case.sla_escalated": "SLA escalated",
+  note: "Analyst note", disposition_note: "Disposition note", alert_linked: "Alert linked", event_linked: "Evidence linked",
+  assignment_added: "Case assigned", assignment_cleared: "Assignment cleared", handoff: "Analyst handoff",
+  "response.requested": "Playbook requested", "response.approved": "Playbook approved",
+  "response.executed": "Playbook executed", "response.rejected": "Playbook rejected",
+  "response.rolled_back": "Playbook rolled back", "response.expired": "Playbook expired",
+  "integration.slack_queued": "Slack escalation queued", "integration.slack_retrying": "Slack retry scheduled",
+  "integration.slack_delivered": "Slack escalation delivered", "integration.slack_failed": "Slack escalation failed",
+  "integration.jira_queued": "Jira ticket queued", "integration.jira_retrying": "Jira retry scheduled",
+  "integration.jira_delivered": "Jira ticket created", "integration.jira_failed": "Jira ticket creation failed",
+};
+
+function evidenceURL(tenant: string, kind: "alert" | "event", id: string) {
+  return "/?" + new URLSearchParams({ evidence: kind, tenant, id });
+}
+
+function CaseActivityTimeline({ path, membership, refresh, writable }: {
+  path: string; membership: Membership; refresh: number; writable: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Activity timeline</summary>
+    {open && <CaseActivityFeed path={path + "/timeline"} membership={membership} refresh={refresh} writable={writable} />}
+  </details>;
+}
+
+function CaseActivityFeed({ path, membership, refresh, writable }: {
+  path: string; membership: Membership; refresh: number; writable: boolean;
+}) {
+  const [changes, setChanges] = useState(0);
+  const { current, error, loading, loadMore } = usePage<CaseActivityEntry>(path, refresh + changes);
+  return <section aria-label="Case activity timeline">
+    {writable && <ActivityComposer path={path} membership={membership} saved={() => setChanges((count) => count + 1)} />}
+    {error && <p role="alert">{error}</p>}
+    {!current && !error && <p role="status">Loading case activity…</p>}
+    {current?.items.length === 0 && <p>No activity recorded.</p>}
+    {current && <ol className="entity-events" aria-label="Case activity, newest first">
+      {current.items.map((item) => {
+        const detail = item.detail;
+        return <li key={item.id}>
+          <strong>{caseActivityLabels[item.kind] ?? "Case activity"}</strong>
+          <time dateTime={item.created_at}>{formatDate(item.created_at)}{item.actor ? " · " + item.actor : ""}</time>
+          {(detail.previous_owner || detail.new_owner) && <span>{detail.previous_owner || "Unassigned"} → {detail.new_owner || "Unassigned"}</span>}
+          {detail.playbook && <span>{detail.playbook === "hold_disposition" ? "Hold disposition" : "Priority review"}</span>}
+          {detail.run_id && <span>Run {detail.run_id}</span>}
+          {detail.note && <p className="activity-note">{detail.note}</p>}
+          {detail.alert_id && <a href={evidenceURL(membership.tenant, "alert", detail.alert_id)}>
+            {item.kind === "case.opened" ? "Opening alert" : detail.label || "Linked alert"}
+          </a>}
+          {detail.event_id && <a href={evidenceURL(membership.tenant, "event", detail.event_id)}>
+            {item.kind === "case.opened" ? "Original event" : detail.label || "Linked event"}
+          </a>}
+          {detail.issue_url && <a href={detail.issue_url} target="_blank" rel="noreferrer">{detail.issue_key}</a>}
+        </li>;
+      })}
+    </ol>}
+    {current?.next && <button disabled={loading} onClick={loadMore}>Load older activity</button>}
+  </section>;
+}
+
+function ActivityComposer({ path, membership, saved }: {
+  path: string; membership: Membership; saved: () => void;
+}) {
+  const [kind, setKind] = useState("note");
+  const [value, setValue] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const canLinkEvents = membership.scopes.includes("events:read");
+  const canLinkAlerts = canLinkEvents && membership.scopes.includes("alerts:read");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true); setError(""); setStatus("");
+    try {
+      let input: { kind: string; note?: string; id?: string };
+      if (kind === "note") {
+        input = { kind, note: value };
+      } else {
+        let id = value.trim();
+        if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) {
+          const link = new URL(id, window.location.origin);
+          if (link.origin !== window.location.origin || link.pathname !== "/" ||
+            link.searchParams.get("tenant") !== membership.tenant || link.searchParams.get("evidence") !== kind) {
+            throw new Error("Use an evidence link from this workspace.");
+          }
+          id = link.searchParams.get("id") ?? "";
+        }
+        input = { kind, id };
+      }
+      await api(path, { method: "POST", body: JSON.stringify(input) });
+      setValue("");
+      setStatus(kind === "note" ? "Note saved." : "Evidence linked.");
+      saved();
+    } catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  }
+  return <form className="notice" onSubmit={submit}>
+    {(canLinkEvents || canLinkAlerts) && <label>Activity type <select value={kind} onChange={(event) => {
+      setKind(event.target.value); setValue(""); setError(""); setStatus("");
+    }}>
+      <option value="note">Analyst note</option>
+      {canLinkEvents && <option value="event">Link event</option>}
+      {canLinkAlerts && <option value="alert">Link alert</option>}
+    </select></label>}
+    {kind === "note" ? <label>Activity note<textarea value={value} onChange={(event) => setValue(event.target.value)}
+      required maxLength={4000} rows={3} /></label> :
+      <label>Evidence link or UUID<input value={value} onChange={(event) => setValue(event.target.value)}
+        required maxLength={512} /></label>}
+    <button disabled={busy}>{kind === "note" ? "Add note" : "Link evidence"}</button>
+    {error && <p role="alert">{error}</p>}
+    {status && <p role="status">{status}</p>}
+  </form>;
 }
 
 function CaseDetail({ path, base, refresh, writable, saved, showAlert, membership, showEvent }: {
@@ -1468,6 +1596,7 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
       {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
         <dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl>
       )}
+      <CaseActivityTimeline path={path} membership={membership} refresh={refresh} writable={writable} />
       <CaseAssignments path={path} base={base} item={data} refresh={refresh}
         canAssign={membership.scopes.includes("cases:coordinate")} saved={(updated) => { setData(updated); saved(); }} />
       {membership.scopes.includes("cases:coordinate") && <CaseIntegrations path={path + "/integrations"}

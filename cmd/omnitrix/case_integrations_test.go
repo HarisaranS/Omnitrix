@@ -258,6 +258,23 @@ func TestCaseIntegrations(t *testing.T) {
 		slackCalls.Load() != 2 || creates.Load() != 2 || searches.Load() != 2 {
 		t.Fatalf("unexpected provider results: %+v, calls %d/%d/%d", result, slackCalls.Load(), creates.Load(), searches.Load())
 	}
+	var activity page[caseActivityEntry]
+	timeline := workspace + "/cases/" + opened.ID + "/timeline"
+	call("GET", timeline, "owner", "", 200, &activity)
+	counts := map[string]int{}
+	for _, entry := range activity.Items {
+		counts[entry.Kind]++
+		if entry.Kind == "integration.jira_delivered" &&
+			(entry.Detail.IssueKey == nil || *entry.Detail.IssueKey != "SOC-41" || entry.Detail.IssueURL == nil) {
+			t.Fatalf("delivery activity did not link the issue: %+v", entry)
+		}
+	}
+	if counts["integration.slack_delivered"] != 1 || counts["integration.jira_delivered"] != 1 ||
+		counts["integration.slack_retrying"] != 1 || counts["integration.jira_retrying"] != 3 ||
+		counts["case.sla_escalated"] != 1 {
+		t.Fatalf("missing Slack, Jira or SLA timeline activity: %+v", counts)
+	}
+	call("GET", "tenants/"+other+"/cases/"+opened.ID+"/timeline", "owner", "", 404, nil)
 	if err := s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
 		var queued, delivered, retried int
 		err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action LIKE 'integration.%_queued'),

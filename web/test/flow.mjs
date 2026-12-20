@@ -122,6 +122,7 @@ try {
   await page.getByText("Entity timeline", { exact: true }).click();
   await page.getByRole("link", { name: /Earlier sign-in/ }).click();
   await page.getByRole("heading", { name: "related-browser-event" }).waitFor();
+  const linkedEventURL = await page.getByRole("link", { name: "Permanent event link", exact: true }).getAttribute("href");
   await page.getByRole("button", { name: "Events", exact: true }).click();
   await page.getByLabel("Actor or message").fill("Earlier");
   await page.getByRole("button", { name: "Search last 24 hours" }).click();
@@ -174,6 +175,23 @@ try {
   await page.getByRole("button", { name: "Cases", exact: true }).click();
   await page.getByRole("button", { name: /Failed sign-in Benign/i }).click();
   assert.equal(await page.getByLabel("Analyst notes").inputValue(), "Reviewed the source event in the browser flow.");
+
+  await page.getByText("Activity timeline", { exact: true }).click();
+  const activity = page.getByRole("region", { name: "Case activity timeline" });
+  for (const title of ["Case opened", "Playbook executed", "Playbook rolled back", "Disposition note"]) {
+    await activity.getByText(title, { exact: true }).waitFor();
+  }
+  await activity.getByRole("link", { name: "Opening alert" }).waitFor();
+  await activity.getByRole("link", { name: "Original event" }).waitFor();
+  await activity.getByLabel("Activity note", { exact: true }).fill("Timeline observation from the analyst.");
+  await activity.getByRole("button", { name: "Add note", exact: true }).click();
+  await activity.getByText("Timeline observation from the analyst.", { exact: true }).waitFor();
+  await activity.getByLabel("Activity type").selectOption("event");
+  await activity.getByLabel("Evidence link or UUID").fill(linkedEventURL);
+  await activity.getByRole("button", { name: "Link evidence", exact: true }).click();
+  const linkedEvent = activity.getByRole("link", { name: "related-browser-event", exact: true });
+  await linkedEvent.waitFor();
+  assert.equal(await linkedEvent.getAttribute("href"), linkedEventURL);
 
   await page.getByRole("button", { name: "Compliance", exact: true }).click();
   await page.getByRole("button", { name: "Generate report" }).click();
@@ -253,6 +271,12 @@ try {
   await page.getByRole("button", { name: "Create Jira ticket", exact: true }).click();
   await page.getByText("Jira · Delivery failed", { exact: true }).waitFor({ timeout: 15000 });
   await page.getByText("Integration credential needs attention", { exact: true }).waitFor();
+  await page.getByText("Activity timeline", { exact: true }).click();
+  const deliveryActivity = page.getByRole("region", { name: "Case activity timeline" });
+  await deliveryActivity.getByText("Jira ticket queued", { exact: true }).waitFor();
+  await deliveryActivity.getByText("Jira ticket creation failed", { exact: true }).waitFor();
+  await deliveryActivity.getByText("SLA escalated", { exact: true }).waitFor();
+  await deliveryActivity.getByText("Analyst handoff", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create Jira ticket", exact: true }).count(), 0);
   await testSetup({ page, reviewer, url, tenant, otherTenant, secret });
   await page.getByRole("button", { name: "Dashboards", exact: true }).click();

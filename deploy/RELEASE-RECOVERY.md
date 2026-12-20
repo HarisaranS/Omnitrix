@@ -17,7 +17,7 @@ Set these values in `/etc/omnitrix/backup.env`.
 | `OMNITRIX_BACKUP_DIR` | Absolute private directory on the backup volume, such as `/var/lib/omnitrix-backup/sets` |
 | `OMNITRIX_GPG_HOME` | Absolute private directory containing the imported public key |
 | `OMNITRIX_BACKUP_RECIPIENT` | Full fingerprint verified out of band |
-| `OMNITRIX_BACKUP_SCHEMA_VERSION` | Actual applied migration number, currently 15 |
+| `OMNITRIX_BACKUP_SCHEMA_VERSION` | Actual applied migration number, currently 17 |
 
 The backup database role needs read access to every Omnitrix table and sequences, including forced row-level-security tables. Use a dedicated backup identity with the required row-security bypass and no application write role. The dump streams directly into GnuPG and is published only after both commands succeed. A checksum and schema manifest accompany the encrypted archive. The dump retains schema and grants and excludes ephemeral OIDC sessions and flows. Back up deployment configuration, secret references, and collector checkpoints through the deployment's recovery process. PostgreSQL role definitions are cluster-wide and must be provisioned on a new restore cluster before restoring. [PostgreSQL SQL dump documentation](https://www.postgresql.org/docs/current/backup-dump.html)
 
@@ -31,7 +31,7 @@ Use a backup artifact from trusted storage and a separate empty database reserve
 python3 deploy/postgres_release.py rehearse \
   --artifact /secure/backups/omnitrix-backup-directory \
   --target-service rehearsal --target-database omnitrix_rehearsal \
-  --scratch /secure/restore-scratch --through 15
+  --scratch /secure/restore-scratch --through 17
 ```
 
 The command checks the target database name and emptiness, verifies the archive checksum and decryption, restores in one transaction, and applies contiguous forward migrations from the recorded backup version. Only the rehearsal target receives changes. Keep it isolated from production provider credentials and outbound integrations. If a migration fails, inspect the clone and repeat in a fresh target. Some migrations build indexes concurrently and run outside an enclosing transaction.

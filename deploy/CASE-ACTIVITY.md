@@ -1,0 +1,9 @@
+# Case activity timeline
+
+Apply [016_case_activity.sql](../db/016_case_activity.sql) and [017_case_activity_audit_index.sql](../db/017_case_activity_audit_index.sql) before upgrading the application. Run migration 017 outside an enclosing transaction so PostgreSQL can build the audit index concurrently.
+
+Open a case and expand **Activity timeline**. The feed shows newest activity first, with older entries available by pagination. It brings together the opening alert and event, analyst and disposition notes, assignments and handoffs, SLA escalation, playbook lifecycle changes, and Slack and Jira delivery transitions. A successful Jira delivery includes the issue link. Playbook entries include the run reference, so repeated runs can be distinguished.
+
+Analysts with case write access can append notes and link existing evidence using a workspace link or record UUID. Use **Permanent alert link** or **Permanent event link** in the corresponding detail view. Links are checked in the case's tenant. The opening alert and event are linked automatically, and supplemental links are deduplicated. Existing case disposition and approval workflows still control case state. Notes and links are append-only case evidence, including on a closed case.
+
+The timeline requires case read access. Event and alert references also require the permissions to read those records. External delivery activity is visible to direct analysts with case coordination access. The feed uses the existing case, handoff, playbook, and audit records so earlier activity appears where recorded. Existing cases with an older disposition note show its latest stored text. Changes made after this migration preserve note snapshots.

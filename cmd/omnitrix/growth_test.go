@@ -472,4 +472,73 @@ func TestGrowthFlow(t *testing.T) {
 			t.Fatalf("delegated attribution or escalation audit missing: %d, %d, %d, %v", attempts, mutations, escalations, err)
 		}
 	}
+	timelinePath := casePath + "/timeline"
+	call("GET", timelinePath+"?after=invalid", "admin", nil, 400, nil)
+	call("POST", timelinePath, "delegate", map[string]string{"kind": "note", "note": "read-only test"}, 403, nil)
+	call("POST", timelinePath, "writer", map[string]string{"kind": "alert", "id": alerts.Items[0].ID}, 403, nil)
+	call("POST", timelinePath, "admin", map[string]string{"kind": "note", "note": "Timeline analyst observation"}, 201, nil)
+	call("POST", timelinePath, "admin", map[string]string{"kind": "event", "id": related.Related[0].ID}, 201, nil)
+	var foreignID string
+	if err := s.db.transaction(ctx, b, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT id::text FROM omnitrix.events WHERE tenant=$1 LIMIT 1", b).Scan(&foreignID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", timelinePath, "admin", map[string]string{"kind": "event", "id": foreignID}, 404, nil)
+	intake(tokenA, []map[string]any{fixture("supplemental-alert", "another-actor", now, 2)}, "accepted")
+	if _, err := s.db.process(ctx, a, rules); err != nil {
+		t.Fatal(err)
+	}
+	var allAlerts page[alertRow]
+	call("GET", path+"/alerts", "admin", nil, 200, &allAlerts)
+	var supplemental string
+	for _, alert := range allAlerts.Items {
+		if alert.ID != alerts.Items[0].ID {
+			supplemental = alert.ID
+		}
+	}
+	if supplemental == "" {
+		t.Fatal("supplemental alert was not detected")
+	}
+	for _, code := range []int{201, 200} {
+		call("POST", timelinePath, "admin", map[string]string{"kind": "alert", "id": supplemental}, code, nil)
+	}
+	var timeline page[caseActivityEntry]
+	call("GET", timelinePath, "writer", nil, 200, &timeline)
+	for _, item := range timeline.Items {
+		if item.Detail.AlertID != nil || item.Detail.EventID != nil || item.Kind == "alert_linked" || item.Kind == "event_linked" ||
+			strings.HasPrefix(item.Kind, "integration.") {
+			t.Fatalf("timeline disclosed restricted activity: %+v", item)
+		}
+	}
+	if err := s.db.transaction(ctx, a, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO omnitrix.case_activity(tenant,case_id,kind,actor,note,created_at)
+			SELECT $1,$2,'note','user:admin','pagination fixture',statement_timestamp() FROM generate_series(1,55)`, a, opened.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	kinds := map[string]int{}
+	cursor := ""
+	for {
+		var batch page[caseActivityEntry]
+		call("GET", timelinePath+"?after="+cursor, "admin", nil, 200, &batch)
+		for _, item := range batch.Items {
+			if seen[item.ID] {
+				t.Fatalf("duplicate activity across pages: %s", item.ID)
+			}
+			seen[item.ID] = true
+			kinds[item.Kind]++
+		}
+		if batch.Next == "" {
+			break
+		}
+		cursor = batch.Next
+	}
+	if kinds["note"] != 56 || kinds["alert_linked"] != 1 || kinds["event_linked"] != 1 ||
+		kinds["case.opened"] != 1 || kinds["case.sla_escalated"] != 1 || kinds["response.rolled_back"] != 2 || kinds["disposition_note"] != 1 {
+		t.Fatalf("incomplete case timeline: %+v", kinds)
+	}
+
 }

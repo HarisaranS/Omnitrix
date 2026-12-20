@@ -148,3 +148,5 @@ textarea { width: 100%; resize: vertical; }
 .dashboard-scroll table { border-collapse: collapse; width: 100%; }
 .dashboard-scroll th, .dashboard-scroll td { padding: .5rem; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
 @media (max-width: 700px) { .dashboards { grid-template-columns: minmax(0,1fr); } }
+
+.activity-note { white-space: pre-wrap; margin-block: .2rem; }

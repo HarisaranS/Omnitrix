@@ -1,0 +1,256 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type caseActivityEntry struct {
+	ID        string         `json:"id"`
+	Kind      string         `json:"kind"`
+	CreatedAt time.Time      `json:"created_at"`
+	Actor     *string        `json:"actor,omitempty"`
+	Detail    activityDetail `json:"detail"`
+}
+
+type activityDetail struct {
+	Note          *string `json:"note,omitempty"`
+	AlertID       *string `json:"alert_id,omitempty"`
+	EventID       *string `json:"event_id,omitempty"`
+	Label         *string `json:"label,omitempty"`
+	PreviousOwner *string `json:"previous_owner,omitempty"`
+	NewOwner      *string `json:"new_owner,omitempty"`
+	Playbook      *string `json:"playbook,omitempty"`
+	RunID         *string `json:"run_id,omitempty"`
+	IssueKey      *string `json:"issue_key,omitempty"`
+	IssueURL      *string `json:"issue_url,omitempty"`
+}
+
+var activityKey = regexp.MustCompile(`^(?:(?:audit|entry):[a-f0-9-]{36}|owner:[0-9]{10}|legacy:note)$`)
+
+// Read only the public columns of audit. Notes and evidence details come from
+// explicitly scoped case records, never from the unredacted audit JSON.
+const activityQuery = `WITH target AS (
+	SELECT id,alert_id,note,updated_at FROM omnitrix.cases WHERE tenant=$1 AND id=$2
+), activity AS (
+	SELECT 'entry:'||x.id::text AS key,x.created_at AS at,x.kind,x.actor,
+		jsonb_strip_nulls(jsonb_build_object('note',x.note,'alert_id',x.alert_id::text,'event_id',x.event_id::text,
+			'label',coalesce(a.title,e.source_event_id))) AS detail
+	FROM target c JOIN omnitrix.case_activity x ON x.tenant=$1 AND x.case_id=c.id
+	LEFT JOIN omnitrix.alerts a ON a.tenant=$1 AND a.id=x.alert_id AND $4
+	LEFT JOIN omnitrix.events e ON e.tenant=$1 AND e.id=x.event_id AND $3
+	WHERE (x.alert_id IS NULL OR $4) AND (x.event_id IS NULL OR $3)
+	UNION ALL
+	SELECT 'owner:'||lpad(h.revision::text,10,'0'),h.created_at,
+		CASE WHEN h.new_owner IS NULL THEN 'assignment_cleared'
+		     WHEN h.previous_owner IS NULL THEN 'assignment_added' ELSE 'handoff' END,
+		h.actor,jsonb_strip_nulls(jsonb_build_object('note',h.note,'previous_owner',h.previous_owner,'new_owner',h.new_owner))
+	FROM target c JOIN omnitrix.case_assignments h ON h.tenant=$1 AND h.case_id=c.id
+	UNION ALL
+	SELECT 'audit:'||log.evidence_id::text,log.created_at,log.action,log.actor,
+		jsonb_strip_nulls(jsonb_build_object(
+			'alert_id',CASE WHEN log.action='case.opened' AND $4 THEN a.id::text END,
+			'event_id',CASE WHEN log.action='case.opened' AND $3 THEN a.event_id::text END,
+			'label',CASE WHEN log.action='case.opened' AND $4 THEN a.title END,
+			'issue_key',d.issue_key,'issue_url',d.issue_url))
+	FROM target c JOIN omnitrix.audit log ON log.tenant=$1 AND log.resource=c.id::text
+	LEFT JOIN omnitrix.alerts a ON a.tenant=$1 AND a.id=c.alert_id AND ($3 OR $4) AND log.action='case.opened'
+	LEFT JOIN omnitrix.case_deliveries d ON d.tenant=$1 AND d.case_id=c.id AND d.kind='jira'
+		AND log.action='integration.jira_delivered' AND $5
+	WHERE log.action IN ('case.opened','case.updated','case.sla_escalated')
+		OR ($5 AND log.action IN ('integration.slack_queued','integration.slack_retrying','integration.slack_delivered',
+			'integration.slack_failed','integration.jira_queued','integration.jira_retrying','integration.jira_delivered','integration.jira_failed'))
+	UNION ALL
+	SELECT 'audit:'||log.evidence_id::text,log.created_at,log.action,log.actor,
+		jsonb_build_object('playbook',run.playbook,'run_id',run.id::text)
+	FROM target c JOIN omnitrix.responses run ON run.tenant=$1 AND run.case_id=c.id AND run.reason<>''
+	JOIN omnitrix.audit log ON log.tenant=$1 AND log.resource=run.id::text
+	WHERE log.action IN ('response.requested','response.approved','response.executed','response.rejected','response.rolled_back','response.expired')
+	UNION ALL
+	SELECT 'legacy:note',coalesce((SELECT created_at FROM omnitrix.audit WHERE tenant=$1
+		AND resource=c.id::text AND action='case.updated' ORDER BY created_at DESC LIMIT 1),c.updated_at),'disposition_note',NULL,jsonb_build_object('note',c.note)
+	FROM target c WHERE c.note<>'' AND NOT EXISTS (
+		SELECT FROM omnitrix.case_activity x WHERE x.tenant=$1 AND x.case_id=c.id AND x.kind='disposition_note')
+)
+SELECT key,kind,at,actor,detail FROM activity
+WHERE ($6::timestamptz IS NULL OR (at,key COLLATE "C")<($6,$7::text COLLATE "C"))
+ORDER BY at DESC,key COLLATE "C" DESC LIMIT $8`
+
+func (s server) caseTimeline(w http.ResponseWriter, r *http.Request, p session) {
+	var before *time.Time
+	var key string
+	if token := r.URL.Query().Get("after"); token != "" {
+		if len(token) > 160 {
+			problem(w, http.StatusBadRequest, "Invalid timeline cursor.")
+			return
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(token)
+		stamp, k, found := strings.Cut(string(raw), "|")
+		at, timeErr := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || timeErr != nil || !found || !activityKey.MatchString(k) {
+			problem(w, http.StatusBadRequest, "Invalid timeline cursor.")
+			return
+		}
+		before, key = &at, k
+	}
+	id, ctx := r.PathValue("id"), r.Context()
+	result := page[caseActivityEntry]{Items: []caseActivityEntry{}}
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='5s'"); err != nil {
+			return err
+		}
+		var exists int
+		if err := tx.QueryRow(ctx, "SELECT 1 FROM omnitrix.cases WHERE tenant=$1 AND id=$2", p.Tenant, id).Scan(&exists); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, activityQuery, p.Tenant, id, p.permits(eventsRead), p.permits(alertsRead) && p.permits(eventsRead),
+			p.permits(caseCoordinate), before, key, pageSize+1)
+		if err != nil {
+			return err
+		}
+		result.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (caseActivityEntry, error) {
+			var item caseActivityEntry
+			err := row.Scan(&item.ID, &item.Kind, &item.CreatedAt, &item.Actor, &item.Detail)
+			return item, err
+		})
+		return err
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	if len(result.Items) > pageSize {
+		result.Items = result.Items[:pageSize]
+		last := result.Items[pageSize-1]
+		result.Next = base64.RawURLEncoding.EncodeToString([]byte(last.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID))
+	}
+	reply(w, http.StatusOK, result)
+}
+
+var errEvidenceLimit = errors.New("case evidence limit reached")
+
+func (s server) appendCaseActivity(w http.ResponseWriter, r *http.Request, p session) {
+	var input struct {
+		Kind string `json:"kind"`
+		Note string `json:"note"`
+		ID   string `json:"id"`
+	}
+	if !readJSON(w, r, 32<<10, &input) {
+		return
+	}
+	input.Note = strings.TrimSpace(input.Note)
+	var kind string
+	var alertID, eventID any
+	switch input.Kind {
+	case "note":
+		if input.Note == "" || utf8.RuneCountInString(input.Note) > 4000 || strings.ContainsRune(input.Note, 0) || input.ID != "" {
+			problem(w, http.StatusBadRequest, "Enter an analyst note of up to 4000 characters.")
+			return
+		}
+		kind = "note"
+	case "alert", "event":
+		if !p.permits(eventsRead) || (input.Kind == "alert" && !p.permits(alertsRead)) {
+			problem(w, http.StatusForbidden, "Your membership does not permit linking this evidence.")
+			return
+		}
+		if !uuidPattern.MatchString(input.ID) || input.Note != "" {
+			problem(w, http.StatusBadRequest, "Use an alert or event UUID.")
+			return
+		}
+		if input.Kind == "alert" {
+			kind, alertID = "alert_linked", input.ID
+		} else {
+			kind, eventID = "event_linked", input.ID
+		}
+	default:
+		problem(w, http.StatusBadRequest, "Choose a note, alert, or event.")
+		return
+	}
+	id, ctx := r.PathValue("id"), r.Context()
+	created := false
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		var primaryAlert, primaryEvent string
+		if err := tx.QueryRow(ctx, `SELECT c.alert_id::text,a.event_id::text FROM omnitrix.cases c
+			JOIN omnitrix.alerts a ON a.tenant=c.tenant AND a.id=c.alert_id
+			WHERE c.tenant=$1 AND c.id=$2 FOR UPDATE OF c`, p.Tenant, id).Scan(&primaryAlert, &primaryEvent); err != nil {
+			return err
+		}
+		if kind != "note" {
+			if (kind == "alert_linked" && input.ID == primaryAlert) || (kind == "event_linked" && input.ID == primaryEvent) {
+				return nil
+			}
+			if kind == "alert_linked" {
+				var exists int
+				if err := tx.QueryRow(ctx, "SELECT 1 FROM omnitrix.alerts WHERE tenant=$1 AND id=$2", p.Tenant, input.ID).Scan(&exists); err != nil {
+					return err
+				}
+			} else {
+				var exists int
+				if err := tx.QueryRow(ctx, "SELECT 1 FROM omnitrix.events WHERE tenant=$1 AND id=$2", p.Tenant, input.ID).Scan(&exists); err != nil {
+					return err
+				}
+			}
+			var count int
+			var already bool
+			if err := tx.QueryRow(ctx, `SELECT count(*),coalesce(bool_or(alert_id=$3::uuid OR event_id=$4::uuid),false)
+				FROM omnitrix.case_activity WHERE tenant=$1 AND case_id=$2 AND (alert_id IS NOT NULL OR event_id IS NOT NULL)`,
+				p.Tenant, id, alertID, eventID).Scan(&count, &already); err != nil {
+				return err
+			}
+			if already {
+				return nil
+			}
+			if count >= 200 {
+				return errEvidenceLimit
+			}
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO omnitrix.case_activity (tenant,case_id,kind,actor,note,alert_id,event_id)
+			VALUES($1,$2,$3,$4,nullif($5,''),$6,$7)`, p.Tenant, id, kind, p.actor(), input.Note, alertID, eventID)
+		if err != nil {
+			return err
+		}
+		created = true
+		return auditRead(ctx, tx, p, "case."+kind, id, map[string]string{"evidence_id": input.ID})
+	})
+	if errors.Is(err, errEvidenceLimit) {
+		problem(w, http.StatusConflict, "This case reached the linked evidence limit.")
+		return
+	}
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	reply(w, status, struct{}{})
+}
+
+func saveDispositionActivity(ctx context.Context, tx pgx.Tx, p session, id, previous, note string, previousAt time.Time) error {
+	if previous == note {
+		return nil
+	}
+	if previous != "" {
+		if _, err := tx.Exec(ctx, `INSERT INTO omnitrix.case_activity(tenant,case_id,kind,note,created_at)
+			SELECT $1,$2,'disposition_note',$3,$4 WHERE NOT EXISTS (
+				SELECT FROM omnitrix.case_activity WHERE tenant=$1 AND case_id=$2 AND kind='disposition_note')`,
+			p.Tenant, id, previous, previousAt); err != nil {
+			return err
+		}
+	}
+	if note == "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO omnitrix.case_activity(tenant,case_id,kind,actor,note)
+		VALUES($1,$2,'disposition_note',$3,$4)`, p.Tenant, id, p.actor(), note)
+	return err
+}
