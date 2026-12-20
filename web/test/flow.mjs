@@ -399,6 +399,20 @@ try {
   await cloudLink.click();
   await page.getByRole("button", { name: "View alert", exact: true }).waitFor();
   await testConnectorLifecycle({ url, tenant, otherTenant, secret, page });
+  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await page.getByRole("button", { name: "Data policy", exact: true }).click();
+  await page.getByRole("heading", { name: "Ingestion quotas and retention" }).waitFor();
+  await page.getByText(/accepted events.*accepted bytes/).waitFor();
+  await page.getByLabel("Daily event quota").fill("1000");
+  await page.getByLabel("Daily byte quota").fill("2000000");
+  await page.getByLabel("Retention days").fill("14");
+  await page.getByRole("button", { name: "Save data policy" }).click();
+  await page.getByText("Data policy saved.", { exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await page.getByRole("button", { name: "Data policy", exact: true }).click();
+  assert.equal(await page.getByLabel("Retention days").inputValue(), "14");
+  assert.equal(await page.getByLabel("Daily event quota").inputValue(), "1000");
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

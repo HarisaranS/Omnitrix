@@ -145,19 +145,33 @@ func (batch preparedIntake) persist(ctx context.Context, tx pgx.Tx, c collector,
                     WITH ORDINALITY AS input(id, doc, raw, ord) ORDER BY id, ord
             ) AS input
             ON CONFLICT (tenant, source, source_event_id) DO NOTHING
-            RETURNING source_event_id`, c.Tenant, c.Source, ids, batch.documents, batch.raw, replay)
+            RETURNING source_event_id, octet_length(normalized::text)::bigint + coalesce(octet_length(raw),0)`, c.Tenant, c.Source, ids, batch.documents, batch.raw, replay)
 	if err != nil {
 		return nil, err
 	}
-	inserted, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range inserted {
+	var count int
+	var size int64
+	for rows.Next() {
+		var id string
+		var eventSize int64
+		if err := rows.Scan(&id, &eventSize); err != nil {
+			rows.Close()
+			return nil, err
+		}
 		results[batch.first[id]].Status = "accepted"
+		count++
+		size += eventSize
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if count > 0 {
+		if err := meterIntake(ctx, tx, c.Tenant, count, size); err != nil {
+			return nil, err
+		}
 	}
 
-	if len(inserted) != len(ids) {
+	if count != len(ids) {
 		rows, err := tx.Query(ctx, `SELECT e.normalized = input.doc::jsonb AND e.raw IS NOT DISTINCT FROM input.raw
                 FROM unnest($3::text[], $4::text[], $5::bytea[]) WITH ORDINALITY AS input(id, doc, raw, ord)
                 JOIN omnitrix.events e ON e.tenant = $1 AND e.source = $2 AND e.source_event_id = input.id
@@ -183,7 +197,7 @@ func (batch preparedIntake) persist(ctx context.Context, tx pgx.Tx, c collector,
 			}
 		}
 	}
-	if len(inserted) == 0 {
+	if count == 0 {
 		return results, nil
 	}
 	var pending int
@@ -195,7 +209,7 @@ func (batch preparedIntake) persist(ctx context.Context, tx pgx.Tx, c collector,
 	if pending > backlogLimit {
 		return nil, errBacklog
 	}
-	return results, audit(ctx, tx, c.Tenant, "collector:"+c.Source, "events.accepted", c.Source, map[string]int{"accepted": len(inserted)})
+	return results, audit(ctx, tx, c.Tenant, "collector:"+c.Source, "events.accepted", c.Source, map[string]int{"accepted": count})
 }
 
 func (s store) process(ctx context.Context, tenant string, rules []rule) (int, error) {

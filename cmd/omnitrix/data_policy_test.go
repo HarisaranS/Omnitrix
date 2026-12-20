@@ -1,0 +1,207 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestWorkspaceDataPolicy(t *testing.T) {
+	dsn := os.Getenv("OMNITRIX_TEST_DATABASE")
+	if dsn == "" {
+		t.Skip("set OMNITRIX_TEST_DATABASE to exercise workspace data policies")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	a := fmt.Sprintf("policy-a-%d", time.Now().UnixNano())
+	b := strings.Replace(a, "-a-", "-b-", 1)
+	tokenA, tokenB := "fixture-data-policy-collector-one", "fixture-data-policy-collector-two"
+	digest := func(token string) string {
+		sum := sha256.Sum256([]byte(token))
+		return hex.EncodeToString(sum[:])
+	}
+	cfg, err := parseConfig([]byte(fmt.Sprintf(`{
+		"tenants":[%q,%q],
+		"collectors":[{"tenant":%q,"source":"fixture","sha256":%q},{"tenant":%q,"source":"fixture","sha256":%q}],
+		"memberships":[{"subject":"alice","tenant":%q,"role":"analyst","tenant_admin":true},
+		{"subject":"bob","tenant":%q,"role":"analyst","tenant_admin":true}]
+	}`, a, b, a, digest(tokenA), b, digest(tokenB), a, b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := server{db: store{pool}, config: cfg, proxySecret: "local-workspace-policy-fixture"}
+	httpServer := httptest.NewServer(app.routes(http.NotFoundHandler()))
+	defer httpServer.Close()
+	req := func(method, path, subject, token, body string) *http.Response {
+		t.Helper()
+		r, err := http.NewRequestWithContext(ctx, method, httpServer.URL+"/api/v1/"+path, strings.NewReader(body))
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		r.Header.Set("X-Omnitrix-Proxy-Secret", app.proxySecret)
+		r.Header.Set("X-Omnitrix-Subject", subject)
+		r.Header.Set("X-Omnitrix-Request", "analyst-console")
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		response, err := httpServer.Client().Do(r)
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		return response
+	}
+	check := func(response *http.Response, status int) {
+		t.Helper()
+		if response == nil {
+			t.Fatal("request failed")
+		}
+		defer response.Body.Close()
+		if response.StatusCode != status {
+			t.Fatalf("HTTP %d, wanted %d", response.StatusCode, status)
+		}
+	}
+	path := func(tenant string) string { return "tenants/" + tenant + "/setup/data-policy" }
+	read := func(tenant, subject string) dataPolicyView {
+		t.Helper()
+		response := req("GET", path(tenant), subject, "", "")
+		if response == nil {
+			t.Fatal("read failed")
+		}
+		defer response.Body.Close()
+		var data dataPolicyView
+		if err := json.NewDecoder(response.Body).Decode(&data); err != nil || response.StatusCode != 200 {
+			t.Fatalf("policy read: %d, %v", response.StatusCode, err)
+		}
+		return data
+	}
+	set := func(tenant, subject string, policy string) {
+		t.Helper()
+		check(req("PUT", path(tenant), subject, "", policy), 200)
+	}
+	const capped = `{"daily_events":1,"daily_bytes":0,"retention_days":1}`
+	check(req("PUT", path(b), "alice", "", capped), 403)
+	set(a, "alice", capped)
+	set(a, "alice", capped)
+	set(b, "bob", `{"daily_events":0,"daily_bytes":1,"retention_days":30}`)
+	const event = `{"schema_version":"1.3.0","time":1760000000000,"class_uid":3002,"activity_id":1,"status_id":1}`
+	submit := func(token, id string) *http.Response {
+		return req("POST", "ingest/events", "", token, fmt.Sprintf(`{"records":[{"id":%q,"event":%s,"raw":{"fixture":true}}]}`, id, event))
+	}
+	check(submit(tokenB, "same"), 429)
+	set(b, "bob", `{"daily_events":0,"daily_bytes":0,"retention_days":30}`)
+	check(submit(tokenB, "same"), 200)
+
+	type outcome struct {
+		id       string
+		response *http.Response
+	}
+	outcomes := make(chan outcome, 2)
+	var workers sync.WaitGroup
+	for _, id := range []string{"same", "second"} {
+		workers.Go(func() { outcomes <- outcome{id, submit(tokenA, id)} })
+	}
+	workers.Wait()
+	close(outcomes)
+	var accepted string
+	blocked := 0
+	for result := range outcomes {
+		if result.response == nil {
+			t.Fatal("concurrent intake request failed")
+		}
+		switch result.response.StatusCode {
+		case 200:
+			accepted = result.id
+		case 429:
+			blocked++
+			if result.response.Header.Get("Retry-After") == "" {
+				t.Error("quota response missing Retry-After")
+			}
+		default:
+			t.Errorf("unexpected intake status %d", result.response.StatusCode)
+		}
+		result.response.Body.Close()
+	}
+	if accepted == "" || blocked != 1 {
+		t.Fatalf("wanted one accepted batch and one rejected batch, got %q and %d", accepted, blocked)
+	}
+	check(submit(tokenA, accepted), 200)
+	meterA, meterB := read(a, "alice"), read(b, "bob")
+	if meterA.Usage.Events != 1 || meterB.Usage.Events != 1 || meterA.Usage.Bytes == 0 ||
+		meterA.Usage.Bytes != meterB.Usage.Bytes || meterA.Policy.RetentionDays != 1 || meterB.Policy.RetentionDays != 30 {
+		t.Fatalf("unexpected workspace policies or meters: %+v %+v", meterA, meterB)
+	}
+
+	for _, tenant := range []string{a, b} {
+		err := app.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `INSERT INTO omnitrix.events (tenant,source,source_event_id,normalized,received_at,processed_at)
+				SELECT $1,'fixture',id,$2::jsonb,now()-interval '2 days',CASE WHEN id <> 'pending' THEN now() END
+				FROM unnest(ARRAY['old','pinned','pending','case-linked']) ids(id)`, tenant, event); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO omnitrix.alerts (tenant,event_id,rule_id,rule_version,title,severity)
+				SELECT tenant,id,gen_random_uuid(),1,'Evidence fixture','high' FROM omnitrix.events
+				WHERE tenant=$1 AND source_event_id='pinned'`, tenant)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `WITH created AS (
+				INSERT INTO omnitrix.cases (tenant,alert_id)
+				SELECT tenant,id FROM omnitrix.alerts WHERE tenant=$1 LIMIT 1 RETURNING tenant,id
+			) INSERT INTO omnitrix.case_activity (tenant,case_id,kind,event_id)
+				SELECT c.tenant,c.id,'event_linked',e.id FROM created c
+				JOIN omnitrix.events e ON e.tenant=c.tenant AND e.source_event_id='case-linked'`, tenant)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, target := range []struct {
+		tenant  string
+		expired int64
+		changes int
+	}{{a, 1, 1}, {b, 0, 2}} {
+		count, err := app.db.expireTenantEvents(ctx, target.tenant)
+		if err != nil || count != target.expired {
+			t.Fatalf("retention sweep: got %d, %v, want %d", count, err, target.expired)
+		}
+		err = app.db.transaction(ctx, target.tenant, func(tx pgx.Tx) error {
+			var retained, audited, swept int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM omnitrix.events WHERE source_event_id IN ('old','pinned','pending','case-linked')`).Scan(&retained); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='setup.data_policy_changed'),
+				count(*) FILTER (WHERE action='events.expired') FROM omnitrix.audit`).Scan(&audited, &swept); err != nil {
+				return err
+			}
+			if retained != 4-int(target.expired) || audited != target.changes || swept != int(target.expired) {
+				return fmt.Errorf("unexpected retention/audit counts: retained=%d policy changes=%d sweeps=%d", retained, audited, swept)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after := read(a, "alice"); after.Usage != meterA.Usage {
+		t.Fatalf("retention changed historic usage: %+v %+v", after.Usage, meterA.Usage)
+	}
+}

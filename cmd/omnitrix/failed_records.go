@@ -204,6 +204,8 @@ func (s server) replayFailedRecord(w http.ResponseWriter, r *http.Request, p ses
 		problem(w, http.StatusBadRequest, "Provide a valid intake record and preserve the original event ID when present.")
 	case errors.Is(err, errReplayUnsafe):
 		problem(w, http.StatusConflict, "Replay requires an active source and cannot overwrite an existing event.")
+	case errors.Is(err, errIntakeQuota):
+		respondIntakeQuota(w)
 	case errors.Is(err, errBacklog):
 		w.Header().Set("Retry-After", "5")
 		problem(w, http.StatusServiceUnavailable, "Tenant backlog is full. Retry later.")

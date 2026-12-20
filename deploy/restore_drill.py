@@ -24,6 +24,8 @@ TABLES = {
     "jira_sync": "tenant,case_id",
     "jira_comments_seen": "tenant,case_id,remote_id",
     "jira_comment_outbox": "tenant,activity_id",
+    "tenant_data_policy": "tenant",
+    "tenant_ingestion_daily": "tenant,day",
     "setup_members": "tenant,subject",
     "setup_collectors": "tenant,source",
     "connector_history": "tenant,id",
@@ -121,10 +123,10 @@ def main():
     if actual != expected:
         raise RuntimeError(f"restore mismatch: {[table for table in TABLES if actual[table] != expected[table]]}")
     checks = query(target, """
-        SELECT count(*) = 24 AND bool_and(relrowsecurity AND relforcerowsecurity)
+        SELECT count(*) = 26 AND bool_and(relrowsecurity AND relforcerowsecurity)
           FROM pg_class WHERE relnamespace = 'omnitrix'::regnamespace
             AND relname IN ('events', 'event_terms', 'alerts', 'cases', 'audit', 'responses', 'copilot_summaries', 'copilot_feedback', 'oidc_flows', 'oidc_sessions',
-                'case_assignments', 'case_notifications', 'case_deliveries', 'setup_members', 'setup_collectors', 'connector_history', 'source_watch', 'failed_records', 'collector_health', 'detection_versions', 'case_activity', 'jira_sync', 'jira_comments_seen', 'jira_comment_outbox')
+                'case_assignments', 'case_notifications', 'case_deliveries', 'setup_members', 'setup_collectors', 'connector_history', 'source_watch', 'failed_records', 'collector_health', 'detection_versions', 'case_activity', 'jira_sync', 'jira_comments_seen', 'jira_comment_outbox', 'tenant_data_policy', 'tenant_ingestion_daily')
     """)
     privileges = query(target, """
         SELECT has_table_privilege('omnitrix_archive','omnitrix.audit','SELECT')

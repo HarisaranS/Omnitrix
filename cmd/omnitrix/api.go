@@ -119,6 +119,8 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup", s.authorize(s.getTenantSetup, tenantSetup))
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/setup/team", s.authorize(s.updateSetupMember, tenantSetup))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/connectors", s.authorize(s.saveSetupCollector, tenantSetup))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup/data-policy", s.authorize(s.getDataPolicy, tenantSetup))
+	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/setup/data-policy", s.authorize(s.saveDataPolicy, tenantSetup))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/test", s.authorize(s.sendSetupTest, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/rules", s.authorize(s.detectionCatalog, detectionRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/rules", s.authorize(s.createDetection, detectionAuthor))
@@ -309,6 +311,10 @@ func (s server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results, err := s.db.ingest(r.Context(), credential, input.Records)
+	if errors.Is(err, errIntakeQuota) {
+		respondIntakeQuota(w)
+		return
+	}
 	if errors.Is(err, errBacklog) {
 		w.Header().Set("Retry-After", "5")
 		problem(w, http.StatusServiceUnavailable, "Tenant backlog is full. Retry the batch.")

@@ -392,7 +392,7 @@ type SetupState = {
 };
 
 function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
-  const [step, setStep] = useState<"team" | "connectors" | "verify">("team");
+  const [step, setStep] = useState<"team" | "connectors" | "verify" | "data">("team");
   const [refresh, setRefresh] = useState(0);
   const [waiting, setWaiting] = useState(false);
   const path = base + "/setup";
@@ -411,6 +411,7 @@ function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
     <nav className="sections" aria-label="Setup steps">
       <button aria-current={step === "team" ? "step" : undefined} onClick={() => setStep("team")}>Team roles</button>
       <button aria-current={step === "connectors" ? "step" : undefined} onClick={() => setStep("connectors")}>Connectors</button>
+      <button aria-current={step === "data" ? "step" : undefined} onClick={() => setStep("data")}>Data policy</button>
       <button aria-current={step === "verify" ? "step" : undefined} onClick={() => setStep("verify")}>Verify pipeline</button>
     </nav>
     {error && <p role="alert">{error}</p>}
@@ -423,9 +424,48 @@ function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
       <SetupConnectors tenant={tenant} path={path} connectors={data.connectors} changed={changed} />
       <button onClick={() => setStep("verify")}>Continue to verification</button>
     </>}
+    {data && step === "data" && <WorkspaceDataPolicy path={path + "/data-policy"} />}
     {data && step === "verify" &&
       <SetupVerify path={path} tenant={tenant} test={data.test} waiting={waiting} queued={() => { setWaiting(true); changed(); }} />}
   </section>;
+}
+
+type DataPolicy = { daily_events: number; daily_bytes: number; retention_days: number };
+type DataPolicyView = { policy: DataPolicy; usage: { day: string; accepted_events: number; accepted_bytes: number } };
+
+function WorkspaceDataPolicy({ path }: { path: string }) {
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const { data, error } = useRecord<DataPolicyView>(path, refresh);
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const policy = { daily_events: Number(form.get("daily_events")), daily_bytes: Number(form.get("daily_bytes")),
+      retention_days: Number(form.get("retention_days")) };
+    setBusy(true); setSaveError(""); setStatus("");
+    try {
+      await api(path, { method: "PUT", body: JSON.stringify(policy) });
+      setStatus("Data policy saved.");
+      setRefresh((count) => count + 1);
+    } catch (err) { setSaveError(message(err)); }
+    finally { setBusy(false); }
+  }
+  if (!data) return <p role={error ? "alert" : "status"}>{error || "Loading data policy…"}</p>;
+  return <>
+    <h2>Ingestion quotas and retention</h2>
+    <p>{data.usage.day} UTC · {data.usage.accepted_events.toLocaleString()} accepted events · {data.usage.accepted_bytes.toLocaleString()} accepted bytes</p>
+    <p>Use 0 for an unlimited daily quota or to disable automatic expiry. Retention removes expired processed events. Alert evidence and events linked to cases are preserved.</p>
+    <form key={refresh} className="search-form notice" onSubmit={save}>
+      <label>Daily event quota<input type="number" name="daily_events" min={0} max={10000000000} defaultValue={data.policy.daily_events} required /></label>
+      <label>Daily byte quota<input type="number" name="daily_bytes" min={0} max={1000000000000000} defaultValue={data.policy.daily_bytes} required /></label>
+      <label>Retention days<input type="number" name="retention_days" min={0} max={3650} defaultValue={data.policy.retention_days} required /></label>
+      <button disabled={busy}>Save data policy</button>
+    </form>
+    {status && <p role="status">{status}</p>}
+    {saveError && <p role="alert">{saveError}</p>}
+  </>;
 }
 
 function SetupTeam({ path, team, changed }: { path: string; team: SetupMember[]; changed: () => void }) {

@@ -67,9 +67,9 @@ func (s store) validateRole(ctx context.Context) error {
 		return errors.New("connect using the restricted omnitrix_app database role")
 	}
 	var isolated bool
-	err = s.pool.QueryRow(ctx, `SELECT count(*) = 24 AND bool_and(relrowsecurity AND relforcerowsecurity AND
+	err = s.pool.QueryRow(ctx, `SELECT count(*) = 26 AND bool_and(relrowsecurity AND relforcerowsecurity AND
 		NOT pg_has_role(relowner, 'MEMBER')) FROM pg_class
-		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses','copilot_summaries','copilot_feedback','oidc_flows','oidc_sessions','collector_health','detection_versions','case_assignments','case_notifications','case_deliveries','setup_members','setup_collectors','connector_history','source_watch','failed_records','case_activity','jira_sync','jira_comments_seen','jira_comment_outbox')`).Scan(&isolated)
+		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses','copilot_summaries','copilot_feedback','oidc_flows','oidc_sessions','collector_health','detection_versions','case_assignments','case_notifications','case_deliveries','setup_members','setup_collectors','connector_history','source_watch','failed_records','case_activity','jira_sync','jira_comments_seen','jira_comment_outbox','tenant_data_policy','tenant_ingestion_daily')`).Scan(&isolated)
 	if err != nil || !isolated {
 		return errors.New("database migration or row isolation check failed")
 	}
@@ -209,6 +209,7 @@ func run() error {
 		detectionWorkers.Go(func() { s.responseWorker(ctx) })
 		detectionWorkers.Go(func() { s.caseSLAWorker(ctx) })
 		detectionWorkers.Go(func() { s.sourceWatchWorker(ctx) })
+		detectionWorkers.Go(func() { s.dataRetentionWorker(ctx) })
 		if len(cfg.caseIntegrations) > 0 {
 			detectionWorkers.Go(func() { s.integrationWorker(ctx) })
 			detectionWorkers.Go(func() { s.jiraSyncWorker(ctx) })
