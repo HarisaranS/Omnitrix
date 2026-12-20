@@ -7,7 +7,7 @@ The expanded product blueprint identifies the launch baseline in section 21.10, 
 | Capability | Omnitrix today | Remaining launch work |
 | --- | --- | --- |
 | Tenant administration | Guided team roles, managed connector credentials and secret references, and evidence-linked pipeline tests | Add automated identity provisioning and provider job deployment. |
-| Connector operations | Microsoft Entra, AWS CloudTrail, and Microsoft Defender for Endpoint connectors, Windows Security and Linux journald connectors, an outbound Syslog gateway for OpenSSH and FortiGate traffic, authenticated batch intake, source freshness, lag and health history, missing-data alerts, and failed-record replay | Add high-throughput CloudTrail delivery and historical lag trends. |
+| Connector operations | Microsoft Entra, AWS CloudTrail, and Microsoft Defender for Endpoint connectors, Windows Security and Linux journald connectors, an outbound Syslog gateway for OpenSSH, FortiGate traffic, and BIND 9 DNS policy logs, authenticated batch intake, source freshness, lag and health history, missing-data alerts, and failed-record replay | Add high-throughput CloudTrail delivery and historical lag trends. |
 | Search and investigation | Tenant-scoped event search and an evidence-linked Defender, Entra, and CloudTrail timeline using verified device and identity aliases | Add entity graph pivots, query controls for large tenants, and measured latency under concurrent ingestion. |
 | Detection engineering | Repository rules and tenant-managed versions with historical previews, independent publication approval, and suppression | Add detection coverage reporting and richer cross-event conditions. |
 | Case handling and response | Case disposition, evidence references, audited assignments and handoffs, SLA deadlines, in-app and Slack escalation, Jira issue creation and two-way status and comment sync, approval-gated response with rollback, and a unified activity timeline | Add richer evidence collection workflows and additional ticketing providers. |
@@ -17,6 +17,18 @@ The expanded product blueprint identifies the launch baseline in section 21.10, 
 - Microsoft Sentinel documents connector health events and operator monitoring. Omnitrix now shows when telemetry first arrives or stops arriving and whether detection work is accumulating. [Microsoft Sentinel connector health](https://learn.microsoft.com/en-us/azure/sentinel/monitor-data-connector-health)
 - Elastic Security presents detection, investigation, and response in a shared workflow. Google Security Operations emphasizes normalized telemetry, investigation, and orchestration. These capabilities support prioritizing source coverage and cross-source investigation. [Elastic Security](https://www.elastic.co/docs/solutions/security) · [Google Security Operations](https://docs.cloud.google.com/chronicle/docs/secops/secops-overview)
 - Splunk Enterprise Security documents entity risk aggregation for alerting. Omnitrix currently correlates related events with case evidence and would need a separately validated entity and risk model for this workflow. [Splunk risk-based alerting](https://help.splunk.com/en/splunk-enterprise-security-8/user-guide/8.7/mission-control/analyze-risk-with-risk-based-alerting-in-splunk-enterprise-security)
+
+## Connector coverage
+
+| Connector family | Shipped coverage | Remaining blueprint scope |
+| --- | --- | --- |
+| Cloud | AWS CloudTrail management-event polling | High-volume CloudTrail delivery, Azure activity logs, and Google Cloud audit logs |
+| Identity and collaboration | Microsoft Entra sign-in logs | Okta, Microsoft 365 audit, Google Workspace audit, and email gateways |
+| Endpoint and operating system | Microsoft Defender for Endpoint alerts, Windows Security event 4625, and Linux journald OpenSSH messages | CrowdStrike, SentinelOne, and broader Windows and Linux event coverage |
+| Network | Outbound Syslog with OpenSSH, FortiGate traffic, and BIND 9 QNAME policy blocks | Additional firewall and resolver formats and broader DNS query telemetry |
+| Applications and existing platforms | Authenticated HTTPS batch intake for normalized custom events and case integrations with Slack and Jira | Native Splunk, Sentinel and QRadar intake, external SOAR connectors, and customer-operated connector deployment |
+
+Cloud connectors require live provider qualification before a shared production rollout. Local fixture coverage verifies pipeline behavior independently of provider deployment. Register outbound host and network collectors with workspace-specific credentials. Extend coverage through the same validated intake, durable buffering, and evidence workflow. [Syslog setup](deploy/SYSLOG-GATEWAY.md) · [Connector onboarding](deploy/TENANT-SETUP.md)
 
 ## Release verification
 

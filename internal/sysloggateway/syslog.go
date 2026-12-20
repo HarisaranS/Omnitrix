@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/HarisaranS/Omnitrix/internal/collector"
+	"github.com/HarisaranS/Omnitrix/internal/dnslog"
 	"github.com/HarisaranS/Omnitrix/internal/firewall"
 	"github.com/HarisaranS/Omnitrix/internal/sshlog"
 )
@@ -160,6 +161,15 @@ func normalize(frame []byte, received time.Time) (record, error) {
 			normalized["status_id"] = traffic.Status()
 			normalized["message"] = traffic.Message()
 			normalized["firewall"] = traffic
+		}
+	}
+	if bytes.EqualFold(parts[3], []byte("named")) {
+		if dns, ok := dnslog.ParseBIND(string(body)); ok {
+			normalized["class_uid"] = dnslog.DNSClass
+			normalized["activity_id"] = dnslog.QueryActivity
+			normalized["status_id"] = dnslog.BlockedStatus
+			normalized["message"] = "BIND DNS query blocked: " + dns.Query + " (" + dns.PolicyAction + ")"
+			normalized["dns"] = dns
 		}
 	}
 	return record{Normalized: normalized, Raw: raw}, nil

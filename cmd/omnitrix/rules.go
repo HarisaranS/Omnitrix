@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/HarisaranS/Omnitrix/internal/defender"
+	"github.com/HarisaranS/Omnitrix/internal/dnslog"
 	"github.com/HarisaranS/Omnitrix/internal/firewall"
 
 	"gopkg.in/yaml.v3"
@@ -26,6 +27,7 @@ type normalizedEvent struct {
 	Message       string             `json:"message,omitempty"`
 	Endpoint      *defender.Evidence `json:"endpoint,omitempty"`
 	Firewall      *firewall.Evidence `json:"firewall,omitempty"`
+	DNS           *dnslog.Evidence   `json:"dns,omitempty"`
 }
 
 func (event normalizedEvent) valid() bool {
@@ -35,6 +37,11 @@ func (event normalizedEvent) valid() bool {
 	if event.Firewall != nil && (!event.Firewall.Valid() || event.ClassUID != firewall.NetworkClass ||
 		event.ActivityID == nil || *event.ActivityID != firewall.TrafficActivity ||
 		event.StatusID == nil || *event.StatusID != event.Firewall.Status()) {
+		return false
+	}
+	if event.DNS != nil && (!event.DNS.Valid() || event.ClassUID != dnslog.DNSClass ||
+		event.ActivityID == nil || *event.ActivityID != dnslog.QueryActivity ||
+		event.StatusID == nil || *event.StatusID != dnslog.BlockedStatus) {
 		return false
 	}
 	return event.SchemaVersion == "1.3.0" &&
@@ -89,7 +96,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	if !uuidPattern.MatchString(parsed.ID) || strings.TrimSpace(parsed.Title) == "" || len(parsed.Title) > 200 ||
 		strings.ContainsRune(parsed.Title, 0) || version < 1 || version > 2147483647 ||
 		(parsed.Source.Category != "authentication" && parsed.Source.Category != "endpoint_alert" &&
-			parsed.Source.Category != "firewall_traffic") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
+			parsed.Source.Category != "firewall_traffic" && parsed.Source.Category != "dns_policy") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {
 		return parsed, errors.New("invalid or unsupported rule metadata, logsource or condition")
 	}
 	switch parsed.Level {
@@ -103,6 +110,8 @@ func parseRule(data []byte, version int) (rule, error) {
 		expectedClass = defender.FindingClass
 	case "firewall_traffic":
 		expectedClass = firewall.NetworkClass
+	case "dns_policy":
+		expectedClass = dnslog.DNSClass
 	}
 	for field, value := range parsed.Detection.Selection {
 		switch field {
@@ -166,6 +175,10 @@ func (rule rule) matches(event normalizedEvent) bool {
 			}
 		case "firewall_traffic":
 			if event.Firewall == nil {
+				return false
+			}
+		case "dns_policy":
+			if event.DNS == nil {
 				return false
 			}
 		default:

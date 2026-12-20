@@ -1,0 +1,11 @@
+title: DNS query blocked
+id: a53145ef-068c-4353-ae12-f8dfc49329b5
+logsource:
+  category: dns_policy
+detection:
+  selection:
+    class_uid: 4003
+    activity_id: 1
+    status_id: 2
+  condition: selection
+level: low
