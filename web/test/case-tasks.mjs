@@ -211,10 +211,15 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   await page.getByRole("link", { name: "Download evidence verification keys", exact: true }).click();
   const oldTrustFile = await (await oldTrustDownload).path();
   const fingerprint = (data) => createHash("sha256").update(data).digest("hex");
-  const verifyTrusted = async (file, trustFile, currentDigest, root = evidenceVerification.trustPublicKey) => run(evidenceVerification.binary,
+  const revocationPath = "/trust-signing-revocations";
+  const initialRevocations = await api(revocationPath);
+  assert.equal(initialRevocations.status, 200);
+  const revocationFile = join(evidenceVerification.temp, "trust-revocations.json");
+  await writeFile(revocationFile, Buffer.from(await initialRevocations.arrayBuffer()));
+  const verifyTrusted = async (file, trustFile, currentDigest, root = evidenceVerification.trustPublicKey, revocations = revocationFile) => run(evidenceVerification.binary,
     ["--key-bundle", trustFile, "--bundle-signing-key", root,
       "--current-bundle-sha256", currentDigest ?? fingerprint(await readFile(trustFile)),
-      "--issuer", evidenceVerification.issuer, file]);
+      "--bundle-revocations", revocations, "--issuer", evidenceVerification.issuer, file]);
   const payloadOf = (data) => JSON.parse(Buffer.from(JSON.parse(data).payload, "base64"));
 
   await verifyTrusted(zipFile, oldTrustFile);
@@ -293,6 +298,18 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
     /trust bundle signature does not match/);
   await assert.rejects(verifyTrusted(newZIP, reissuedFile, reissuedDigest), /trust bundle signature does not match/);
   console.log("Trust key rotation passed: new auditor pin verifies the existing export and rejects the retired signing key");
+  await evidenceVerification.revokeTrust(priorTrustKeyID, newRoot.newKeyID);
+  const refresh = await api(revocationPath);
+  assert.equal(refresh.status, 200);
+  const currentRevocations = Buffer.from(await refresh.arrayBuffer());
+  assert.deepEqual(JSON.parse(currentRevocations).revoked_key_ids, [priorTrustKeyID]);
+  const updatedList = join(evidenceVerification.temp, "trust-revocations-after-update.json");
+  await writeFile(updatedList, currentRevocations);
+  await assert.rejects(
+    verifyTrusted(newZIP, refreshedTrustFile, currentDigest, evidenceVerification.trustPublicKey, updatedList),
+    /trust-bundle signing key is revoked/);
+  await verifyTrusted(newZIP, reissuedFile, reissuedDigest, newRoot.replacementPublic, updatedList);
+  console.log("Trust key revocation passed: the updated offline list rejected the revoked key even when pinned and accepted the current key");
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);
@@ -303,6 +320,7 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   const rotation = audit.find(({ label }) => label === "evidence.signing_key_rotated");
   assert(rotation);
   assert.equal(audit.filter(({ label }) => label === "evidence.trust_key_rotated").length, 1);
+  assert.equal(audit.filter(({ label }) => label === "evidence.trust_key_revoked").length, 1);
   assert.equal(audit.filter(({ label }) => label === "evidence.signing_key_revoked").length, 1);
   console.log("Evidence revocation passed: the refreshed trust bundle rejected the revoked key offline and accepted the active key");
   console.log("Evidence signing rotation passed: old and new exports validated offline, stale replica blocked, and workspace audit recorded");

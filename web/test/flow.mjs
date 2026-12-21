@@ -193,6 +193,21 @@ try {
     return { replacementURL, replacementPublic, newKeyID };
   };
 
+  evidenceVerification.revokeTrust = async (retiredKeyID, activeKeyID) => {
+    const address = await listenAddress();
+    const settings = {
+      OMNITRIX_MODE: "server",
+      OMNITRIX_EVIDENCE_TRUST_SIGNING_KEY_FILE: join(temp, "new-trust-signing.pem"),
+      OMNITRIX_EVIDENCE_TRUST_REVOCATION_REASON: "Scheduled trust revocation drill",
+    };
+    const rejected = startAPI(address, nextKey, { ...settings, OMNITRIX_EVIDENCE_TRUST_REVOKE_KEY_ID: activeKeyID });
+    assert.equal((await once(rejected, "exit"))[0], 1, "The active trust key cannot be revoked");
+    const revocation = { ...settings, OMNITRIX_EVIDENCE_TRUST_REVOKE_KEY_ID: retiredKeyID };
+    await waitForAPI(startAPI(address, nextKey, revocation), "http://" + address);
+    const replayAddress = await listenAddress();
+    await waitForAPI(startAPI(replayAddress, nextKey, revocation), "http://" + replayAddress);
+  };
+
   const now = Date.now();
   const submitted = await fetch(url + "/api/v1/ingest/events", {
     method: "POST",

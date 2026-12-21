@@ -19,6 +19,7 @@ TABLES = {
     "cases": "tenant,id",
     "evidence_signing_history": "issuer,key_id",
     "evidence_signing_revocations": "issuer,key_id",
+    "trust_signing_revocations": "issuer,key_id",
     "trust_signing_history": "issuer,key_id",
     "evidence_signing_active": "issuer",
     "case_artifacts": "tenant,id",
@@ -165,6 +166,10 @@ def main():
         AND has_table_privilege('omnitrix_app','omnitrix.trust_signing_history','INSERT')
         AND NOT has_any_column_privilege('omnitrix_app','omnitrix.trust_signing_history','UPDATE')
         AND NOT has_table_privilege('omnitrix_app','omnitrix.trust_signing_history','DELETE')
+        AND has_table_privilege('omnitrix_app','omnitrix.trust_signing_revocations','SELECT')
+        AND has_table_privilege('omnitrix_app','omnitrix.trust_signing_revocations','INSERT')
+        AND NOT has_any_column_privilege('omnitrix_app','omnitrix.trust_signing_revocations','UPDATE')
+        AND NOT has_table_privilege('omnitrix_app','omnitrix.trust_signing_revocations','DELETE')
     """)
     identity_empty = query(target, """
         SELECT NOT EXISTS (SELECT FROM omnitrix.oidc_flows)

@@ -1,0 +1,87 @@
+package main
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/HarisaranS/Omnitrix/internal/evidencebundle"
+	"github.com/jackc/pgx/v5"
+)
+
+func (s server) revokeTrustSigner(ctx context.Context, keyID, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if keyID == "" && reason == "" {
+		return nil
+	}
+	signer := s.evidenceSigner
+	digest, err := hex.DecodeString(keyID)
+	if signer == nil || signer.trustKey == nil || err != nil || len(digest) != 32 ||
+		keyID != strings.ToLower(keyID) || reason == "" || utf8.RuneCountInString(reason) > 500 {
+		return errors.New("trust key revocation requires a configured trust signer, a fingerprint, and a reason of at most 500 characters")
+	}
+	return pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('omnitrix.evidence:' || $1, 0))", signer.issuer); err != nil {
+			return err
+		}
+		var active string
+		if err := tx.QueryRow(ctx, activeTrustKeyQuery, signer.issuer).Scan(&active); err != nil {
+			return err
+		}
+		if active != signer.trustKeyID {
+			return errInactiveTrustKey
+		}
+		if keyID == active {
+			return errors.New("rotate the active trust-bundle signing key before revoking it")
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO omnitrix.trust_signing_revocations (issuer,key_id,reason)
+			SELECT issuer,key_id,$3 FROM omnitrix.trust_signing_history WHERE issuer=$1 AND key_id=$2
+			ON CONFLICT DO NOTHING`, signer.issuer, keyID, reason)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			var revoked bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM omnitrix.trust_signing_revocations
+				WHERE issuer=$1 AND key_id=$2)`, signer.issuer, keyID).Scan(&revoked); err != nil {
+				return err
+			}
+			if revoked {
+				return nil
+			}
+			return errors.New("trust-bundle revocation key is unknown for the configured issuer")
+		}
+		return s.auditEvidenceKeyChange(ctx, tx, "evidence.trust_key_revoked", keyID, map[string]string{
+			"issuer": signer.issuer, "signing_key_id": keyID, "reason": reason,
+		})
+	})
+}
+
+func (s server) downloadTrustRevocations(w http.ResponseWriter, r *http.Request, _ session) {
+	if s.evidenceSigner == nil {
+		problem(w, http.StatusServiceUnavailable, "Evidence signing is disabled.")
+		return
+	}
+	issuer := s.evidenceSigner.issuer
+	rows, err := s.db.pool.Query(r.Context(), `SELECT key_id FROM omnitrix.trust_signing_revocations
+		WHERE issuer=$1 ORDER BY key_id`, issuer)
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	if keys == nil {
+		keys = []string{}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", `attachment; filename="omnitrix-trust-revocations.json"`)
+	reply(w, http.StatusOK, evidencebundle.TrustRevocations{Version: 1, Issuer: issuer, KeyIDs: keys})
+}

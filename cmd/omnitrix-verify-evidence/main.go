@@ -16,15 +16,16 @@ func main() {
 	bundlePath := flag.String("key-bundle", "", "independently trusted Omnitrix public key bundle (JSON)")
 	bundleRoot := flag.String("bundle-signing-key", "", "independently trusted Ed25519 bundle signing public key (PEM)")
 	bundleDigest := flag.String("current-bundle-sha256", "", "current trust bundle SHA-256 from the trusted issuer")
+	revocations := flag.String("bundle-revocations", "", "current trust signing key revocation list from the trusted issuer (JSON)")
 	issuer := flag.String("issuer", "", "expected Omnitrix deployment issuer")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: omnitrix-verify-evidence (--public-key trusted.pem | --key-bundle trusted.json --bundle-signing-key root.pem --current-bundle-sha256 DIGEST) --issuer deployment bundle.zip")
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: omnitrix-verify-evidence (--public-key trusted.pem | --key-bundle trusted.json --bundle-signing-key root.pem --current-bundle-sha256 DIGEST --bundle-revocations revocations.json) --issuer deployment bundle.zip")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	bundleConfigured := *bundleRoot != "" || *bundleDigest != ""
+	bundleConfigured := *bundleRoot != "" || *bundleDigest != "" || *revocations != ""
 	digest, digestErr := hex.DecodeString(*bundleDigest)
-	if (*bundlePath != "" && (*bundleRoot == "" || digestErr != nil || len(digest) != 32)) ||
+	if (*bundlePath != "" && (*bundleRoot == "" || *revocations == "" || digestErr != nil || len(digest) != 32)) ||
 		(*bundlePath == "" && bundleConfigured) || flag.NArg() != 1 || (*publicPath == "") == (*bundlePath == "") || *issuer == "" {
 		flag.Usage()
 		os.Exit(2)
@@ -36,7 +37,7 @@ func main() {
 		if readErr != nil {
 			fail(readErr)
 		}
-		manifest, err = evidencebundle.VerifyWithKeyBundle(flag.Arg(0), *bundlePath, *issuer, root, strings.ToLower(*bundleDigest))
+		manifest, err = evidencebundle.VerifyWithKeyBundle(flag.Arg(0), *bundlePath, *issuer, root, strings.ToLower(*bundleDigest), *revocations)
 	} else {
 		key, readErr := evidencebundle.ReadPublicKey(*publicPath)
 		if readErr != nil {

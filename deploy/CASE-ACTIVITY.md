@@ -80,6 +80,7 @@ go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
 ./omnitrix-verify-evidence --key-bundle omnitrix-evidence-keys.json \
   --bundle-signing-key trust-bundle-public.pem \
   --current-bundle-sha256 "$EXPECTED_TRUST_BUNDLE_SHA256" \
+  --bundle-revocations omnitrix-trust-revocations.json \
   --issuer soc.example.com omnitrix-case.zip
 ```
 
@@ -91,6 +92,14 @@ go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
 4. Publish the new public PEM and the current signed bundle fingerprint through the trusted issuer channel. Auditors replace the pinned PEM and fingerprint together. With the new pin, the verifier rejects any bundle signed by the retired key. Existing evidence ZIPs remain verifiable when their evidence key is still trusted in the new bundle.
 
 PostgreSQL retains the public key, previous fingerprint, reason, and activation time in append-only `omnitrix.trust_signing_history`. Back up this history with the evidence registry. After restoring an older database, reconcile the active trust key with the current deployment change record before serving bundles. Offline auditors must obtain the new pin through the trusted channel to enforce the rollover.
+
+### Revoke a trust-bundle signing key
+
+Apply [migration 040](../db/040_trust_signing_revocation.sql). Rotate the key first if it is active so bundle issuance stays available. Start an API replica with the active key and set `OMNITRIX_EVIDENCE_TRUST_REVOKE_KEY_ID` to the retired fingerprint and `OMNITRIX_EVIDENCE_TRUST_REVOCATION_REASON` to the reason or incident reference. Confirm `evidence.trust_key_revoked` in workspace audit history and remove the one-time settings. Repeated activation with the same revocation request preserves the first reason and timestamp.
+
+Use **Download trust key revocations** in a case's closure reports to retrieve the issuer's current list. Distribute it through the trusted issuer channel alongside the current pinned key and bundle fingerprint. Bundle verification requires this list even when it is empty. Auditors must refresh it before offline verification because an offline verifier can enforce only the revocations it has received. The list rejects revoked signing keys even if an auditor still has the old public key pinned. Keep the list independent of submitted evidence and trust bundle files.
+
+Back up `omnitrix.trust_signing_revocations` with the trust signing history. Reapply recorded revocations if a restore predates them before distributing trust material.
 
 The legacy `--public-key evidence-public.pem` mode pins an individual evidence key and does not apply bundle expiration or revocation. Use signed bundle mode for auditor verification.
 
