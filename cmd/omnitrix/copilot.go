@@ -94,7 +94,9 @@ func buildCaseSummary(seed eventRow, related []eventRow, linked []graphCaseLink,
 		}
 		seen[event.ID] = true
 		text := " was explicitly linked to this case."
-		if link.alertID != nil {
+		if link.sequence {
+			text = " matched a detection sequence linked to this case."
+		} else if link.alertID != nil {
 			text = " was the source event for an alert linked to this case."
 		}
 		summary.Claims = append(summary.Claims, copilotClaim{describeEvidence(event.Event) + text, []evidenceCitation{citation(event)}})
@@ -117,8 +119,7 @@ func buildCaseSummary(seed eventRow, related []eventRow, linked []graphCaseLink,
 	return summary
 }
 
-const summaryEvidenceCount = `(SELECT count(*) FROM omnitrix.case_activity x
-	WHERE x.tenant=s.tenant AND x.case_id=s.case_id AND (x.alert_id IS NOT NULL OR x.event_id IS NOT NULL))`
+const summaryEvidenceCount = `(SELECT count(*) FROM (` + caseEvidenceLinksSQL + `) evidence)`
 
 const summarySelect = `SELECT s.id::text,s.created_at,s.observation,f.rating,f.comment,` + summaryEvidenceCount + `
 	FROM omnitrix.copilot_summaries s LEFT JOIN omnitrix.copilot_feedback f
@@ -214,8 +215,7 @@ func (s server) generateSummary(w http.ResponseWriter, r *http.Request, p sessio
 			return err
 		}
 		var linkedCount int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM omnitrix.case_activity
-			WHERE tenant=$1 AND case_id=$2 AND (alert_id IS NOT NULL OR event_id IS NOT NULL)`, p.Tenant, id).Scan(&linkedCount); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT "+summaryEvidenceCount, p.Tenant, id).Scan(&linkedCount); err != nil {
 			return err
 		}
 		snapshot.ID = input.ID

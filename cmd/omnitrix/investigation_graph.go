@@ -145,6 +145,8 @@ func (s server) investigationGraph(kind string) func(http.ResponseWriter, *http.
 					addEvent(link.event)
 					if link.alertID != nil {
 						caseAlerts = append(caseAlerts, *link.alertID)
+					} else if link.sequence {
+						b.connect(b.Root, "event:"+link.event.ID, "Matched in case sequence")
 					} else {
 						b.connect(b.Root, "event:"+link.event.ID, "Event linked to case")
 					}
@@ -206,25 +208,39 @@ func graphSeed(ctx context.Context, tx pgx.Tx, tenant, kind, id string) (eventRo
 }
 
 type graphCaseLink struct {
-	event   eventRow
-	alertID *string
+	event    eventRow
+	alertID  *string
+	sequence bool
 }
 
+// Explicit links and immutable sequence matches share one evidence projection.
+const caseEvidenceLinksSQL = `
+	SELECT x.id,x.created_at,x.alert_id,coalesce(x.event_id,a.event_id) AS event_id,false AS sequence
+	FROM omnitrix.case_activity x
+	LEFT JOIN omnitrix.alerts a ON (a.tenant,a.id)=(x.tenant,x.alert_id)
+	WHERE x.tenant=$1 AND x.case_id=$2 AND (x.alert_id IS NOT NULL OR x.event_id IS NOT NULL)
+	UNION ALL
+	SELECT m.id,a.created_at,NULL::uuid,m.event_id,true
+	FROM (
+		SELECT c.alert_id FROM omnitrix.cases c WHERE c.tenant=$1 AND c.id=$2
+		UNION
+		SELECT x.alert_id FROM omnitrix.case_activity x WHERE x.tenant=$1 AND x.case_id=$2 AND x.alert_id IS NOT NULL
+	) linked
+	JOIN omnitrix.alerts a ON a.tenant=$1 AND a.id=linked.alert_id
+	JOIN omnitrix.alert_sequence_events m ON (m.tenant,m.alert_id)=(a.tenant,a.id)`
+
 func readCaseEvidenceLinks(ctx context.Context, tx pgx.Tx, tenant, id string, limit int) ([]graphCaseLink, error) {
-	rows, err := tx.Query(ctx, `SELECT `+graphEventFields+`,links.alert_id::text FROM (
-		SELECT tenant,alert_id,event_id,created_at,id FROM omnitrix.case_activity
-		WHERE tenant=$1 AND case_id=$2 AND (alert_id IS NOT NULL OR event_id IS NOT NULL)
-		ORDER BY created_at DESC,id DESC LIMIT $3
-	) links
-	LEFT JOIN omnitrix.alerts a ON (a.tenant,a.id)=(links.tenant,links.alert_id)
-	JOIN omnitrix.events e ON e.tenant=links.tenant AND e.id=coalesce(links.event_id,a.event_id)
-	ORDER BY links.created_at DESC,links.id DESC`, tenant, id, limit)
+	rows, err := tx.Query(ctx, `SELECT `+graphEventFields+`,links.alert_id::text,links.sequence FROM (
+		`+caseEvidenceLinksSQL+`
+		ORDER BY sequence,created_at DESC,id DESC LIMIT $3
+	) links JOIN omnitrix.events e ON e.tenant=$1 AND e.id=links.event_id
+	ORDER BY links.sequence,links.created_at DESC,links.id DESC`, tenant, id, limit)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphCaseLink, error) {
 		var link graphCaseLink
-		err := row.Scan(append(eventTargets(&link.event), &link.alertID)...)
+		err := row.Scan(append(eventTargets(&link.event), &link.alertID, &link.sequence)...)
 		return link, err
 	})
 }

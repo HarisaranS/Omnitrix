@@ -2736,7 +2736,7 @@ type CaseActivityEntry = {
   created_at: string;
   actor?: string;
   detail: {
-    note?: string; label?: string; event_id?: string; alert_id?: string; previous_owner?: string;
+    note?: string; label?: string; task_title?: string; task_owner?: string; event_id?: string; alert_id?: string; previous_owner?: string;
     new_owner?: string; playbook?: string; run_id?: string; issue_key?: string; issue_url?: string;
   };
 };
@@ -2744,6 +2744,7 @@ type CaseActivityEntry = {
 const caseActivityLabels: Record<string, string> = {
   "case.opened": "Case opened", "case.updated": "Disposition updated", "case.alert_group_linked": "Alert group linked", "case.sla_escalated": "SLA escalated",
   sequence_evidence: "Matching sequence event", sequence_success: "Triggering sequence event", note: "Analyst note", disposition_note: "Disposition note", alert_linked: "Alert linked", event_linked: "Evidence linked",
+  task_added: "Task added", task_updated: "Task updated", task_completed: "Task completed", task_reopened: "Task reopened",
   assignment_added: "Case assigned", assignment_cleared: "Assignment cleared", handoff: "Analyst handoff",
   "response.requested": "Playbook requested", "response.approved": "Playbook approved",
   "response.executed": "Playbook executed", "response.rejected": "Playbook rejected",
@@ -2791,6 +2792,7 @@ function CaseActivityFeed({ path, membership, refresh, writable, changed }: {
           {(detail.previous_owner || detail.new_owner) && <span>{detail.previous_owner || "Unassigned"} → {detail.new_owner || "Unassigned"}</span>}
           {detail.playbook && <span>{detail.playbook === "hold_disposition" ? "Hold disposition" : "Priority review"}</span>}
           {detail.run_id && <span>Run {detail.run_id}</span>}
+          {detail.task_title && <span>{detail.task_title} · {detail.task_owner || "Unassigned"}</span>}
           {detail.note && <p className="activity-note">{detail.note}</p>}
           {detail.alert_id && <a href={evidenceURL(membership.tenant, "alert", detail.alert_id)}>
             {item.kind === "case.opened" ? "Opening alert" : detail.label || "Linked alert"}
@@ -2860,6 +2862,109 @@ function ActivityComposer({ path, membership, saved }: {
   </form>;
 }
 
+type CaseTask = { id: string; title: string; owner: string; completed: boolean; revision: number };
+
+function CaseChecklist({ path, base, refresh, writable, canAssign, changed }: {
+  path: string; base: string; refresh: number; writable: boolean; canAssign: boolean; changed: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Investigation tasks</summary>
+    {open && <CaseTaskList path={path + "/tasks"} base={base} refresh={refresh} writable={writable}
+      canAssign={canAssign} changed={changed} />}
+  </details>;
+}
+
+function CaseTaskList({ path, base, refresh, writable, canAssign, changed }: {
+  path: string; base: string; refresh: number; writable: boolean; canAssign: boolean; changed: () => void;
+}) {
+  const { data, error } = useRecord<{ items: CaseTask[] }>(path, refresh);
+  const [editing, setEditing] = useState<CaseTask | "new">();
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  async function toggle(task: CaseTask) {
+    setActionError("");
+    setBusy(true);
+    try {
+      const { title, owner, revision, completed } = task;
+      await api(path + "/" + task.id, { method: "PATCH", body: JSON.stringify({ title, owner, revision, completed: !completed }) });
+      changed();
+    } catch (err) {
+      setActionError(message(err));
+      changed();
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <section aria-label="Case investigation tasks">
+    {error && <p role="alert">{error}</p>}
+    {actionError && <p role="alert">{actionError}</p>}
+    {!data && !error && <p role="status">Loading investigation tasks…</p>}
+    {data?.items.length === 0 && <p>No investigation tasks yet.</p>}
+    {writable && data && !editing && <button disabled={busy || data.items.length >= 64}
+      onClick={() => setEditing("new")}>Add task</button>}
+    {editing && <CaseTaskEditor key={editing === "new" ? "new" : editing.id} path={path} base={base}
+      task={editing === "new" ? undefined : editing} canAssign={canAssign}
+      cancel={() => setEditing(undefined)} saved={() => { setEditing(undefined); changed(); }} />}
+    {data && <ul className="entity-events" aria-label="Investigation task checklist">
+      {data.items.map((task) => <li key={task.id} aria-label={task.title}>
+        <strong>{task.title}</strong><span>{task.completed ? "Completed" : "Open"} · {task.owner || "Unassigned"}</span>
+        {writable && <>
+          <button disabled={busy || !!editing} onClick={() => void toggle(task)}>{task.completed ? "Reopen task" : "Complete task"}</button>
+          <button disabled={busy || !!editing} onClick={() => setEditing(task)}>Edit task</button>
+        </>}
+      </li>)}
+    </ul>}
+  </section>;
+}
+
+function CaseTaskOwner({ base, owner, change }: { base: string; owner: string; change: (owner: string) => void }) {
+  const [filter, setFilter] = useState("");
+  const roster = useRecord<{ items: string[]; truncated: boolean }>(base + "/case-assignees?q=" + encodeURIComponent(filter), 0);
+  const options = new Set([...(owner ? [owner] : []), ...(roster.data?.items ?? [])]);
+  return <>
+    <label>Filter task assignees<input type="search" value={filter} maxLength={255} onChange={(event) => setFilter(event.target.value)} /></label>
+    {roster.error && <p role="alert">{roster.error}</p>}
+    <label>Task assignee<select value={owner} onChange={(event) => change(event.target.value)}>
+      <option value="">Unassigned</option>
+      {[...options].map((name) => <option key={name}>{name}</option>)}
+    </select></label>
+  </>;
+}
+
+function CaseTaskEditor({ path, base, task, canAssign, cancel, saved }: {
+  path: string; base: string; task?: CaseTask; canAssign: boolean; cancel: () => void; saved: () => void;
+}) {
+  const [title, setTitle] = useState(task?.title ?? "");
+  const [owner, setOwner] = useState(task?.owner ?? "");
+  const [id] = useState(() => task?.id ?? crypto.randomUUID());
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api(task ? path + "/" + task.id : path, {
+        method: task ? "PATCH" : "POST",
+        body: JSON.stringify(task ? { title, owner, completed: task.completed, revision: task.revision } : { id, title, owner }),
+      });
+      saved();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form className="notice search-form" aria-label="Investigation task editor" onSubmit={submit}>
+    <label>Task title<input value={title} required maxLength={200} onChange={(event) => setTitle(event.target.value)} /></label>
+    {canAssign && <CaseTaskOwner base={base} owner={owner} change={setOwner} />}
+    <button disabled={busy || !title.trim()}>Save task</button>
+    <button type="button" disabled={busy} onClick={cancel}>Cancel task edit</button>
+    {error && <p role="alert">{error}</p>}
+  </form>;
+}
+
 function CaseDetail({ path, base, refresh, writable, saved, showAlert, membership, showEvent }: {
   path: string; base: string; refresh: number; writable: boolean; saved: () => void; membership: Membership; showAlert?: (id: string) => void; showEvent?: (id: string) => void;
 }) {
@@ -2877,6 +2982,8 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
       {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
         <dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl>
       )}
+      <CaseChecklist key={data.id} path={path} base={base} refresh={refresh} writable={writable}
+        canAssign={membership.scopes.includes("cases:coordinate")} changed={saved} />
       <CaseActivityTimeline path={path} membership={membership} refresh={refresh} writable={writable} changed={saved} />
       <CaseAssignments path={path} base={base} item={data} refresh={refresh}
         canAssign={membership.scopes.includes("cases:coordinate")} saved={(updated) => { setData(updated); saved(); }} />

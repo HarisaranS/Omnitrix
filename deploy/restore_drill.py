@@ -17,6 +17,8 @@ TABLES = {
     "collector_health": "tenant,source",
     "detection_versions": "tenant,rule_id,version",
     "cases": "tenant,id",
+    "case_tasks": "tenant,case_id,id",
+    "case_task_activity": "tenant,case_id,id",
     "case_activity": "tenant,id",
     "case_assignments": "tenant,case_id,revision",
     "case_notifications": "tenant,id",
@@ -131,10 +133,10 @@ def main():
     if actual != expected:
         raise RuntimeError(f"restore mismatch: {[table for table in TABLES if actual[table] != expected[table]]}")
     checks = query(target, """
-        SELECT count(*) = 34 AND bool_and(relrowsecurity AND relforcerowsecurity)
+        SELECT count(*) = 36 AND bool_and(relrowsecurity AND relforcerowsecurity)
           FROM pg_class WHERE relnamespace = 'omnitrix'::regnamespace
             AND relname IN ('events', 'event_terms', 'alerts', 'cases', 'audit', 'responses', 'copilot_summaries', 'copilot_feedback', 'oidc_flows', 'oidc_sessions',
-                'case_assignments', 'case_notifications', 'case_deliveries', 'setup_members', 'setup_collectors', 'connector_history', 'source_watch', 'failed_records', 'collector_health', 'detection_versions', 'case_activity', 'jira_sync', 'jira_comments_seen', 'jira_comment_outbox', 'tenant_data_policy', 'tenant_ingestion_daily', 'event_archive','assets','asset_events','threat_indicators','event_ioc_matches','alert_sequence_events','workspace_entities','alias_suggestion_decisions')
+                'case_assignments', 'case_notifications', 'case_deliveries', 'setup_members', 'setup_collectors', 'connector_history', 'source_watch', 'failed_records', 'collector_health', 'detection_versions', 'case_activity', 'jira_sync', 'jira_comments_seen', 'jira_comment_outbox', 'tenant_data_policy', 'tenant_ingestion_daily', 'event_archive','assets','asset_events','threat_indicators','event_ioc_matches','alert_sequence_events','workspace_entities','alias_suggestion_decisions','case_tasks','case_task_activity')
     """)
     privileges = query(target, """
         SELECT has_table_privilege('omnitrix_archive','omnitrix.audit','SELECT')

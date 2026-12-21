@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { testCaseTasks } from "./case-tasks.mjs";
 import { setTimeout } from "node:timers/promises";
 
 export async function testAliasSuggestions({ page, url, tenant, otherTenant, otherToken,
@@ -10,9 +11,9 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   const rejectedActor = "rejected-alias@example.test";
   const rejectedDevice = "rejected-alias-device";
   const now = Date.now() - 5000;
-  function api(path, body, subject = "browser-analyst", workspace = tenant) {
+  function api(path, body, subject = "browser-analyst", workspace = tenant, method = body === undefined ? "GET" : "POST") {
     return fetch(url + "/api/v1/tenants/" + workspace + path, {
-      method: body === undefined ? "GET" : "POST",
+      method,
       headers: { "X-Omnitrix-Proxy-Secret": secret, "X-Omnitrix-Subject": subject,
         "X-Omnitrix-Request": "analyst-console", "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -234,7 +235,7 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   await rejectedRow.getByRole("button", { name: "Confirm reopening", exact: true }).click();
   await history.getByText(reopeningReason, { exact: true }).waitFor();
   await rejectedRow.getByText(rejectionReasons[0][1], { exact: true }).waitFor();
-  assert.equal(await rejectedRow.getByRole("button", { name: "Reopen alias suggestion", exact: true }).count(), 0);
+  await rejectedRow.getByRole("button", { name: "Reopen alias suggestion", exact: true }).waitFor({ state: "hidden" });
   const reopenedSuggestion = page.getByRole("listitem", { name: "Suggestion for " + rejectedActor, exact: true });
   await reopenedSuggestion.getByRole("link", { name: "reject-new-identity-trigger", exact: true }).waitFor();
   assert.equal(await page.getByRole("listitem", { name: "Suggestion for " + rejectedDevice, exact: true }).count(), 0);
@@ -375,5 +376,15 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   const rollbackAudits = (await rollbackReport.json()).sections.flatMap((section) => section.evidence)
     .filter((item) => item.label === "entity.alias_suggestion_rolled_back");
   assert.equal(rollbackAudits.length, 2);
+  await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "case", id: caseID }));
+  await page.getByText("Investigation graph", { exact: true }).click();
+  const graph = page.getByRole("region", { name: "Investigation graph", exact: true });
+  await graph.getByRole("button", { name: /Event reopened-live-identity-start/ }).waitFor();
+  await page.getByText("SOC Copilot", { exact: true }).click();
+  await page.getByRole("button", { name: "Generate summary", exact: true }).click();
+  await page.getByText(/matched a detection sequence linked to this case/).waitFor();
+  await page.getByRole("button", { name: "reopened-live-identity-start", exact: true }).waitFor();
+
+  await testCaseTasks({ page, api, url, tenant, otherTenant, caseID });
   console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, durable rejection, audited reopening, impact preview gains and losses, approval-gated dry runs, rollback, and retained case evidence");
 }

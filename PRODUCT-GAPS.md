@@ -10,8 +10,8 @@ The product blueprint describes the core feature set in section 4, non-functiona
 | Connector operations | Microsoft Entra, AWS CloudTrail, and Microsoft Defender for Endpoint connectors, Windows Security and Linux journald connectors, an outbound Syslog gateway for OpenSSH, FortiGate traffic, BIND 9 DNS policy logs, and FortiMail phishing rejects, authenticated batch intake, source freshness, lag and health history, missing-data alerts, and failed-record replay | Add high-throughput CloudTrail delivery and historical lag trends. |
 | Search and investigation | Tenant-scoped event search and an evidence-linked Defender, Entra, and CloudTrail timeline using verified device and identity aliases, an investigation graph, and a workspace asset inventory with ownership, criticality and evidence links | Add broader entity enrichment, query controls for large tenants, and measured latency under concurrent ingestion. |
 | Detection engineering | Repository rules and tenant-managed versions with historical previews, independent publication approval, suppression, alert activity by rule version and source, MITRE ATT&CK® tactic heatmap with active rule drill-downs, and threat indicator matching with scheduled MISP sync, plus managed ordered event sequences with thresholds, workspace-managed identity and device aliases with evidence-backed suggestions, historical previews, approval and linked evidence | Add richer sequence conditions. |
-| Case handling and response | Grouped alert triage, case disposition, evidence references, audited assignments and handoffs, SLA deadlines, in-app and Slack escalation, Jira issue creation and two-way status and comment sync, approval-gated response with rollback, and a unified activity timeline | Add richer evidence collection workflows and additional ticketing providers. |
-| Analyst assistance and evidence | Read-only case summaries with analyst feedback and citations, plus scoped SOC 2 and ISO 27001 evidence exports | Expand evidence coverage and validate the reports with pilot operators and auditors. |
+| Case handling and response | Grouped alert triage, case disposition, evidence references, audited assignments and handoffs, SLA deadlines, in-app and Slack escalation, Jira issue creation and two-way status and comment sync, approval-gated response with rollback, investigation checklists with analyst ownership, and a unified activity timeline | Add forensic artifact custody and additional ticketing providers. |
+| Analyst assistance and evidence | Read-only case summaries with analyst feedback, linked sequence evidence, and citations, plus scoped SOC 2 and ISO 27001 evidence exports | Expand evidence coverage and validate the reports with pilot operators and auditors. |
 | Deployment and operations | Local failover and quorum fixtures, automated encrypted PostgreSQL backups, restore and upgrade rehearsal, OIDC gateway configuration, and S3 Object Lock integration | Verify deployment in independent failure domains, exercise live identity and retention, and publish measured recovery and throughput results. |
 
 - Microsoft Sentinel documents connector health events and operator monitoring. Omnitrix now shows when telemetry first arrives or stops arriving and whether detection work is accumulating. [Microsoft Sentinel connector health](https://learn.microsoft.com/en-us/azure/sentinel/monitor-data-connector-health)
@@ -37,11 +37,23 @@ Use the connector matrix for feed coverage and the tables below to track capabil
 | Blueprint area | What remains |
 | --- | --- |
 | Assets and detections | Automatic asset discovery and enrichment, deeper ATT&CK mapping of provider rules, richer cross-event rules, behavior baselines, and additional native threat-intelligence providers |
-| Analyst workflow | Expanded case evidence collection, and customer-configurable dashboards |
+| Analyst workflow | Forensic artifact uploads and custody, structured closure reports, and customer-configurable dashboards |
 | SOAR and Copilot | A playbook authoring interface, more approval-gated response integrations, read-only investigative tools, and measured analyst-confirmed triage quality |
 | Compliance and reporting | Additional evidence templates, scheduled reports, MTTD and MTTR across the full investigation lifecycle, and auditor validation |
 | Administration and APIs | SCIM and SAML, deployable customer connector jobs, MSSP branding, explicit data residency controls, and the blueprint's extensibility interfaces |
 | Enterprise qualification | Production throughput and latency measurements, independent failure-domain recovery, live provider qualification, and external compliance assessments |
+
+## Single-workspace workflow review
+
+The workspace notes `product.txt` and `soc-as-a-service.txt` prioritize a complete ingest-to-disposition path within one deployment. Sections 20.2 and 21.3 of the full product blueprint add evidence continuity, assigned investigation tasks, and a case record that remains usable after resolution. The engineering plan gives the first release a bounded scope: authenticated intake, durable processing, versioned detection, and analyst disposition.
+
+| Internal workflow | Local acceptance path | Remaining validation or development |
+| --- | --- | --- |
+| Source onboarding and intake | Register a collector, verify permission failure and recovery, ingest a first event, and confirm normalization, search, and detection. The browser suite exercises CloudTrail and connector fixtures. | Live provider credentials, deployment and connector permission validation. |
+| Detection and triage | Preview a rule, independently approve it, ingest a matching sequence, open grouped alerts and pivot to the exact events. | Wider detection content, behavior baselines and tuning with operator-reviewed incidents. |
+| Investigation through resolution | Open a case, assign and complete investigation tasks, link underlying sequence evidence in the timeline and graph, cite it in the case summary, and save the audited disposition. | Structured incident closure reports and custody controls for uploaded forensic artifacts. |
+| Response and reporting | Review a defensive playbook, apply it with approval, verify rollback, and open event, case, and audit links from compliance exports. | Pilot validation of authorized provider response actions, export review by operators and auditors, and scheduling. |
+| Operational recovery | Restore case and task data into an isolated local database and verify the persisted records. | Pilot recovery targets, external audit retention, and load measurements against the chosen deployment topology. |
 
 ## Release verification
 

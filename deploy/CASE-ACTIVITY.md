@@ -7,3 +7,9 @@ Open a case and expand **Activity timeline**. The feed shows newest activity fir
 Analysts with case write access can append notes and link existing evidence using a workspace link or record UUID. Use **Permanent alert link** or **Permanent event link** in the corresponding detail view. Links are checked in the case's tenant. The opening alert and event are linked automatically, and supplemental links are deduplicated. Existing case disposition and approval workflows still control case state. Notes and links are append-only case evidence, including on a closed case.
 
 The timeline requires case read access. Event and alert references also require the permissions to read those records. External delivery activity is visible to direct analysts with case coordination access. The feed uses the existing case, handoff, playbook, and audit records so earlier activity appears where recorded. Existing cases with an older disposition note show its latest stored text. Changes made after this migration preserve note snapshots.
+
+## Investigation tasks
+
+Apply [migration 034](../db/034_case_tasks.sql) to add the **Investigation tasks** checklist. Analysts can create and edit tasks, complete them, and reopen them. Analysts with case coordination access can assign tasks to direct workspace analysts. Revision checks protect changes made by other analysts. Task actions record the actor and a task snapshot in the timeline and appear as audit evidence in compliance exports. Teams can maintain up to 64 tasks per case.
+
+The checklist tracks investigative work independently of disposition. The case timeline, graph, and Copilot summary use persisted detection-sequence evidence even after identity or device alias mappings change.
