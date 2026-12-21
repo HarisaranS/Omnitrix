@@ -23,6 +23,10 @@ type aliasObservation struct {
 	Time     int64       `json:"time"`
 }
 
+func containsSuggestedAlias(event eventRow, alias entityAlias) bool {
+	return slices.Contains(suggestibleAliases(event), alias)
+}
+
 type aliasSuggestion struct {
 	Evidence [2]aliasObservation `json:"evidence"`
 	EntityID string              `json:"entity_id,omitempty"`
@@ -126,35 +130,54 @@ func (s server) listAliasSuggestions(w http.ResponseWriter, r *http.Request, p s
 		if err != nil {
 			return err
 		}
-		bySignal := make(map[entityAlias][]aliasObservation)
-		suggested := make(map[entityAlias]bool)
+		observations := make([]aliasObservation, 0, len(events))
+		seen := make(map[entityAlias]bool)
+		var aliases []entityAlias
 		for _, event := range events {
 			for _, alias := range suggestibleAliases(event) {
-				signal := aliasSignal(alias)
-				if suggested[signal] {
+				if seen[alias] {
 					continue
 				}
-				earlier := bySignal[signal]
-				if slices.ContainsFunc(earlier, func(item aliasObservation) bool { return item.Alias == alias }) {
-					continue
-				}
-				current := aliasObservation{Alias: alias, EventID: event.ID, SourceID: event.SourceID, Time: event.Event.Time}
-				for _, match := range earlier {
-					target, ok := assignments.target(match.Alias, alias)
-					if !ok {
-						continue
-					}
-					result.Items = append(result.Items, aliasSuggestion{
-						Evidence: [2]aliasObservation{match, current}, EntityID: target.ID, Revision: target.Revision,
-					})
-					suggested[signal] = true
-					break
-				}
-				if len(result.Items) == aliasSuggestionLimit {
-					return nil
-				}
-				bySignal[signal] = append(earlier, current)
+				seen[alias] = true
+				aliases = append(aliases, alias)
+				observations = append(observations, aliasObservation{
+					Alias: alias, EventID: event.ID, SourceID: event.SourceID, Time: event.Event.Time,
+				})
 			}
+		}
+		if len(aliases) < 2 {
+			return nil
+		}
+		rejected, err := readRejectedAliases(ctx, tx, p.Tenant, aliases)
+		if err != nil {
+			return err
+		}
+		bySignal := make(map[entityAlias][]aliasObservation)
+		suggested := make(map[entityAlias]bool)
+		for _, current := range observations {
+			signal := aliasSignal(current.Alias)
+			if suggested[signal] {
+				continue
+			}
+			earlier := bySignal[signal]
+			for _, match := range earlier {
+				if rejected[canonicalAliasPair(match.Alias, current.Alias)] {
+					continue
+				}
+				target, ok := assignments.target(match.Alias, current.Alias)
+				if !ok {
+					continue
+				}
+				result.Items = append(result.Items, aliasSuggestion{
+					Evidence: [2]aliasObservation{match, current}, EntityID: target.ID, Revision: target.Revision,
+				})
+				suggested[signal] = true
+				break
+			}
+			if len(result.Items) == aliasSuggestionLimit {
+				return nil
+			}
+			bySignal[signal] = append(earlier, current)
 		}
 		return nil
 	})
@@ -167,43 +190,34 @@ func (s server) listAliasSuggestions(w http.ResponseWriter, r *http.Request, p s
 
 func (s server) approveAliasSuggestion(w http.ResponseWriter, r *http.Request, p session) {
 	var input struct {
-		EntityID string `json:"entity_id"`
-		Revision string `json:"revision,omitempty"`
-		Evidence []struct {
-			EventID string      `json:"event_id"`
-			Alias   entityAlias `json:"alias"`
-		} `json:"evidence"`
+		EntityID string             `json:"entity_id"`
+		Revision string             `json:"revision,omitempty"`
+		Evidence []aliasEvidenceRef `json:"evidence"`
 	}
 	if !readJSON(w, r, 4096, &input) {
 		return
 	}
 	if !identifier.MatchString(input.EntityID) || (input.Revision != "" && !uuidPattern.MatchString(input.Revision)) ||
-		len(input.Evidence) != 2 || !uuidPattern.MatchString(input.Evidence[0].EventID) ||
-		!uuidPattern.MatchString(input.Evidence[1].EventID) || input.Evidence[0].EventID == input.Evidence[1].EventID ||
-		!sameAliasSignal(input.Evidence[0].Alias, input.Evidence[1].Alias) {
+		!validAliasEvidence(input.Evidence) {
 		problem(w, http.StatusBadRequest, "Choose a valid entity and two matching observations from different collectors.")
 		return
 	}
 	ctx := r.Context()
 	ids := []string{input.Evidence[0].EventID, input.Evidence[1].EventID}
+	pair := canonicalAliasPair(input.Evidence[0].Alias, input.Evidence[1].Alias)
 	var applied workspaceEntity
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		if err := lockSetup(ctx, tx, p.Tenant); err != nil {
 			return err
 		}
-		events, err := readAliasObservations(ctx, tx, p.Tenant, time.Now().Add(-aliasLookback), ids)
+		if rejected, err := aliasRejected(ctx, tx, p.Tenant, pair); err != nil {
+			return err
+		} else if rejected {
+			return errAliasRejected
+		}
+		evidence, err := verifyAliasEvidence(ctx, tx, p.Tenant, input.Evidence)
 		if err != nil {
 			return err
-		}
-		if len(events) != 2 {
-			return errAliasEvidence
-		}
-		for _, observation := range input.Evidence {
-			if !slices.ContainsFunc(events, func(event eventRow) bool {
-				return event.ID == observation.EventID && slices.Contains(suggestibleAliases(event), observation.Alias)
-			}) {
-				return errAliasEvidence
-			}
 		}
 		items, err := readWorkspaceEntities(ctx, tx, p.Tenant)
 		if err != nil {
@@ -223,18 +237,17 @@ func (s server) approveAliasSuggestion(w http.ResponseWriter, r *http.Request, p
 		if err := s.saveWorkspaceEntity(ctx, tx, p, &applied, false); err != nil {
 			return err
 		}
+		decisionID, err := writeAliasDecision(ctx, tx, p, "approved", pair, evidence, nil, &input.EntityID)
+		if err != nil {
+			return err
+		}
 		return auditRead(ctx, tx, p, "entity.alias_suggestion_approved", input.EntityID, map[string]any{
-			"event_ids": ids, "revision": applied.Revision,
+			"event_ids": ids, "revision": applied.Revision, "decision_id": decisionID,
 		})
 	})
-	switch {
-	case errors.Is(err, errAliasEvidence):
-		problem(w, http.StatusConflict, "The observations are unavailable or no longer support this suggestion. Refresh suggestions.")
-	case errors.Is(err, errWorkspaceAliasConflict):
-		problem(w, http.StatusConflict, "Alias assignments changed or the entity is unavailable. Refresh suggestions.")
-	case err != nil:
-		dbError(w, err)
-	default:
-		reply(w, http.StatusOK, applied)
+	if err != nil {
+		aliasDecisionError(w, err)
+		return
 	}
+	reply(w, http.StatusOK, applied)
 }

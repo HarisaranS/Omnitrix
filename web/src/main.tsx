@@ -500,8 +500,20 @@ function AliasSuggestions({ path, tenant, refresh, applied }: {
   const [open, setOpen] = useState(false);
   return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Review alias suggestions</summary>
-    {open && <AliasSuggestionList path={path} tenant={tenant} refresh={refresh} applied={applied} />}
+    {open && <>
+      <AliasSuggestionList path={path} tenant={tenant} refresh={refresh} applied={applied} />
+      <AliasSuggestionHistory key={refresh} path={path + "/history"} tenant={tenant} />
+    </>}
   </details>;
+}
+
+function AliasObservationLinks({ evidence, tenant }: { evidence: AliasObservation[]; tenant: string }) {
+  return <ul>{evidence.map((observation) => <li key={observation.event_id}>
+    <a href={evidenceURL(tenant, "event", observation.event_id)} target="_blank" rel="noreferrer">
+      {observation.source_event_id}
+    </a>
+    {" · "}{observation.alias.source} · {formatDate(observation.time)}
+  </li>)}</ul>;
 }
 
 function AliasSuggestionList({ path, tenant, refresh, applied }: {
@@ -524,14 +536,9 @@ function AliasSuggestionList({ path, tenant, refresh, applied }: {
         return <li key={key} aria-label={"Suggestion for " + value}>
           <strong>{first.alias.actor ? "Identity" : "Defender device"} · {value}</strong>
           {first.alias.provider_tenant_id && <span>Microsoft tenant {first.alias.provider_tenant_id}</span>}
-          <ul>{item.evidence.map((observation) => <li key={observation.event_id}>
-            <a href={evidenceURL(tenant, "event", observation.event_id)} target="_blank" rel="noreferrer">
-              {observation.source_event_id}
-            </a>
-            {" · "}{observation.alias.source} · {formatDate(observation.time)}
-          </li>)}</ul>
-          {reviewing === key ? <AliasSuggestionApproval path={path} suggestion={item}
-            cancel={() => setReviewing("")} applied={() => { setReviewing(""); applied("Alias suggestion approved."); }} /> :
+          <AliasObservationLinks evidence={item.evidence} tenant={tenant} />
+          {reviewing === key ? <AliasSuggestionReview path={path} suggestion={item}
+            cancel={() => setReviewing("")} decided={(status) => { setReviewing(""); applied(status); }} /> :
             <button onClick={() => setReviewing(key)}>Review suggestion</button>}
         </li>;
       })}
@@ -539,35 +546,82 @@ function AliasSuggestionList({ path, tenant, refresh, applied }: {
   </section>;
 }
 
-function AliasSuggestionApproval({ path, suggestion, cancel, applied }: {
-  path: string; suggestion: AliasSuggestion; cancel: () => void; applied: () => void;
+function AliasSuggestionReview({ path, suggestion, cancel, decided }: {
+  path: string; suggestion: AliasSuggestion; cancel: () => void; decided: (status: string) => void;
 }) {
   const [id, setID] = useState(suggestion.entity_id ?? "");
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function approve(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
     setError("");
+    const evidence = suggestion.evidence.map(({ event_id, alias }) => ({ event_id, alias }));
     try {
-      await api(path + "/approve", { method: "POST", body: JSON.stringify({
-        entity_id: id, revision: suggestion.revision,
-        evidence: suggestion.evidence.map(({ event_id, alias }) => ({ event_id, alias })),
-      }) });
-      applied();
+      await api(path + (rejecting ? "/reject" : "/approve"), { method: "POST", body: JSON.stringify(rejecting ?
+        { reason: reason.trim(), evidence } :
+        { entity_id: id, revision: suggestion.revision, evidence }) });
+      decided(rejecting ? "Alias suggestion rejected." : "Alias suggestion approved.");
     } catch (error) {
       setError(message(error));
     } finally {
       setBusy(false);
     }
   }
-  return <form className="notice search-form" onSubmit={approve}>
-    <label>Entity ID<input value={id} readOnly={!!suggestion.entity_id} maxLength={128} required
-      onChange={(event) => setID(event.target.value)} /></label>
-    <button disabled={busy}>Approve alias suggestion</button>
+  return <form className="notice search-form" onSubmit={submit}>
+    {rejecting ? <>
+      <label>Rejection reason<textarea value={reason} maxLength={500} required
+        onChange={(event) => setReason(event.target.value)} /></label>
+      <button disabled={busy || !reason.trim()}>Confirm rejection</button>
+      <button type="button" disabled={busy} onClick={() => { setRejecting(false); setError(""); }}>Back to review</button>
+    </> : <>
+      <label>Entity ID<input value={id} readOnly={!!suggestion.entity_id} maxLength={128} required
+        onChange={(event) => setID(event.target.value)} /></label>
+      <button disabled={busy}>Approve alias suggestion</button>
+      <button type="button" disabled={busy} onClick={() => { setRejecting(true); setError(""); }}>Reject alias suggestion</button>
+    </>}
     <button type="button" disabled={busy} onClick={cancel}>Cancel review</button>
     {error && <p role="alert">{error}</p>}
   </form>;
+}
+
+type AliasDecision = {
+  id: string; created_at: string; actor: string; decision: "approved" | "rejected";
+  evidence: [AliasObservation, AliasObservation]; reason?: string; entity_id?: string;
+};
+
+function AliasSuggestionHistory({ path, tenant }: { path: string; tenant: string }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Alias decision history</summary>
+    {open && <AliasDecisionPage path={path} tenant={tenant} />}
+  </details>;
+}
+
+function AliasDecisionPage({ path, tenant }: { path: string; tenant: string }) {
+  const [cursor, setCursor] = useState("");
+  const { data, error } = useRecord<{ items: AliasDecision[]; next?: string }>(
+    path + (cursor ? "?before=" + encodeURIComponent(cursor) : ""), 0);
+  return <section aria-label="Alias decision history">
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading alias decisions…</p>}
+    {data?.items.length === 0 && <p>No alias decisions recorded.</p>}
+    {data?.items.length ? <ul className="entity-events" aria-label="Alias decisions">
+      {data.items.map((item) => <li key={item.id}>
+        <strong>{item.decision === "approved" ? "Approved" : "Rejected"} · {
+          item.evidence[0].alias.actor ?? item.evidence[0].alias.device_id
+        }</strong>
+        <span>{item.actor} · {formatDate(item.created_at)}</span>
+        {item.entity_id && <span>Entity {item.entity_id}</span>}
+        {item.reason && <p>{item.reason}</p>}
+        <AliasObservationLinks evidence={item.evidence} tenant={tenant} />
+      </li>)}
+    </ul> : null}
+    {cursor && <button onClick={() => setCursor("")}>Newest decisions</button>}
+    {data?.next && <button onClick={() => setCursor(data.next!)}>Older decisions</button>}
+  </section>;
 }
 
 function EntityAliasForm({ path, entity, changed, cancel }: {

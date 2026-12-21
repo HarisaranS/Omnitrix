@@ -53,7 +53,7 @@ var complianceControls = map[string][]evidenceControl{
 		{"A.8.16", "Monitoring activities", "event", nil},
 		{"A.5.25", "Assessment of security events", "case", nil},
 		{"A.5.26", "Incident response activity", "audit", []string{"case.updated", "case.assigned", "case.handed_off", "case.unassigned", "case.sla_escalated", "case.alert_group_linked", "response.approved", "response.executed", "response.rolled_back"}},
-		{"A.8.15", "Logging and evidence access", "audit", []string{"events.accepted", "case.notification_read", "evidence.read", "investigation.read", "investigation.graph_read", "events.searched", "mssp.access", "entity.aliases_created", "entity.aliases_updated", "entity.aliases_deleted", "entity.alias_suggestion_approved"}},
+		{"A.8.15", "Logging and evidence access", "audit", []string{"events.accepted", "case.notification_read", "evidence.read", "investigation.read", "investigation.graph_read", "events.searched", "mssp.access", "entity.aliases_created", "entity.aliases_updated", "entity.aliases_deleted", "entity.alias_suggestion_approved", "entity.alias_suggestion_rejected"}},
 	},
 }
 

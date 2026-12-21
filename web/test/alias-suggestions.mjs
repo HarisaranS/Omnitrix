@@ -7,6 +7,8 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   const [identityA, identityB, deviceA, deviceB] = suggestionCollectors;
   const observedActor = "observed-alias@example.test";
   const observedDevice = "observed-alias-device";
+  const rejectedActor = "rejected-alias@example.test";
+  const rejectedDevice = "rejected-alias-device";
   const now = Date.now() - 5000;
   function api(path, body, subject = "browser-analyst", workspace = tenant) {
     return fetch(url + "/api/v1/tenants/" + workspace + path, {
@@ -25,9 +27,9 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
     assert.equal(response.status, 200);
     assert.equal((await response.json())[0].status, "accepted");
   }
-  async function device(credential, id, offset) {
+  async function device(credential, id, offset, deviceID = observedDevice) {
     const result = await sendEndpoint(id, providerTenant, id, now + offset, {
-      token: credential, finding: id, deviceIDs: [observedDevice], title: id,
+      token: credential, finding: id, deviceIDs: [deviceID], title: id,
     });
     assert.equal(result.status, "accepted");
   }
@@ -55,6 +57,10 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   await identity(otherToken, "suggest-foreign-other-side", 260, 1, "suggest-foreign-only");
   await device(deviceA.token, "suggest-device-start", 300);
   await device(deviceB.token, "suggest-device-trigger", 400);
+  await identity(identityA.token, "reject-identity-start", 100, 2, rejectedActor);
+  await identity(identityB.token, "reject-identity-trigger", 200, 1, rejectedActor);
+  await device(deviceA.token, "reject-device-start", 300, rejectedDevice);
+  await device(deviceB.token, "reject-device-trigger", 400, rejectedDevice);
   await drain();
 
   const identityRule = await draft("Approved observed identity sequence", "identity", 3002, [identityA.source, identityB.source], [2, 1]);
@@ -83,6 +89,62 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   await page.getByRole("button", { name: "Setup", exact: true }).click();
   await page.getByRole("button", { name: "Entity aliases", exact: true }).click();
   await page.getByText("Review alias suggestions", { exact: true }).click();
+  const rejectionReasons = [
+    [rejectedActor, "The connectors represent separate identity realms.", "reject-identity-start"],
+    [rejectedDevice, "The device observations belong to separate inventories.", "reject-device-start"],
+  ];
+  for (const [value, reason] of rejectionReasons) {
+    const suggestion = page.getByRole("listitem", { name: "Suggestion for " + value, exact: true });
+    await suggestion.getByRole("button", { name: "Review suggestion", exact: true }).click();
+    await suggestion.getByRole("button", { name: "Reject alias suggestion", exact: true }).click();
+    assert(await suggestion.getByRole("button", { name: "Confirm rejection", exact: true }).isDisabled());
+    await suggestion.getByLabel("Rejection reason", { exact: true }).fill(reason);
+    await suggestion.getByRole("button", { name: "Confirm rejection", exact: true }).click();
+    await suggestion.waitFor({ state: "hidden" });
+  }
+  const historical = await api(setup + "/history");
+  assert.equal(historical.status, 200);
+  const decisions = (await historical.json()).items;
+  assert.equal(decisions.length, 2);
+  for (const [value, reason] of rejectionReasons) {
+    const item = decisions.find(({ evidence }) => (evidence[0].alias.actor ?? evidence[0].alias.device_id) === value);
+    assert.equal(item.decision, "rejected");
+    assert.equal(item.reason, reason);
+    assert.equal(item.actor, "user:browser-analyst");
+  }
+  const staleEvidence = decisions[0].evidence.map(({ event_id, alias }) => ({ event_id, alias })).reverse();
+  assert.equal((await api(setup + "/approve", { entity_id: "stale-rejected", evidence: staleEvidence })).status, 409);
+  assert.equal((await api(setup + "/reject", { reason: "Repeated rejection", evidence: staleEvidence })).status, 409);
+  assert.equal((await api(setup + "/reject", { reason: "  ", evidence: staleEvidence })).status, 400);
+  assert.equal((await api(setup + "/history", undefined, "browser-reviewer")).status, 403);
+  const foreignHistory = await api(setup + "/history", undefined, "foreign-only", otherTenant);
+  assert.equal(foreignHistory.status, 200);
+  assert.deepEqual((await foreignHistory.json()).items, []);
+
+  await identity(identityA.token, "reject-new-identity-start", 900, 2, rejectedActor);
+  await identity(identityB.token, "reject-new-identity-trigger", 1000, 1, rejectedActor);
+  await device(deviceA.token, "reject-new-device-start", 1100, rejectedDevice);
+  await device(deviceB.token, "reject-new-device-trigger", 1200, rejectedDevice);
+  await page.reload();
+  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await page.getByRole("button", { name: "Entity aliases", exact: true }).click();
+  await page.getByText("Review alias suggestions", { exact: true }).click();
+  await page.getByRole("listitem", { name: "Suggestion for " + observedActor, exact: true }).waitFor();
+  for (const [value] of rejectionReasons) {
+    assert.equal(await page.getByRole("listitem", { name: "Suggestion for " + value, exact: true }).count(), 0);
+  }
+  await page.getByText("Alias decision history", { exact: true }).click();
+  const history = page.getByRole("region", { name: "Alias decision history", exact: true });
+  for (const [, reason, link] of rejectionReasons) {
+    await history.getByText(reason, { exact: true }).waitFor();
+    await history.getByRole("link", { name: link, exact: true }).waitFor();
+  }
+  for (const path of [identityPath, devicePath]) {
+    const result = await api(path + "/dry-run", { hours: 1 });
+    assert.equal(result.status, 200);
+    assert.equal((await result.json()).matched, 0);
+  }
+
   for (const [value, id, eventNames] of [
     [observedActor, "observed-identity", ["suggest-identity-start", "suggest-identity-trigger"]],
     [observedDevice, "observed-device", ["suggest-device-start", "suggest-device-trigger"]],
@@ -147,5 +209,13 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   const audited = (await report.json()).sections.flatMap((section) => section.evidence)
     .filter((item) => item.label === "entity.alias_suggestion_approved");
   assert.equal(audited.length, 2);
-  console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, admin approval, dry runs, audit, alert and case links");
+  const finalHistory = await api(setup + "/history");
+  assert.equal(finalHistory.status, 200);
+  const historyItems = (await finalHistory.json()).items;
+  assert.equal(historyItems.filter((item) => item.decision === "approved").length, 2);
+  assert.equal(historyItems.filter((item) => item.decision === "rejected").length, 2);
+  const rejectedAudits = (await (await api("/compliance/reports", { framework: "iso27001", days: 1 })).json())
+    .sections.flatMap((section) => section.evidence).filter((item) => item.label === "entity.alias_suggestion_rejected");
+  assert.equal(rejectedAudits.length, 2);
+  console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, durable rejection, audit history, approval, dry runs, alert and case links");
 }
