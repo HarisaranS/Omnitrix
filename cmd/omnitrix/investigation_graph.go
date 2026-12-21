@@ -13,6 +13,7 @@ const (
 	graphRelatedLimit  = 24
 	graphCaseLinkLimit = 16
 	graphAlertLimit    = 80
+	graphIOCLimit      = 160
 )
 
 type graphNode struct {
@@ -156,6 +157,19 @@ func (s server) investigationGraph(kind string) func(http.ResponseWriter, *http.
 			if p.permits(alertsRead) {
 				if err := b.addAlerts(ctx, tx, p, eventIDs, kind, id, primaryAlert, caseAlerts); err != nil {
 					return err
+				}
+			}
+			matches, err := readIOCMatches(ctx, tx, p.Tenant, eventIDs, graphIOCLimit+1)
+			if err != nil {
+				return err
+			}
+			b.Truncated = b.Truncated || len(matches) > graphIOCLimit
+			for _, match := range matches[:min(len(matches), graphIOCLimit)] {
+				key := b.addNode(graphNode{Key: "indicator:" + match.Kind + ":" + match.Value,
+					Kind: "indicator", Label: match.Value, Context: match.Kind})
+				b.connect(key, "event:"+match.EventID, "Indicator matched in event")
+				if kind == "alert" && match.EventID == seed.ID {
+					b.connect(key, b.Root, "Matched in alert evidence")
 				}
 			}
 			return auditRead(ctx, tx, p, "investigation.graph_read", id, map[string]any{

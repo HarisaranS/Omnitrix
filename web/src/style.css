@@ -197,3 +197,6 @@ textarea { width: 100%; resize: vertical; }
 .investigation-graph [data-kind="alert"] { --graph-color: #f0b687; }
 .investigation-graph [data-kind="case"] { --graph-color: #e0afff; }
 @media (max-width: 900px) { .graph-neighborhood { grid-template-columns: minmax(0, 1fr); } }
+
+.ioc-matches { overflow-wrap: anywhere; }
+.investigation-graph [data-kind="indicator"] { --graph-color: #ffd580; }

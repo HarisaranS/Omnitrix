@@ -381,8 +381,10 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 		ids := make([]string, 0, len(events))
 		var alertEvents, alertRules, alertTitles, alertSeverities []string
 		var alertVersions []int32
+		var candidates []iocCandidate
 		for _, event := range events {
 			ids = append(ids, event.id)
+			candidates = eventIOCs(candidates, event.id, event.event)
 			for _, rule := range active {
 				if (rule.eventSource != "" && rule.eventSource != event.source) || !rule.matches(event.event) {
 					continue
@@ -418,6 +420,9 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 				ON CONFLICT (tenant, event_id, rule_id, rule_version) DO NOTHING`,
 				tenant, alertEvents, alertRules, alertVersions, alertTitles, alertSeverities)
 		}
+		if len(candidates) != 0 {
+			batch.Queue(matchIndicatorsSQL, tenant, candidates, iocRuleID)
+		}
 		batch.Queue(`UPDATE omnitrix.events SET processed_at = clock_timestamp()
 			WHERE tenant = $1 AND id = ANY($2::uuid[])`, tenant, ids)
 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -443,6 +448,7 @@ type alertRow struct {
 }
 
 type alertDetail struct {
+	IOCMatches []iocMatch `json:"ioc_matches,omitempty"`
 	alertRow
 	EventID    string          `json:"event_id"`
 	Source     string          `json:"source"`

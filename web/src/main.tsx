@@ -26,7 +26,10 @@ type EventRecord = {
   event: { time: number; actor?: string; message?: string; endpoint?: EndpointEvidence; firewall?: FirewallEvidence };
   raw?: string;
 };
-type Evidence = Alert & Omit<EventRecord, "id"> & { event_id: string };
+type IOCMatch = {
+  kind: string; value: string; feed: string; confidence: number; fields: string[]; matched_at: string;
+};
+type Evidence = Alert & Omit<EventRecord, "id"> & { event_id: string; ioc_matches?: IOCMatch[] };
 type Investigation = {
   actor?: string;
   entity_id?: string;
@@ -55,8 +58,8 @@ type Case = {
   updated_at: string;
 };
 
-type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard" | "assets";
-type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard" | "assets"> | "audit"; id: string };
+type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard" | "assets" | "intel";
+type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard" | "assets" | "intel"> | "audit"; id: string };
 type Page<T> = { items: T[]; next?: string };
 const statusLabels: Record<CaseStatus, string> = {
   open: "Open",
@@ -196,6 +199,7 @@ const sections = [
   { id: "rules", label: "Rules", heading: "Detection rules", scope: "rules:read" },
   { id: "setup", label: "Setup", heading: "Workspace setup", scope: "tenant:setup" },
   { id: "dashboard", label: "Dashboards", heading: "Ingestion and detection", scope: "operations:read" },
+  { id: "intel", label: "Threat intel", heading: "Threat intelligence", scope: "operations:read" },
   { id: "operations", label: "Operations", heading: "Ingestion operations", scope: "operations:read" },
   { id: "compliance", label: "Compliance", heading: "Compliance evidence", scope: "compliance:read" },
 ] as const;
@@ -249,6 +253,8 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
           <NotificationInbox base={base} refresh={refresh} changed={() => setRefresh((count) => count + 1)} openCase={showCase} />
         ) : section === "rules" ? (
           <DetectionPanel base={base} membership={membership} />
+        ) : section === "intel" ? (
+          <ThreatIntelligence base={base} refresh={refresh} canImport={membership.scopes.includes("tenant:setup")} />
         ) : section === "operations" ? (
           <OperationsPanel base={base} refresh={refresh} tenant={membership.tenant} canReplay={membership.scopes.includes("tenant:setup")} />
         ) : section === "events" ? (
@@ -1005,6 +1011,82 @@ function DetectionVersionPanel({ path, item, membership, saved }: {
     </>}
     {error && <p role="alert">{error}</p>}
   </details>;
+}
+
+type CatalogIndicator = Omit<IOCMatch, "fields" | "matched_at"> & { active: boolean; expires_at: string };
+
+function ThreatIntelligence({ base, refresh, canImport }: { base: string; refresh: number; canImport: boolean }) {
+  const [localRefresh, setLocalRefresh] = useState(0);
+  const [filter, setFilter] = useState("");
+  const [content, setContent] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+  const path = base + "/threat-intel";
+  const { data, error: listError } = useRecord<{ items: CatalogIndicator[]; limited: boolean }>(
+    path + (filter ? "?feed=" + encodeURIComponent(filter) : ""), refresh + localRefresh);
+
+  async function importFeed(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const file = form.get("file");
+    const feed = String(form.get("feed")).trim();
+    setError("");
+    setStatus("");
+    setBusy(true);
+    try {
+      if (file instanceof File && file.size > 500 * 1024) throw new Error("Choose a JSON file under 500 KB.");
+      const entries: unknown = JSON.parse(file instanceof File && file.size > 0 ? await file.text() : content);
+      const result = await api<{ imported: number; withdrawn: number }>(path, {
+        method: "POST", body: JSON.stringify({ feed, indicators: entries }),
+      });
+      setStatus("Imported " + result.imported + " indicators from " + feed + ".");
+      setFilter(feed);
+      setLocalRefresh((value) => value + 1);
+    } catch (failure) {
+      setError(failure instanceof SyntaxError ? "Enter a valid JSON array of indicators." : message(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="panel notice">
+    {canImport && <details>
+      <summary>Import indicator feed</summary>
+      <form className="notice search-form" onSubmit={importFeed}>
+        <label>Feed name<input name="feed" required maxLength={128} /></label>
+        <label>Indicator JSON file<input name="file" type="file" accept=".json,application/json" /></label>
+        <label>Indicator JSON<textarea name="content" rows={5} maxLength={500 * 1024}
+          placeholder={'[{"kind":"domain","value":"example.org","confidence":80}]'}
+          value={content} onChange={(event) => setContent(event.target.value)} /></label>
+        <p>Import up to 500 IPv4, IPv6, domain, or SHA-256 indicators. Use <code>active: false</code> to withdraw an indicator.</p>
+        <button disabled={busy}>Import indicators</button>
+      </form>
+    </details>}
+    {error && <p role="alert">{error}</p>}
+    {status && <p role="status">{status}</p>}
+    <form className="search-form" onSubmit={(event) => {
+      event.preventDefault();
+      setFilter(String(new FormData(event.currentTarget).get("catalogFeed")).trim());
+    }}>
+      <label>Filter by feed<input name="catalogFeed" maxLength={128} /></label>
+      <button>Filter indicators</button>
+      {filter && <button type="button" onClick={() => setFilter("")}>Show all feeds</button>}
+    </form>
+    {listError && <p role="alert">{listError}</p>}
+    {!data && !listError && <p role="status">Loading indicators…</p>}
+    {data?.limited && <p>Showing the 100 most recently updated indicators.</p>}
+    {data?.items.length === 0 && <p>No indicators found.</p>}
+    {!!data?.items.length && <div className="dashboard-scroll" tabIndex={0} role="region" aria-label="Indicator catalog"><table>
+      <thead><tr><th scope="col">Indicator</th><th scope="col">Type</th><th scope="col">Feed</th><th scope="col">Confidence</th>
+        <th scope="col">Status</th><th scope="col">Expires</th></tr></thead>
+      <tbody>{data.items.map((item) => <tr key={item.feed + ":" + item.kind + ":" + item.value}>
+        <th scope="row"><code>{item.value}</code></th><td>{item.kind}</td><td>{item.feed}</td><td>{item.confidence}</td>
+        <td>{!item.active ? "Withdrawn" : new Date(item.expires_at).getTime() <= Date.now() ? "Expired" : "Active"}</td>
+        <td>{formatDate(item.expires_at)}</td>
+      </tr>)}</tbody>
+    </table></div>}
+  </section>;
 }
 
 type Asset = { id: string; hostname: string; ip: string; owner: string; criticality: string; revision: number };
@@ -1907,6 +1989,14 @@ function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
         <dt>Rule version</dt><dd>{data.rule_version}</dd>
       </dl>
       {data.event.firewall && <FirewallTraffic evidence={data.event.firewall} />}
+      {!!data.ioc_matches?.length && <section className="ioc-matches" aria-labelledby="ioc-matches-heading">
+        <h3 id="ioc-matches-heading">Matched indicators</h3>
+        <ul className="entity-events">{data.ioc_matches.map((match) => <li key={match.kind + ":" + match.value + ":" + match.feed}>
+          <strong><code>{match.value}</code></strong>
+          <span>{match.kind} · {match.feed} · Confidence {match.confidence}</span>
+          <span>{match.fields.join(", ")} · {formatDate(match.matched_at)}</span>
+        </li>)}</ul>
+      </section>}
       <button onClick={() => showEvent(data.event_id)}>{data.event.firewall ? "Open firewall event" : "Open source event"}</button>
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
@@ -2007,7 +2097,7 @@ function EventSearchResults({ path, selected, onSelect }: {
 }
 
 
-type GraphKind = "entity" | "identity" | "device" | "event" | "alert" | "case";
+type GraphKind = "entity" | "identity" | "device" | "event" | "alert" | "case" | "indicator";
 type GraphNode = { key: string; kind: GraphKind; label: string; context?: string; record_id?: string };
 type GraphData = {
   root: string;
@@ -2017,7 +2107,7 @@ type GraphData = {
   truncated: boolean;
 };
 const graphKinds: Record<GraphKind, string> = {
-  entity: "Entity", identity: "Identity", device: "Device", event: "Event", alert: "Alert", case: "Case",
+  entity: "Entity", identity: "Identity", device: "Device", event: "Event", alert: "Alert", case: "Case", indicator: "Indicator",
 };
 
 function InvestigationGraph({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {

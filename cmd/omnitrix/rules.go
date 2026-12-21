@@ -201,7 +201,7 @@ func parseRule(data []byte, version int) (rule, error) {
 	if err := decoder.Decode(new(yaml.Node)); err != io.EOF {
 		return parsed, errors.New("expected exactly one rule document")
 	}
-	if !uuidPattern.MatchString(parsed.ID) || strings.TrimSpace(parsed.Title) == "" || len(parsed.Title) > 200 ||
+	if !uuidPattern.MatchString(parsed.ID) || parsed.ID == iocRuleID || strings.TrimSpace(parsed.Title) == "" || len(parsed.Title) > 200 ||
 		strings.ContainsRune(parsed.Title, 0) || version < 1 || version > 2147483647 ||
 		(parsed.Source.Category != "authentication" && parsed.Source.Category != "endpoint_alert" &&
 			parsed.Source.Category != "firewall_traffic" && parsed.Source.Category != "dns_policy" && parsed.Source.Category != "email_gateway" && parsed.Source.Category != "sentinel_incident" && parsed.Source.Category != "sentinel_alert" && parsed.Source.Category != "falcon_alert" && parsed.Source.Category != "sentinelone_threat" && parsed.Source.Category != "sentinelone_cloud_alert" && parsed.Source.Category != "cortex_xdr_issue" && parsed.Source.Category != "cortex_xsoar_incident" && parsed.Source.Category != "splunk_soar_container" && parsed.Source.Category != "qradar_soar_incident" && parsed.Source.Category != "servicenow_sir_incident" && parsed.Source.Category != "vision_one_alert" && parsed.Source.Category != "vision_one_oat" && parsed.Source.Category != "qradar_offense") || parsed.Detection.Condition != "selection" || len(parsed.Detection.Selection) == 0 {

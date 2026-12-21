@@ -49,6 +49,21 @@ Expand **Investigation graph** on a retained event, alert, or case. Select a con
 
 The graph combines the starting event, nearby events within 15 minutes on either side, alerts and their assigned cases, and evidence explicitly linked to the starting case. It marks truncated results and applies the same record permissions as the rest of the console.
 
+## Import and match threat indicators
+
+Apply [migration 026](../db/026_threat_intelligence.sql) before upgrading. In **Threat intel → Import indicator feed**, give the feed a stable name and upload or paste a JSON array. Each import accepts up to 500 entries.
+
+```json
+[
+  {"kind":"domain","value":"indicator.example","confidence":80},
+  {"kind":"ipv4","value":"203.0.113.77","confidence":90}
+]
+```
+
+Use `domain`, `ipv4`, `ipv6`, or `sha256` as the kind. Feed and canonical type/value identify an entry, so importing it again updates its confidence and validity. Confidence defaults to 50 and expiry defaults to 30 days. Supply an RFC 3339 `expires_at` to override it, or set `active` to false to withdraw an indicator. Imports apply the entire validated batch together. The catalog accepts uploads and API imports of the same JSON structure.
+
+Omnitrix matches exact DNS query names and client addresses, firewall source and destination addresses, and Defender file SHA-256 values during event processing. Matching ignores expired and withdrawn indicators. It records up to eight matching feeds per observable and opens one threat intelligence alert per matched event. Alerts and the investigation graph retain the observed match even after a feed update. Imports apply to events processed afterward.
+
 ## Ingestion quotas and event retention
 
 Apply [migration 022](../db/022_tenant_data_policy.sql). In **Setup → Data policy**, a workspace administrator can view today's UTC usage and choose daily event and byte limits. A zero limit disables that quota. The meter starts after the upgrade and counts each newly accepted collector event once, including successful quarantine replays. Bytes represent the stored raw payload plus the normalized JSON text, excluding request framing and database overhead. Duplicates, rejected records, and the synthetic setup test do not count. If a batch of new records would exceed either limit, its new records and metering changes are rolled back. Intake returns HTTP 429 with a `Retry-After` indicating the next UTC reset. Increasing the quota can allow retries sooner.
