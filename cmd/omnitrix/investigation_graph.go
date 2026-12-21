@@ -132,7 +132,7 @@ func (s server) investigationGraph(kind string) func(http.ResponseWriter, *http.
 			}
 			caseAlerts := []string{}
 			if kind == "case" {
-				links, err := graphCaseLinks(ctx, tx, p.Tenant, id)
+				links, err := readCaseEvidenceLinks(ctx, tx, p.Tenant, id, graphCaseLinkLimit+1)
 				if err != nil {
 					return err
 				}
@@ -206,7 +206,7 @@ type graphCaseLink struct {
 	alertID *string
 }
 
-func graphCaseLinks(ctx context.Context, tx pgx.Tx, tenant, id string) ([]graphCaseLink, error) {
+func readCaseEvidenceLinks(ctx context.Context, tx pgx.Tx, tenant, id string, limit int) ([]graphCaseLink, error) {
 	rows, err := tx.Query(ctx, `SELECT `+graphEventFields+`,links.alert_id::text FROM (
 		SELECT tenant,alert_id,event_id,created_at,id FROM omnitrix.case_activity
 		WHERE tenant=$1 AND case_id=$2 AND (alert_id IS NOT NULL OR event_id IS NOT NULL)
@@ -214,7 +214,7 @@ func graphCaseLinks(ctx context.Context, tx pgx.Tx, tenant, id string) ([]graphC
 	) links
 	LEFT JOIN omnitrix.alerts a ON (a.tenant,a.id)=(links.tenant,links.alert_id)
 	JOIN omnitrix.events e ON e.tenant=links.tenant AND e.id=coalesce(links.event_id,a.event_id)
-	ORDER BY links.created_at DESC,links.id DESC`, tenant, id, graphCaseLinkLimit+1)
+	ORDER BY links.created_at DESC,links.id DESC`, tenant, id, limit)
 	if err != nil {
 		return nil, err
 	}

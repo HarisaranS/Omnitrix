@@ -47,19 +47,24 @@ var complianceControls = map[string][]evidenceControl{
 	"soc2": {
 		{"CC7.2", "Security monitoring", "event", nil},
 		{"CC7.3", "Security event evaluation", "case", nil},
-		{"CC7.4", "Incident response activity", "audit", []string{"case.opened", "case.updated", "case.assigned", "case.handed_off", "case.unassigned", "case.sla_escalated", "response.approved", "response.executed", "response.rolled_back"}},
+		{"CC7.4", "Incident response activity", "audit", []string{"case.opened", "case.updated", "case.assigned", "case.handed_off", "case.unassigned", "case.sla_escalated", "case.alert_group_linked", "response.approved", "response.executed", "response.rolled_back"}},
 	},
 	"iso27001": {
 		{"A.8.16", "Monitoring activities", "event", nil},
 		{"A.5.25", "Assessment of security events", "case", nil},
-		{"A.5.26", "Incident response activity", "audit", []string{"case.updated", "case.assigned", "case.handed_off", "case.unassigned", "case.sla_escalated", "response.approved", "response.executed", "response.rolled_back"}},
-		{"A.8.15", "Logging and evidence access", "audit", []string{"events.accepted", "case.notification_read", "evidence.read", "investigation.read", "events.searched", "mssp.access"}},
+		{"A.5.26", "Incident response activity", "audit", []string{"case.updated", "case.assigned", "case.handed_off", "case.unassigned", "case.sla_escalated", "case.alert_group_linked", "response.approved", "response.executed", "response.rolled_back"}},
+		{"A.8.15", "Logging and evidence access", "audit", []string{"events.accepted", "case.notification_read", "evidence.read", "investigation.read", "investigation.graph_read", "events.searched", "mssp.access"}},
 	},
 }
 
 const eventEvidenceQuery = `SELECT e.id::text,a.created_at,a.title
 	FROM omnitrix.alerts a JOIN omnitrix.events e ON (a.tenant,a.event_id)=(e.tenant,e.id)
 	WHERE a.tenant=$1 AND a.created_at >= $2 AND a.created_at < $3
+	AND NOT EXISTS (
+		SELECT FROM omnitrix.alerts newer
+		WHERE (newer.tenant,newer.event_id)=(a.tenant,a.event_id)
+		AND newer.created_at < $3 AND (newer.created_at,newer.id)>(a.created_at,a.id)
+	)
 	ORDER BY a.created_at DESC,a.id DESC LIMIT $4`
 
 const caseEvidenceQuery = `SELECT c.id::text,c.updated_at,a.title || ' · ' || c.status

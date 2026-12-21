@@ -1,6 +1,6 @@
 # Stage 4 deployment
 
-Stage 4 keeps the existing HTTPS collector contract and authoritative PostgreSQL event store. Intake validates records before acquiring the tenant lock, inserts a batch in one database statement, and reconciles retry outcomes in bulk. Each tenant's outstanding queue is bounded. Workers claim rows using `SKIP LOCKED` and commit alerts and queue progress together. Multiple intake or worker processes can share the same database. When using native OIDC, keep browser traffic on the session-owning instance because Stage 3 sessions remain process-local.
+Stage 4 keeps the existing HTTPS collector contract and authoritative PostgreSQL event store. Intake validates records before acquiring the tenant lock, inserts a batch in one database statement, and reconciles retry outcomes in bulk. Each tenant's outstanding queue is bounded. Workers claim rows using `SKIP LOCKED` and commit alerts and queue progress together. Multiple intake or worker processes can share the same database. Native OIDC sessions use the shared PostgreSQL identity store. Use the same identity configuration on every API replica.
 
 Set `OMNITRIX_DETECTION_WORKERS` to the number of detection workers per process, from 1 to 32. The default is 2. Set `OMNITRIX_DB_CONNECTIONS` to size the connection pool, from 4 to 256 and at least two greater than the worker count. The default is 16. Budget connections across all replicas. Workers rotate the starting tenant to reduce bias. Monitor the pending backlog, oldest unprocessed event, database saturation and external audit export lag before raising limits. Retry a timed-out or backpressured batch with its original IDs and evidence.
 
@@ -20,7 +20,7 @@ The Events tab searches the last 24 hours by normalized actor or message tokens,
 
 Keyword indexes use the first 128 distinct PostgreSQL-normalized lexemes in lexeme sort order. All requested tokens must match. The keyword index uses tenant, token, and receipt time as its leading keys, and the search table applies tenant row-level security. Raw payloads are available through authorized evidence details and excluded from indexed search.
 
-Open **Related events** in an alert to inspect other events with the same normalized actor and an event timestamp within 15 minutes before or after the alert's source event. The API returns up to 50 recent matches with alert links for investigation. It includes late arrivals and preserves each event and alert independently. Treat matching actors and times as evidence to review during an investigation.
+Open **Entity timeline** in an alert to inspect correlated identities or devices within 15 minutes before or after the alert's source event. The API returns up to 50 recent matches with alert links for investigation. It includes late arrivals and preserves each event and alert independently. Treat matching actors and times as evidence to review during an investigation.
 
 ## MSSP delegation
 

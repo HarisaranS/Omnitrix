@@ -2319,23 +2319,22 @@ function evidenceURL(tenant: string, kind: "alert" | "event" | "case", id: strin
   return "/?" + new URLSearchParams({ evidence: kind, tenant, id });
 }
 
-function CaseActivityTimeline({ path, membership, refresh, writable }: {
-  path: string; membership: Membership; refresh: number; writable: boolean;
+function CaseActivityTimeline({ path, membership, refresh, writable, changed }: {
+  path: string; membership: Membership; refresh: number; writable: boolean; changed: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Activity timeline</summary>
-    {open && <CaseActivityFeed path={path + "/timeline"} membership={membership} refresh={refresh} writable={writable} />}
+    {open && <CaseActivityFeed path={path + "/timeline"} membership={membership} refresh={refresh} writable={writable} changed={changed} />}
   </details>;
 }
 
-function CaseActivityFeed({ path, membership, refresh, writable }: {
-  path: string; membership: Membership; refresh: number; writable: boolean;
+function CaseActivityFeed({ path, membership, refresh, writable, changed }: {
+  path: string; membership: Membership; refresh: number; writable: boolean; changed: () => void;
 }) {
-  const [changes, setChanges] = useState(0);
-  const { current, error, loading, loadMore } = usePage<CaseActivityEntry>(path, refresh + changes);
+  const { current, error, loading, loadMore } = usePage<CaseActivityEntry>(path, refresh);
   return <section aria-label="Case activity timeline">
-    {writable && <ActivityComposer path={path} membership={membership} saved={() => setChanges((count) => count + 1)} />}
+    {writable && <ActivityComposer path={path} membership={membership} saved={changed} />}
     {error && <p role="alert">{error}</p>}
     {!current && !error && <p role="status">Loading case activity…</p>}
     {current?.items.length === 0 && <p>No activity recorded.</p>}
@@ -2434,7 +2433,7 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
       {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
         <dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl>
       )}
-      <CaseActivityTimeline path={path} membership={membership} refresh={refresh} writable={writable} />
+      <CaseActivityTimeline path={path} membership={membership} refresh={refresh} writable={writable} changed={saved} />
       <CaseAssignments path={path} base={base} item={data} refresh={refresh}
         canAssign={membership.scopes.includes("cases:coordinate")} saved={(updated) => { setData(updated); saved(); }} />
       {membership.scopes.includes("cases:coordinate") && <CaseIntegrations path={path + "/integrations"}
@@ -2444,7 +2443,7 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
       {showEvent && <InvestigationGraph path={path + "/graph"} tenant={membership.tenant} refresh={refresh} />}
       {showEvent && <EntityTimeline path={"tenants/" + encodeURIComponent(membership.tenant) + "/alerts/" + data.alert_id + "/investigation"}
         tenant={membership.tenant} refresh={refresh} showEvent={showEvent} />}
-      {showEvent && <CopilotPanel path={path + "/copilot"} revision={data.revision} writable={writable} showEvent={showEvent} />}
+      {showEvent && <CopilotPanel path={path + "/copilot"} revision={data.revision} refresh={refresh} writable={writable} showEvent={showEvent} />}
       <ResponsePanel path={path + "/responses"} refresh={refresh} membership={membership} changed={saved} />
     </div>
   );
@@ -2455,26 +2454,27 @@ type Feedback = { rating: "helpful" | "needs_review"; comment: string };
 type SummarySnapshot = {
   id: string;
   created_at: string;
-  summary: { case_revision: number; claims: { text: string; citations: Citation[] }[]; limitations: string[] };
+  summary: { version: number; case_revision: number; claims: { text: string; citations: Citation[] }[]; limitations: string[] };
   feedback?: Feedback;
+  evidence_changed?: boolean;
 };
 
-function CopilotPanel({ path, revision, writable, showEvent }: {
-  path: string; revision: number; writable: boolean; showEvent: (id: string) => void;
+function CopilotPanel({ path, revision, refresh, writable, showEvent }: {
+  path: string; revision: number; refresh: number; writable: boolean; showEvent: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>SOC Copilot</summary>
-      {open && <CaseCopilot path={path} revision={revision} writable={writable} showEvent={showEvent} />}
+      {open && <CaseCopilot path={path} revision={revision} refresh={refresh} writable={writable} showEvent={showEvent} />}
     </details>
   );
 }
 
-function CaseCopilot({ path, revision, writable, showEvent }: {
-  path: string; revision: number; writable: boolean; showEvent: (id: string) => void;
+function CaseCopilot({ path, revision, refresh, writable, showEvent }: {
+  path: string; revision: number; refresh: number; writable: boolean; showEvent: (id: string) => void;
 }) {
-  const { data, error, setData } = useRecord<SummarySnapshot | null>(path, 0);
+  const { data, error, setData } = useRecord<SummarySnapshot | null>(path, refresh);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [requestID, setRequestID] = useState("");
@@ -2519,10 +2519,12 @@ function CaseCopilot({ path, revision, writable, showEvent }: {
       {!error && data === undefined && <p role="status">Loading Copilot summary…</p>}
       {data === null && <p>No summary yet.</p>}
       <button disabled={busy || data === undefined} onClick={() => void generate()}>{data ? "Refresh summary" : "Generate summary"}</button>
-      {data && (
+      {data && data.summary.version < 2 && <p>Refresh this summary to use the current evidence and correlation logic.</p>}
+      {data && data.summary.version >= 2 && (
         <>
           <p className="muted">Case revision {data.summary.case_revision} · {formatDate(data.created_at)}</p>
           {data.summary.case_revision !== revision && <p>This summary predates the latest case revision.</p>}
+          {data.evidence_changed && <p>Case evidence has changed. Refresh this summary before relying on it.</p>}
           <ol>
             {data.summary.claims.map((claim, index) => (
               <li key={index}>

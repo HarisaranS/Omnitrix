@@ -200,7 +200,12 @@ try {
   await activity.getByText("Timeline observation from the analyst.", { exact: true }).waitFor();
   await activity.getByLabel("Activity type").selectOption("event");
   await activity.getByLabel("Evidence link or UUID").fill(linkedEventURL);
-  await activity.getByRole("button", { name: "Link evidence", exact: true }).click();
+  const [linkedResponse] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/timeline")),
+    activity.getByRole("button", { name: "Link evidence", exact: true }).click(),
+  ]);
+  assert.equal(linkedResponse.status(), 201, "The fixture should create a new case evidence link: " + await linkedResponse.text());
+  await activity.getByText("Evidence linked.", { exact: true }).waitFor();
   const linkedEvent = activity.getByRole("link", { name: "related-browser-event", exact: true });
   await linkedEvent.waitFor();
   assert.equal(await linkedEvent.getAttribute("href"), linkedEventURL);

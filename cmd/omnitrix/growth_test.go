@@ -508,6 +508,54 @@ func TestGrowthFlow(t *testing.T) {
 	for _, code := range []int{201, 200} {
 		call("POST", timelinePath, "admin", map[string]string{"kind": "alert", "id": supplemental}, code, nil)
 	}
+	snap = nil
+	call("GET", copilotPath, "admin", nil, 200, &snap)
+	if snap == nil || !snap.EvidenceChanged {
+		t.Fatalf("summary did not flag newly linked evidence: %+v", snap)
+	}
+	snap = nil
+	call("POST", copilotPath, "admin", map[string]string{"id": "e0c42476-661a-4d10-98a9-70a296bc5632"}, 201, &snap)
+	if snap.EvidenceChanged || snap.Summary.LinkedCount != 2 {
+		t.Fatalf("summary did not capture current case evidence: %+v", snap)
+	}
+	var linkedClaim bool
+	for _, claim := range snap.Summary.Claims {
+		for _, cite := range claim.Citations {
+			if cite.SourceID == "supplemental-alert" {
+				linkedClaim = strings.Contains(claim.Text, "alert linked to this case")
+			}
+		}
+	}
+	if !linkedClaim {
+		t.Fatalf("summary omitted the independently linked alert: %+v", snap.Summary.Claims)
+	}
+	if err := s.db.transaction(ctx, a, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO omnitrix.alerts (tenant,event_id,rule_id,rule_version,title,severity)
+			SELECT tenant,event_id,gen_random_uuid(),1,'Second rule for the same event','medium'
+			FROM omnitrix.alerts WHERE tenant=$1 AND id=$2`, a, supplemental)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, framework := range []string{"soc2", "iso27001"} {
+		var evidence complianceReport
+		call("POST", path+"/compliance/reports", "admin", map[string]any{"framework": framework, "days": 1}, 200, &evidence)
+		events := map[string]bool{}
+		for _, section := range evidence.Sections {
+			for _, ref := range section.Evidence {
+				if ref.Kind != "event" {
+					continue
+				}
+				if events[ref.ID] {
+					t.Fatalf("%s repeated event %s in monitoring evidence", framework, ref.ID)
+				}
+				events[ref.ID] = true
+			}
+		}
+		if len(events) < 2 {
+			t.Fatalf("%s omitted expected monitoring evidence: %+v", framework, evidence)
+		}
+	}
 	var timeline page[caseActivityEntry]
 	call("GET", timelinePath, "writer", nil, 200, &timeline)
 	for _, item := range timeline.Items {

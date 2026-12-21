@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const copilotVersion = 1
+const copilotVersion = 2
 const copilotWindowMinutes = 15
 const copilotRelatedLimit = 10
 
@@ -29,6 +29,7 @@ type copilotClaim struct {
 type caseSummary struct {
 	Version     int            `json:"version"`
 	Revision    int            `json:"case_revision"`
+	LinkedCount int            `json:"linked_evidence_count"`
 	Claims      []copilotClaim `json:"claims"`
 	Limitations []string       `json:"limitations"`
 }
@@ -39,10 +40,11 @@ type copilotFeedback struct {
 }
 
 type summarySnapshot struct {
-	ID        string           `json:"id"`
-	CreatedAt time.Time        `json:"created_at"`
-	Summary   caseSummary      `json:"summary"`
-	Feedback  *copilotFeedback `json:"feedback,omitempty"`
+	ID              string           `json:"id"`
+	CreatedAt       time.Time        `json:"created_at"`
+	Summary         caseSummary      `json:"summary"`
+	Feedback        *copilotFeedback `json:"feedback,omitempty"`
+	EvidenceChanged bool             `json:"evidence_changed,omitempty"`
 }
 
 func citation(event eventRow) evidenceCitation {
@@ -61,28 +63,64 @@ func describeEvidence(event normalizedEvent) string {
 	return fmt.Sprintf("Normalized event (class %d)", event.ClassUID)
 }
 
-func buildCaseSummary(seed eventRow, related []eventRow, revision int, truncated bool) caseSummary {
-	summary := caseSummary{Version: copilotVersion, Revision: revision,
+func correlationReason(seed, event eventRow) string {
+	if seed.Source == event.Source {
+		left, right := seed.Event.Endpoint, event.Event.Endpoint
+		if left == nil && right == nil && seed.Event.Actor != "" && seed.Event.Actor == event.Event.Actor {
+			return "shared the same normalized actor and source"
+		}
+		if left != nil && right != nil && strings.EqualFold(left.TenantID, right.TenantID) {
+			for _, device := range left.Devices {
+				for _, observed := range right.Devices {
+					if device.ID != "" && device.ID == observed.ID {
+						return "shared a Defender device ID in the same provider tenant and source"
+					}
+				}
+			}
+		}
+	}
+	return "was correlated through configured identity or device aliases"
+}
+
+func buildCaseSummary(seed eventRow, related []eventRow, linked []graphCaseLink, revision, linkedCount int, truncated bool) caseSummary {
+	summary := caseSummary{Version: copilotVersion, Revision: revision, LinkedCount: linkedCount,
 		Limitations: []string{"This summary describes observed records. It does not establish compromise or intent."}}
 	summary.Claims = append(summary.Claims, copilotClaim{describeEvidence(seed.Event) + " triggered the alert associated with this case.", []evidenceCitation{citation(seed)}})
-	if strings.TrimSpace(seed.Event.Actor) == "" {
-		summary.Limitations = append(summary.Limitations, "The alert event has no normalized actor for correlation.")
-	} else if len(related) == 0 {
-		summary.Limitations = append(summary.Limitations, "No additional events matched the actor in the 15-minute window.")
+	seen := map[string]bool{seed.ID: true}
+	for _, link := range linked {
+		event := link.event
+		if seen[event.ID] {
+			continue
+		}
+		seen[event.ID] = true
+		text := " was explicitly linked to this case."
+		if link.alertID != nil {
+			text = " was the source event for an alert linked to this case."
+		}
+		summary.Claims = append(summary.Claims, copilotClaim{describeEvidence(event.Event) + text, []evidenceCitation{citation(event)}})
 	}
 	for _, event := range related {
+		if seen[event.ID] {
+			continue
+		}
 		summary.Claims = append(summary.Claims, copilotClaim{
-			describeEvidence(event.Event) + " was recorded for the same normalized actor within 15 minutes of the alert event.",
+			fmt.Sprintf("%s %s within %d minutes of the alert event.", describeEvidence(event.Event), correlationReason(seed, event), copilotWindowMinutes),
 			[]evidenceCitation{citation(seed), citation(event)},
 		})
 	}
-	if truncated {
-		summary.Limitations = append(summary.Limitations, "The timeline includes the 10 most recent matching events. Open the investigation for more evidence.")
+	if len(related) == 0 {
+		summary.Limitations = append(summary.Limitations, "No additional events matched the available actor or device evidence in the correlation window.")
+	}
+	if truncated || linkedCount > len(linked) {
+		summary.Limitations = append(summary.Limitations, "This summary includes a limited set of records. Open the investigation and case activity for more evidence.")
 	}
 	return summary
 }
 
-const summarySelect = `SELECT s.id::text,s.created_at,s.observation,f.rating,f.comment
+const summaryEvidenceCount = `(SELECT count(*) FROM omnitrix.case_activity x
+	WHERE x.tenant=s.tenant AND x.case_id=s.case_id AND (x.alert_id IS NOT NULL OR x.event_id IS NOT NULL))`
+
+const summarySelect = `SELECT s.id::text,s.created_at,s.observation,f.rating,f.comment,` + summaryEvidenceCount + `
 	FROM omnitrix.copilot_summaries s LEFT JOIN omnitrix.copilot_feedback f
 	ON (f.tenant,f.summary_id)=(s.tenant,s.id) AND f.actor=$3
 	WHERE s.tenant=$1 AND s.case_id=$2`
@@ -90,7 +128,9 @@ const summarySelect = `SELECT s.id::text,s.created_at,s.observation,f.rating,f.c
 func scanSnapshot(row pgx.Row) (summarySnapshot, error) {
 	var snapshot summarySnapshot
 	var rating, comment *string
-	err := row.Scan(&snapshot.ID, &snapshot.CreatedAt, &snapshot.Summary, &rating, &comment)
+	var count int
+	err := row.Scan(&snapshot.ID, &snapshot.CreatedAt, &snapshot.Summary, &rating, &comment, &count)
+	snapshot.EvidenceChanged = count != snapshot.Summary.LinkedCount
 	if err == nil && rating != nil && comment != nil {
 		snapshot.Feedback = &copilotFeedback{*rating, *comment}
 	}
@@ -157,7 +197,7 @@ func (s server) generateSummary(w http.ResponseWriter, r *http.Request, p sessio
 		err := tx.QueryRow(ctx, `SELECT `+eventFields+`,c.revision FROM omnitrix.cases c
 			JOIN omnitrix.alerts a ON (a.tenant,a.id)=(c.tenant,c.alert_id)
 			JOIN omnitrix.events e ON (e.tenant,e.id)=(a.tenant,a.event_id)
-			WHERE c.tenant=$1 AND c.id=$2`, p.Tenant, id).Scan(append(eventTargets(&seed), &revision)...)
+			WHERE c.tenant=$1 AND c.id=$2 FOR SHARE OF c`, p.Tenant, id).Scan(append(eventTargets(&seed), &revision)...)
 		if err != nil {
 			return err
 		}
@@ -165,8 +205,17 @@ func (s server) generateSummary(w http.ResponseWriter, r *http.Request, p sessio
 		if err != nil {
 			return err
 		}
+		linked, err := readCaseEvidenceLinks(ctx, tx, p.Tenant, id, copilotRelatedLimit)
+		if err != nil {
+			return err
+		}
+		var linkedCount int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM omnitrix.case_activity
+			WHERE tenant=$1 AND case_id=$2 AND (alert_id IS NOT NULL OR event_id IS NOT NULL)`, p.Tenant, id).Scan(&linkedCount); err != nil {
+			return err
+		}
 		snapshot.ID = input.ID
-		snapshot.Summary = buildCaseSummary(seed, related, revision, truncated)
+		snapshot.Summary = buildCaseSummary(seed, related, linked, revision, linkedCount, truncated)
 		err = tx.QueryRow(ctx, `INSERT INTO omnitrix.copilot_summaries (tenant,id,case_id,created_by,observation)
 			VALUES($1,$2,$3,$4,$5) ON CONFLICT (tenant,id) DO NOTHING RETURNING created_at`,
 			p.Tenant, input.ID, id, p.actor(), snapshot.Summary).Scan(&snapshot.CreatedAt)
@@ -182,7 +231,7 @@ func (s server) generateSummary(w http.ResponseWriter, r *http.Request, p sessio
 		}
 		status = http.StatusCreated
 		return audit(ctx, tx, p.Tenant, p.actor(), "copilot.summary_created", input.ID,
-			map[string]any{"case_id": id, "version": copilotVersion, "event_count": len(related) + 1, "truncated": truncated})
+			map[string]any{"case_id": id, "version": copilotVersion, "claim_count": len(snapshot.Summary.Claims), "truncated": truncated || linkedCount > len(linked)})
 	})
 	if errors.Is(err, errCopilotConflict) {
 		problem(w, http.StatusConflict, "This summary request ID is already in use.")

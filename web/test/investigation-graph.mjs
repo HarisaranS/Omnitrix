@@ -57,5 +57,10 @@ export async function testInvestigationGraph({ page, url, tenant, otherTenant, s
   assert(projection.nodes.some(({ kind }) => kind === "identity"));
   assert(!projection.nodes.some(({ kind }) => kind === "alert" || kind === "case"));
   await page.getByText("Investigation graph", { exact: true }).click();
+  await page.getByText("SOC Copilot", { exact: true }).click();
+  await page.getByRole("button", { name: "Generate summary", exact: true }).click();
+  await page.getByText(/was correlated through configured identity or device aliases/).first().waitFor();
+  await page.getByText(/shared a Defender device ID/).first().waitFor();
+  assert.equal(await page.getByText(/same normalized actor/).count(), 0);
   console.log("Investigation graph passed: case, alert, event, device and identity pivots, raw evidence, and scoped evidence access");
 }
