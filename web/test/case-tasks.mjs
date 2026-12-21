@@ -206,6 +206,10 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   await assert.rejects(verify(tampered), /member SHA-256.*does not match/);
   const exportedCustody = (await (await api(artifactPath + "/custody")).json()).items;
   assert.equal(exportedCustody[0].action, "evidence.artifact_exported");
+  const packageDownload = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download auditor package", exact: true }).click();
+  const firstPackage = await packageDownload;
+  assert.equal(firstPackage.suggestedFilename(), "omnitrix-auditor-package.json");
   const trustPath = "/evidence-signing-keys";
   const oldTrustDownload = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download evidence verification keys", exact: true }).click();
@@ -226,6 +230,11 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
       "--revocation-signing-key", list.signer, "--issuer", evidenceVerification.issuer, file]);
   const payloadOf = (data) => JSON.parse(Buffer.from(JSON.parse(data).payload, "base64"));
 
+  const verifyPackage = (file, packageFile, digest, pinnedKey) => run(evidenceVerification.binary,
+    ["--auditor-package", packageFile, "--bundle-signing-key", pinnedKey,
+      "--current-package-sha256", digest, "--issuer", evidenceVerification.issuer, file]);
+  const initialPackagePath = await firstPackage.path();
+  await verifyPackage(zipFile, initialPackagePath, fingerprint(await readFile(initialPackagePath)), evidenceVerification.trustPublicKey);
   await verifyTrusted(zipFile, oldTrustFile);
 
   const replacementURL = await evidenceVerification.rotate(verifiedManifest.signing_key_id);
@@ -315,6 +324,13 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
     await writeFile(file, bytes);
     return { file, digest, signer: newRoot.replacementPublic, bytes };
   }
+  const packagePath = "/auditor-package";
+  assert.equal((await api(packagePath, undefined, "foreign-only")).status, 403);
+  assert.equal((await api(packagePath)).status, 503, "A stale replica cannot issue auditor packages");
+  const priorPackageResponse = await fromNewRoot(packagePath);
+  assert.equal(priorPackageResponse.status, 200);
+  const beforeRevocationPackage = join(evidenceVerification.temp, "auditor-package-before-revocation.json");
+  await writeFile(beforeRevocationPackage, Buffer.from(await priorPackageResponse.arrayBuffer()));
   const priorList = await downloadList("trust-revocations-before-update.json");
   await verifyTrusted(newZIP, reissuedFile, reissuedDigest, newRoot.replacementPublic, priorList);
   await evidenceVerification.revokeTrust(priorTrustKeyID, newRoot.newKeyID);
@@ -352,6 +368,30 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
     { file: expiredListFile, digest: fingerprint(expiredList), signer: evidenceVerification.trustPublicKey }),
   /trust revocation list is expired/);
   console.log("Signed revocation lists passed offline: current accepted; tampered, expired and superseded rejected");
+  const packageResponse = await fromNewRoot(packagePath);
+  assert.equal(packageResponse.status, 200);
+  const packageBytes = Buffer.from(await packageResponse.arrayBuffer());
+  const packageFingerprint = packageResponse.headers.get("X-Omnitrix-Auditor-Package-SHA256");
+  assert.equal(packageFingerprint, fingerprint(packageBytes));
+  const currentPackageFile = join(evidenceVerification.temp, "auditor-package-current.json");
+  await writeFile(currentPackageFile, packageBytes);
+  const included = JSON.parse(packageBytes);
+  const includedBundle = Buffer.from(included.trust_bundle, "base64");
+  const includedList = Buffer.from(included.revocation_list, "base64");
+  assert.equal(included.trust_bundle_sha256, fingerprint(includedBundle));
+  assert.equal(included.revocation_list_sha256, fingerprint(includedList));
+  assert.deepEqual(payloadOf(includedList).revoked_key_ids, [priorTrustKeyID]);
+  assert.equal(payloadOf(includedBundle).issued_at, payloadOf(includedList).issued_at);
+  const packagedManifest = JSON.parse((await verifyPackage(newZIP, currentPackageFile, packageFingerprint, newRoot.replacementPublic)).stdout);
+  assert.equal(packagedManifest.export_id, rotated.export_id);
+  await assert.rejects(verifyPackage(newZIP, beforeRevocationPackage, packageFingerprint, newRoot.replacementPublic), /package.*superseded/);
+  await assert.rejects(verifyPackage(newZIP, currentPackageFile, packageFingerprint, evidenceVerification.trustPublicKey), /revocation list signature/);
+  await assert.rejects(verifyPackage(zipFile, currentPackageFile, packageFingerprint, newRoot.replacementPublic), /absent from the trusted key bundle/);
+  const damagedPackage = Buffer.from(JSON.stringify({ ...included, trust_bundle_sha256: "0".repeat(64) }));
+  const damagedPackageFile = join(evidenceVerification.temp, "auditor-package-damaged.json");
+  await writeFile(damagedPackageFile, damagedPackage);
+  await assert.rejects(verifyPackage(newZIP, damagedPackageFile, fingerprint(damagedPackage), newRoot.replacementPublic), /trust bundle.*fingerprint/);
+  console.log("Auditor package passed: downloaded both signed files, verified a case export offline with one command, and rejected stale or inconsistent inputs");
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);

@@ -85,6 +85,21 @@ go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
   --issuer soc.example.com omnitrix-case.zip
 ```
 
+### Verify with one auditor package
+
+In the case's closure reports, select **Download auditor package**. The JSON download contains both signed trust inputs and their SHA-256 fingerprints. It preserves the signed bytes of each input. The authenticated response also provides the whole package fingerprint in `X-Omnitrix-Auditor-Package-SHA256`. An operator can compute the same value with `sha256sum` on their authenticated download.
+
+Publish the current package fingerprint with the expected issuer and pinned public PEM through the trusted issuer channel. Supply the published fingerprint, rather than calculating it from an untrusted copy. Refresh the package and fingerprint after rotation, revocation, or renewal. Run the following command offline with the downloaded JSON, the independently trusted public PEM, and the case evidence ZIP:
+
+```sh
+./omnitrix-verify-evidence --auditor-package omnitrix-auditor-package.json \
+  --bundle-signing-key trust-bundle-public.pem \
+  --current-package-sha256 "$EXPECTED_AUDITOR_PACKAGE_SHA256" \
+  --issuer soc.example.com omnitrix-case.zip
+```
+
+The command checks the package fingerprint, both inner fingerprints and signatures, both expiration windows, and revocation before verifying the case export. A successful run prints the authenticated case manifest without extracting files.
+
 ### Rotate the trust-bundle signing key
 
 1. Apply [migration 039](../db/039_trust_signing_rotation.sql) and upgrade every bundle-serving API replica with the existing trust signing key mounted. The first upgraded instance registers that key in PostgreSQL. Keep the case evidence signing key in place during this rollout.

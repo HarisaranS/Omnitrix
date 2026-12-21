@@ -69,16 +69,8 @@ func (s server) downloadTrustRevocations(w http.ResponseWriter, r *http.Request,
 	}
 	var data []byte
 	err := s.withActiveTrustSigner(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT key_id FROM omnitrix.trust_signing_revocations
-			WHERE issuer=$1 ORDER BY key_id`, signer.issuer)
-		if err != nil {
-			return err
-		}
-		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		data, err = evidencebundle.SignTrustRevocations(signer.issuer, keys, signer.trustKey, time.Now())
+		var err error
+		data, err = signer.signedTrustRevocations(ctx, tx, time.Now())
 		return err
 	})
 	if errors.Is(err, errInactiveTrustKey) {
@@ -96,4 +88,17 @@ func (s server) downloadTrustRevocations(w http.ResponseWriter, r *http.Request,
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", `attachment; filename="omnitrix-trust-revocations.json"`)
 	_, _ = w.Write(data)
+}
+
+func (s *evidenceSigner) signedTrustRevocations(ctx context.Context, tx pgx.Tx, now time.Time) ([]byte, error) {
+	rows, err := tx.Query(ctx, `SELECT key_id FROM omnitrix.trust_signing_revocations
+		WHERE issuer=$1 ORDER BY key_id`, s.issuer)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	return evidencebundle.SignTrustRevocations(s.issuer, keys, s.trustKey, now)
 }

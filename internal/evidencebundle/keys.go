@@ -81,7 +81,7 @@ func validTrustWindow(issued, expiry, now time.Time) bool {
 		!now.Before(issued) && now.Before(expiry)
 }
 
-func readTrustInput(path string) ([]byte, error) {
+func readTrustInput(path string, limit int64) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -91,25 +91,22 @@ func readTrustInput(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	const limit = 1 << 20
 	if !info.Mode().IsRegular() || info.Size() > limit {
-		return nil, errors.New("trust input must be a regular JSON file of at most 1 MiB")
+		return nil, errors.New("trust input must be a regular JSON file within the size limit")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > limit {
+	if int64(len(data)) > limit {
 		return nil, errors.New("trust input exceeds the size limit")
 	}
 	return data, nil
 }
 
-func checkTrustRevocations(path, issuer string, root, listSigner ed25519.PublicKey, currentDigest string, now time.Time) error {
-	data, err := readTrustInput(path)
-	if err != nil {
-		return err
-	}
+const trustInputLimit = 1 << 20
+
+func checkTrustRevocations(data []byte, issuer string, root, listSigner ed25519.PublicKey, currentDigest string, now time.Time) error {
 	payload, valid := signedPayload(data, trustRevocationContext, listSigner)
 	if !valid {
 		return errors.New("trust revocation list signature does not match the trusted signing key")
@@ -147,11 +144,7 @@ func checkTrustRevocations(path, issuer string, root, listSigner ed25519.PublicK
 	return nil
 }
 
-func readKeyBundle(path, issuer string, root ed25519.PublicKey, currentDigest string, now time.Time) (map[string]ed25519.PublicKey, error) {
-	data, err := readTrustInput(path)
-	if err != nil {
-		return nil, err
-	}
+func checkKeyBundle(data []byte, issuer string, root ed25519.PublicKey, currentDigest string, now time.Time) (map[string]ed25519.PublicKey, error) {
 	payload, valid := signedPayload(data, keyBundleContext, root)
 	if !valid {
 		return nil, errors.New("trust bundle signature does not match the trusted bundle signing key")
@@ -193,11 +186,23 @@ type TrustBundleVerification struct {
 }
 
 func VerifyWithKeyBundle(path string, trust TrustBundleVerification) (Manifest, error) {
-	now := time.Now()
-	if err := checkTrustRevocations(trust.RevocationsPath, trust.Issuer, trust.BundleSigner, trust.RevocationsSigner, trust.RevocationsDigest, now); err != nil {
+	bundle, err := readTrustInput(trust.BundlePath, trustInputLimit)
+	if err != nil {
 		return Manifest{}, err
 	}
-	keys, err := readKeyBundle(trust.BundlePath, trust.Issuer, trust.BundleSigner, trust.BundleDigest, now)
+	revocations, err := readTrustInput(trust.RevocationsPath, trustInputLimit)
+	if err != nil {
+		return Manifest{}, err
+	}
+	return verifyTrustInputs(path, trust, bundle, revocations)
+}
+
+func verifyTrustInputs(path string, trust TrustBundleVerification, bundle, revocations []byte) (Manifest, error) {
+	now := time.Now()
+	if err := checkTrustRevocations(revocations, trust.Issuer, trust.BundleSigner, trust.RevocationsSigner, trust.RevocationsDigest, now); err != nil {
+		return Manifest{}, err
+	}
+	keys, err := checkKeyBundle(bundle, trust.Issuer, trust.BundleSigner, trust.BundleDigest, now)
 	if err != nil {
 		return Manifest{}, err
 	}

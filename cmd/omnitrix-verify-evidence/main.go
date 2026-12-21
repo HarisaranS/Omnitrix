@@ -19,23 +19,35 @@ func main() {
 	revocations := flag.String("bundle-revocations", "", "current trust signing key revocation list from the trusted issuer (JSON)")
 	revocationDigest := flag.String("current-revocations-sha256", "", "current signed revocation list SHA-256 from the trusted issuer")
 	revocationRoot := flag.String("revocation-signing-key", "", "current trusted revocation signing public key (defaults to --bundle-signing-key)")
+	packagePath := flag.String("auditor-package", "", "current Omnitrix auditor package (JSON)")
+	packageDigest := flag.String("current-package-sha256", "", "current auditor package SHA-256 from the trusted issuer")
 	issuer := flag.String("issuer", "", "expected Omnitrix deployment issuer")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: omnitrix-verify-evidence (--public-key trusted.pem | --key-bundle trusted.json --bundle-signing-key root.pem --current-bundle-sha256 DIGEST --bundle-revocations revocations.json --current-revocations-sha256 DIGEST) --issuer deployment bundle.zip")
+		output := flag.CommandLine.Output()
+		fmt.Fprintln(output, "Usage: omnitrix-verify-evidence --auditor-package auditor.json --bundle-signing-key root.pem --current-package-sha256 DIGEST --issuer deployment evidence.zip")
+		fmt.Fprintln(output, "Or use --public-key for a pinned evidence key, or --key-bundle with the separate revocation list and fingerprints.")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	bundleConfigured := *bundleRoot != "" || *bundleDigest != "" || *revocations != "" || *revocationDigest != "" || *revocationRoot != ""
-	digest, digestErr := hex.DecodeString(*bundleDigest)
-	listDigest, listDigestErr := hex.DecodeString(*revocationDigest)
-	if (*bundlePath != "" && (*bundleRoot == "" || *revocations == "" || digestErr != nil || len(digest) != 32 || listDigestErr != nil || len(listDigest) != 32)) ||
-		(*bundlePath == "" && bundleConfigured) || flag.NArg() != 1 || (*publicPath == "") == (*bundlePath == "") || *issuer == "" {
+	separateInputs := *bundleDigest != "" || *revocations != "" || *revocationDigest != "" || *revocationRoot != ""
+	packageMode := *packagePath != ""
+	validPackageMode := packageMode && *publicPath == "" && *bundlePath == "" && *bundleRoot != "" && !separateInputs && validDigest(*packageDigest)
+	validBundleMode := !packageMode && *packageDigest == "" && *publicPath == "" && *bundlePath != "" && *bundleRoot != "" &&
+		*revocations != "" && validDigest(*bundleDigest) && validDigest(*revocationDigest)
+	validPublicMode := !packageMode && *packageDigest == "" && *bundlePath == "" && *bundleRoot == "" && !separateInputs && *publicPath != ""
+	if flag.NArg() != 1 || *issuer == "" || !(validPackageMode || validBundleMode || validPublicMode) {
 		flag.Usage()
 		os.Exit(2)
 	}
 	var manifest evidencebundle.Manifest
 	var err error
-	if *bundlePath != "" {
+	if packageMode {
+		root, readErr := evidencebundle.ReadPublicKey(*bundleRoot)
+		if readErr != nil {
+			fail(readErr)
+		}
+		manifest, err = evidencebundle.VerifyWithAuditorPackage(flag.Arg(0), *packagePath, *issuer, strings.ToLower(*packageDigest), root)
+	} else if validBundleMode {
 		root, readErr := evidencebundle.ReadPublicKey(*bundleRoot)
 		if readErr != nil {
 			fail(readErr)
@@ -66,6 +78,11 @@ func main() {
 	if err := encoder.Encode(manifest); err != nil {
 		fail(err)
 	}
+}
+
+func validDigest(value string) bool {
+	digest, err := hex.DecodeString(value)
+	return err == nil && len(digest) == 32
 }
 
 func fail(err error) {

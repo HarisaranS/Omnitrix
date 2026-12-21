@@ -98,6 +98,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/evidence-export", s.authorize(s.exportCaseEvidence, casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/evidence-signing-keys", s.authorize(s.downloadEvidenceKeys, casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/trust-signing-revocations", s.authorize(s.downloadTrustRevocations, casesRead, alertsRead, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/auditor-package", s.authorize(s.downloadAuditorPackage, casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/closure-reports", s.authorize(s.listClosureReports, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/tasks", s.authorize(s.listCaseTasks, casesRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/tasks", s.authorize(s.saveCaseTask, casesRead, casesWrite))

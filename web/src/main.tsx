@@ -3001,7 +3001,8 @@ function ClosureReportHistory({ path, tenant, refresh, canExport }: { path: stri
     {!!data?.items.length && canExport && <p>
       <a href={"/api/v1/" + path + "/evidence-export"}>Download case evidence ZIP</a>{" · "}
       <a href={"/api/v1/tenants/" + encodeURIComponent(tenant) + "/evidence-signing-keys"}>Download evidence verification keys</a>{" · "}
-      <a href={"/api/v1/tenants/" + encodeURIComponent(tenant) + "/trust-signing-revocations"}>Download trust key revocations</a>
+      <a href={"/api/v1/tenants/" + encodeURIComponent(tenant) + "/trust-signing-revocations"}>Download trust key revocations</a>{" · "}
+      <a href={"/api/v1/tenants/" + encodeURIComponent(tenant) + "/auditor-package"}>Download auditor package</a>
     </p>}
     {data?.items.length === 0 && <p>No closure reports filed.</p>}
     {data?.items.map((item, index) => <details key={item.id} open={!before && index === 0}>

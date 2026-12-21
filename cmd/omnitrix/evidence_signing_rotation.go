@@ -152,22 +152,10 @@ func (s server) downloadEvidenceKeys(w http.ResponseWriter, r *http.Request, _ s
 		return
 	}
 	signer := s.evidenceSigner
-	issuer := signer.issuer
 	var data []byte
 	err := s.withActiveTrustSigner(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT key_id,public_key FROM omnitrix.evidence_signing_history
-			WHERE issuer=$1 AND NOT EXISTS (
-				SELECT FROM omnitrix.evidence_signing_revocations r
-				WHERE (r.issuer,r.key_id)=(evidence_signing_history.issuer,evidence_signing_history.key_id)
-			) ORDER BY key_id`, issuer)
-		if err != nil {
-			return err
-		}
-		keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[evidencebundle.TrustedKey])
-		if err != nil {
-			return err
-		}
-		data, err = evidencebundle.SignKeyBundle(issuer, keys, signer.trustKey, time.Now())
+		var err error
+		data, err = signer.signedEvidenceKeys(ctx, tx, time.Now())
 		return err
 	})
 	if errors.Is(err, errInactiveTrustKey) {
@@ -185,4 +173,20 @@ func (s server) downloadEvidenceKeys(w http.ResponseWriter, r *http.Request, _ s
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", `attachment; filename="omnitrix-evidence-keys.json"`)
 	_, _ = w.Write(data)
+}
+
+func (s *evidenceSigner) signedEvidenceKeys(ctx context.Context, tx pgx.Tx, now time.Time) ([]byte, error) {
+	rows, err := tx.Query(ctx, `SELECT key_id,public_key FROM omnitrix.evidence_signing_history
+		WHERE issuer=$1 AND NOT EXISTS (
+			SELECT FROM omnitrix.evidence_signing_revocations r
+			WHERE (r.issuer,r.key_id)=(evidence_signing_history.issuer,evidence_signing_history.key_id)
+		) ORDER BY key_id`, s.issuer)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[evidencebundle.TrustedKey])
+	if err != nil {
+		return nil, err
+	}
+	return evidencebundle.SignKeyBundle(s.issuer, keys, s.trustKey, now)
 }
