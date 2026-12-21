@@ -36,7 +36,7 @@ FROM node:22-bookworm-slim AS console
 WORKDIR /build
 COPY web/package*.json ./
 RUN npm ci --no-audit --no-fund
-COPY web/index.html web/verify.html web/tsconfig.json web/vite.config.mjs ./
+COPY web/index.html web/verify.html web/tsconfig.json web/vite.config.mjs web/build-verifier-download.mjs ./
 COPY web/src ./src
 COPY web/public ./public
 COPY --from=build /verifier/ ./public/offline-verifier/generated/

@@ -174,6 +174,11 @@ func (s server) routes(static http.Handler) http.Handler {
 	})
 	mux.Handle("GET /{$}", static)
 	mux.Handle("GET /verify.html", static)
+	mux.HandleFunc("GET /offline-verifier/omnitrix-offline-verifier.html", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="omnitrix-offline-verifier.html"`)
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+		static.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("GET /offline-verifier/worker.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'")
 		static.ServeHTTP(w, r)

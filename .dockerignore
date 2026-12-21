@@ -19,3 +19,4 @@
 !web/public/
 !web/public/offline-verifier/
 !web/public/offline-verifier/worker.js
+!web/build-verifier-download.mjs

@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { createHash, randomUUID, sign } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const run = promisify(execFile);
 
@@ -481,6 +482,44 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
     await offline.close();
   }
   console.log("Browser offline verifier passed: no network, valid ZIP and matching CLI receipt, tampered ZIP, and stale trust package");
+  const verifierDownload = page.waitForEvent("download");
+  await handoff.getByRole("link", { name: "Download offline verifier", exact: true }).click();
+  const downloadedVerifier = await verifierDownload;
+  assert.equal(downloadedVerifier.suggestedFilename(), "omnitrix-offline-verifier.html");
+  const downloadedPath = join(evidenceVerification.temp, downloadedVerifier.suggestedFilename());
+  await downloadedVerifier.saveAs(downloadedPath);
+
+  const disconnected = await browserContext.browser().newContext({ offline: true });
+  try {
+    const attempts = [];
+    disconnected.on("request", (request) => {
+      if (/^https?:/.test(request.url())) attempts.push(request.url());
+    });
+    const standalone = await disconnected.newPage();
+    await standalone.goto(pathToFileURL(downloadedPath).href);
+    await standalone.getByText("Ready for offline verification", { exact: true }).waitFor();
+    assert(standalone.url().startsWith("file:"));
+    await standalone.getByLabel(/Case evidence ZIP/).setInputFiles(newZIP);
+    await standalone.getByLabel(/Auditor package/).setInputFiles(currentPackageFile);
+    await standalone.getByLabel(/Trusted public key/).setInputFiles(newRoot.replacementPublic);
+    await standalone.getByLabel("Expected issuer", { exact: true }).fill(evidenceVerification.issuer);
+    await standalone.getByLabel("Current auditor package SHA-256", { exact: true }).fill(packageFingerprint);
+    await standalone.getByRole("button", { name: "Verify case evidence", exact: true }).click();
+    await standalone.getByRole("heading", { name: "Case evidence verified", exact: true }).waitFor();
+    const localReceiptDownload = standalone.waitForEvent("download");
+    await standalone.getByRole("button", { name: "Download JSON receipt", exact: true }).click();
+    const localReceipt = await localReceiptDownload;
+    assert.equal(localReceipt.suggestedFilename(), "verification-receipt.json");
+    assert.deepEqual(JSON.parse(await readFile(await localReceipt.path())), receipt);
+
+    await standalone.getByLabel(/Case evidence ZIP/).setInputFiles(tamperedCurrentZIP);
+    await standalone.getByRole("button", { name: "Verify case evidence", exact: true }).click();
+    await standalone.getByRole("alert").getByText(/member SHA-256 or byte count does not match/).waitFor();
+    assert.deepEqual(attempts, [], "A cold standalone verifier must not attempt network requests");
+  } finally {
+    await disconnected.close();
+  }
+  console.log("Downloadable verifier passed: opened local HTML in a fresh offline browser, verified a case ZIP, downloaded the matching JSON receipt, and rejected tampering");
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);

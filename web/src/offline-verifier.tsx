@@ -30,6 +30,27 @@ function downloadReceipt(receipt: Receipt) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const embeddedWorker = document.getElementById("embedded-verifier-worker");
+const embeddedWasm = document.getElementById("embedded-verifier-wasm");
+const standalone = embeddedWorker !== null && embeddedWasm !== null;
+
+function startVerifier(): Worker {
+  if (!embeddedWorker || !embeddedWasm) return new Worker("/offline-verifier/worker.js");
+
+  const decoded = atob(embeddedWasm.textContent ?? "");
+  const wasm = new Uint8Array(decoded.length);
+  for (let i = 0; i < decoded.length; i++) wasm[i] = decoded.charCodeAt(i);
+  const source = atob(embeddedWorker.textContent ?? "");
+  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+  try {
+    const instance = new Worker(url);
+    instance.postMessage(wasm.buffer, [wasm.buffer]);
+    return instance;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function OfflineVerifier() {
   const worker = useRef<Worker | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
@@ -40,7 +61,7 @@ function OfflineVerifier() {
   useEffect(() => {
     let instance: Worker;
     try {
-      instance = new Worker("/offline-verifier/worker.js");
+      instance = startVerifier();
     } catch {
       setStatus("unavailable");
       return;
@@ -95,14 +116,14 @@ function OfflineVerifier() {
   }
 
   return <>
-    <header className="topbar"><a className="brand" href="/">Omnitrix</a></header>
+    <header className="topbar">{standalone ? <span className="brand">Omnitrix</span> : <a className="brand" href="/">Omnitrix</a>}</header>
     <main className="offline-verifier">
       <header className="offline-intro">
         <h1>Offline evidence verifier</h1>
         <p className="muted">Verify a signed case export and save a JSON receipt. The selected files stay in this browser.</p>
         {status === "loading" && <p role="status">Loading local verifier…</p>}
         {status === "ready" && <p role="status" className="offline-ready">Ready for offline verification</p>}
-        {status === "unavailable" && <p role="alert">The verifier could not start. Open this page while connected in a browser with WebAssembly support.</p>}
+        {status === "unavailable" && <p role="alert">The verifier could not start. {standalone ? "Open the downloaded HTML in a browser with WebAssembly and Worker support." : "Open this page while connected in a browser with WebAssembly support."}</p>}
       </header>
       <form className="panel offline-form" onSubmit={verify} onChange={clearResult}>
         <fieldset disabled={busy}>

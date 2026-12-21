@@ -1,11 +1,23 @@
 "use strict";
 
-async function prepare() {
+async function loadRuntime() {
+  if (typeof Go === "function") {
+    // The downloadable page embeds wasm_exec.js before this worker and
+    // transfers the embedded WASM as the first message.
+    return new Promise((resolve) => {
+      self.addEventListener("message", ({ data }) => resolve(data), { once: true });
+    });
+  }
   importScripts("/offline-verifier/generated/wasm_exec.js");
   const response = await fetch("/offline-verifier/generated/verify.wasm", { credentials: "omit" });
   if (!response.ok) throw new Error("Verifier runtime is unavailable.");
+  return response.arrayBuffer();
+}
+
+async function prepare() {
+  const wasm = await loadRuntime();
   const go = new Go();
-  const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), go.importObject);
+  const { instance } = await WebAssembly.instantiate(wasm, go.importObject);
   go.run(instance).catch(reportUnavailable);
   if (typeof self.omnitrixVerifyEvidence !== "function") throw new Error("Verifier did not initialize.");
   self.addEventListener("message", async ({ data }) => {

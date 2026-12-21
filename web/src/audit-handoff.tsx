@@ -163,6 +163,7 @@ export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: s
       <h4>Offline verification</h4>
       <div className="audit-command">
         <a className="audit-action" href="/verify.html" target="_blank" rel="noopener noreferrer">Open offline verifier</a>
+        <a className="audit-action" href="/offline-verifier/omnitrix-offline-verifier.html" download>Download offline verifier</a>
       </div>
       <p className="muted">{download
         ? "Share the current fingerprint and trust signing public key with the auditor through your trusted issuer channel."

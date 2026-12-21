@@ -104,9 +104,9 @@ For a machine-readable receipt, add `--receipt` to the auditor package command a
 
 ### Verify in a browser
 
-In **Audit handoff**, select **Open offline verifier**. Load the page while connected and wait for **Ready for offline verification** before disconnecting. Keep that tab open. Select the case evidence ZIP, auditor package, and separately trusted public key PEM. Enter the expected issuer and the current package SHA-256 from the trusted issuer channel.
+In **Audit handoff**, select **Download offline verifier** and share the saved HTML with the auditor. Open the file directly in a browser. The download embeds the page and its WebAssembly runtime, so it starts without a connection or a prior visit to Omnitrix. Wait for **Ready for offline verification**. Select the case evidence ZIP, auditor package, and separately trusted public key PEM. Enter the expected issuer and the current package SHA-256 from the trusted issuer channel.
 
-Select **Verify case evidence**, then **Download JSON receipt**. The browser runs the same evidence verifier as the command line and keeps the inputs in memory. It makes no network requests during verification and never extracts the ZIP. The page needs WebAssembly support, and the verifier runtime must be loaded again after closing the tab or reloading the page.
+Select **Verify case evidence**, then **Download JSON receipt**. The browser runs the same evidence verifier as the command line and keeps the inputs in memory. It makes no network requests during verification and never extracts the ZIP. The browser needs WebAssembly and Web Worker support. **Open offline verifier** remains available for use in the console. Load that hosted page and wait for the ready status before disconnecting.
 
 ### Rotate the trust-bundle signing key
 

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "sh ./build-offline-verifier.sh && npm run build:console",
-    "build:console": "tsc --noEmit && vite build",
+    "build:console": "tsc --noEmit && vite build && node build-verifier-download.mjs",
     "test:e2e": "node test/flow.mjs"
   },
   "dependencies": {
