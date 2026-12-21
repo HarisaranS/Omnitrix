@@ -167,6 +167,32 @@ try {
     await waitForAPI(started, "http://" + address);
   };
 
+  evidenceVerification.rotateTrust = async (previousKeyID) => {
+    const replacement = generateKeyPairSync("ed25519");
+    const replacementKey = join(temp, "new-trust-signing.pem");
+    const replacementPublic = join(temp, "new-trust-public.pem");
+    await writeFile(replacementKey, replacement.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    await writeFile(replacementPublic, replacement.publicKey.export({ type: "spki", format: "pem" }));
+    const address = await listenAddress();
+    const settings = { OMNITRIX_MODE: "server", OMNITRIX_EVIDENCE_TRUST_SIGNING_KEY_FILE: replacementKey };
+    const rejected = startAPI(address, nextKey, settings);
+    assert.equal((await once(rejected, "exit"))[0], 1, "A new trust key needs explicit rotation");
+    const rotated = startAPI(address, nextKey, { ...settings,
+      OMNITRIX_EVIDENCE_TRUST_PREVIOUS_KEY_ID: previousKeyID,
+      OMNITRIX_EVIDENCE_TRUST_ROTATION_REASON: "Scheduled trust anchor rollover",
+    });
+    const replacementURL = "http://" + address;
+    await waitForAPI(rotated, replacementURL);
+    const newKeyID = createHash("sha256").update(replacement.publicKey.export({ type: "spki", format: "der" })).digest("hex");
+    const retired = startAPI(await listenAddress(), nextKey, {
+      OMNITRIX_MODE: "server",
+      OMNITRIX_EVIDENCE_TRUST_PREVIOUS_KEY_ID: newKeyID,
+      OMNITRIX_EVIDENCE_TRUST_ROTATION_REASON: "Attempt to reuse retired anchor",
+    });
+    assert.equal((await once(retired, "exit"))[0], 1, "A retired trust key cannot be reactivated");
+    return { replacementURL, replacementPublic, newKeyID };
+  };
+
   const now = Date.now();
   const submitted = await fetch(url + "/api/v1/ingest/events", {
     method: "POST",

@@ -34,15 +34,13 @@ func (s server) activateEvidenceSigner(ctx context.Context, previous, reason str
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('omnitrix.evidence:' || $1, 0))", signer.issuer); err != nil {
 			return err
 		}
-		if signer.trustKeyID != "" {
-			var used bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM omnitrix.evidence_signing_history
-				WHERE issuer=$1 AND key_id=$2)`, signer.issuer, signer.trustKeyID).Scan(&used); err != nil {
-				return err
-			}
-			if used {
-				return errors.New("a historical evidence signing key cannot sign auditor trust bundles")
-			}
+		var usedAsTrustKey bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM omnitrix.trust_signing_history
+			WHERE issuer=$1 AND key_id=$2)`, signer.issuer, signer.keyID).Scan(&usedAsTrustKey); err != nil {
+			return err
+		}
+		if usedAsTrustKey {
+			return errors.New("a trust-bundle signing key cannot sign case evidence")
 		}
 		var active string
 		err := tx.QueryRow(ctx, "SELECT key_id FROM omnitrix.evidence_signing_active WHERE issuer=$1", signer.issuer).Scan(&active)
@@ -153,22 +151,41 @@ func (s server) downloadEvidenceKeys(w http.ResponseWriter, r *http.Request, _ s
 		problem(w, http.StatusServiceUnavailable, "Configure a dedicated trust bundle signing key.")
 		return
 	}
-	issuer := s.evidenceSigner.issuer
-	rows, err := s.db.pool.Query(r.Context(), `SELECT key_id,public_key FROM omnitrix.evidence_signing_history
-		WHERE issuer=$1 AND NOT EXISTS (
-			SELECT FROM omnitrix.evidence_signing_revocations r
-			WHERE (r.issuer,r.key_id)=(evidence_signing_history.issuer,evidence_signing_history.key_id)
-		) ORDER BY key_id`, issuer)
-	if err != nil {
-		dbError(w, err)
+	signer := s.evidenceSigner
+	issuer := signer.issuer
+	var data []byte
+	err := pgx.BeginFunc(r.Context(), s.db.pool, func(tx pgx.Tx) error {
+		ctx := r.Context()
+		// Serialize issuance with both trust-key changes and evidence key revocation.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended('omnitrix.evidence:' || $1, 0))", issuer); err != nil {
+			return err
+		}
+		var active string
+		if err := tx.QueryRow(ctx, activeTrustKeyQuery, issuer).Scan(&active); err != nil {
+			return err
+		}
+		if active != signer.trustKeyID {
+			return errInactiveTrustKey
+		}
+		rows, err := tx.Query(ctx, `SELECT key_id,public_key FROM omnitrix.evidence_signing_history
+			WHERE issuer=$1 AND NOT EXISTS (
+				SELECT FROM omnitrix.evidence_signing_revocations r
+				WHERE (r.issuer,r.key_id)=(evidence_signing_history.issuer,evidence_signing_history.key_id)
+			) ORDER BY key_id`, issuer)
+		if err != nil {
+			return err
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[evidencebundle.TrustedKey])
+		if err != nil {
+			return err
+		}
+		data, err = evidencebundle.SignKeyBundle(issuer, keys, signer.trustKey, time.Now())
+		return err
+	})
+	if errors.Is(err, errInactiveTrustKey) {
+		problem(w, http.StatusServiceUnavailable, "This replica has a retired trust-bundle signing key. Retry after the rollout.")
 		return
 	}
-	keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[evidencebundle.TrustedKey])
-	if err != nil {
-		dbError(w, err)
-		return
-	}
-	data, err := evidencebundle.SignKeyBundle(issuer, keys, s.evidenceSigner.trustKey, time.Now())
 	if err != nil {
 		dbError(w, err)
 		return
@@ -176,6 +193,7 @@ func (s server) downloadEvidenceKeys(w http.ResponseWriter, r *http.Request, _ s
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Omnitrix-Trust-Bundle-SHA256", evidencebundle.Digest(data))
+	w.Header().Set("X-Omnitrix-Trust-Signing-Key-ID", signer.trustKeyID)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", `attachment; filename="omnitrix-evidence-keys.json"`)
 	_, _ = w.Write(data)

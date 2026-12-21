@@ -83,6 +83,15 @@ go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
   --issuer soc.example.com omnitrix-case.zip
 ```
 
+### Rotate the trust-bundle signing key
+
+1. Apply [migration 039](../db/039_trust_signing_rotation.sql) and upgrade every bundle-serving API replica with the existing trust signing key mounted. The first upgraded instance registers that key in PostgreSQL. Keep the case evidence signing key in place during this rollout.
+2. Generate a new dedicated key pair. Obtain the active fingerprint from `X-Omnitrix-Trust-Signing-Key-ID` on an authenticated bundle download. Mount the new private key and set `OMNITRIX_EVIDENCE_TRUST_PREVIOUS_KEY_ID` to that fingerprint and `OMNITRIX_EVIDENCE_TRUST_ROTATION_REASON` to the change record or reason. Roll out the replacement instances with these settings.
+3. Confirm `evidence.trust_key_rotated` in the workspace audit history and verify the response header identifies the new key. Route bundle downloads to updated replicas, drain the stale ones, and remove the one-time settings. Stale upgraded replicas refuse bundle downloads, and startup rejects a retired key even when given the active fingerprint.
+4. Publish the new public PEM and the current signed bundle fingerprint through the trusted issuer channel. Auditors replace the pinned PEM and fingerprint together. With the new pin, the verifier rejects any bundle signed by the retired key. Existing evidence ZIPs remain verifiable when their evidence key is still trusted in the new bundle.
+
+PostgreSQL retains the public key, previous fingerprint, reason, and activation time in append-only `omnitrix.trust_signing_history`. Back up this history with the evidence registry. After restoring an older database, reconcile the active trust key with the current deployment change record before serving bundles. Offline auditors must obtain the new pin through the trusted channel to enforce the rollover.
+
 The legacy `--public-key evidence-public.pem` mode pins an individual evidence key and does not apply bundle expiration or revocation. Use signed bundle mode for auditor verification.
 
 The offline tool verifies the signature and every member without extracting files. Success prints authenticated manifest metadata. Failure exits nonzero for a signature, issuer, inventory, or checksum mismatch. It expects a version 2 signed export. Earlier unsigned exports require a new export for signed verification. `SHA256SUMS` also supports `sha256sum -c SHA256SUMS` after extraction. The signature attests to the issuing deployment and its recorded export actor.

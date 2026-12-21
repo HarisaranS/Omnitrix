@@ -211,8 +211,8 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   await page.getByRole("link", { name: "Download evidence verification keys", exact: true }).click();
   const oldTrustFile = await (await oldTrustDownload).path();
   const fingerprint = (data) => createHash("sha256").update(data).digest("hex");
-  const verifyTrusted = async (file, trustFile, currentDigest) => run(evidenceVerification.binary,
-    ["--key-bundle", trustFile, "--bundle-signing-key", evidenceVerification.trustPublicKey,
+  const verifyTrusted = async (file, trustFile, currentDigest, root = evidenceVerification.trustPublicKey) => run(evidenceVerification.binary,
+    ["--key-bundle", trustFile, "--bundle-signing-key", root,
       "--current-bundle-sha256", currentDigest ?? fingerprint(await readFile(trustFile)),
       "--issuer", evidenceVerification.issuer, file]);
   const payloadOf = (data) => JSON.parse(Buffer.from(JSON.parse(data).payload, "base64"));
@@ -275,6 +275,24 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   await writeFile(expiredTrustFile, JSON.stringify(expiredEnvelope));
   await assert.rejects(verifyTrusted(newZIP, expiredTrustFile), /trust bundle is expired/);
   console.log("Trust bundle verification passed offline: current accepted; tampered, expired and superseded rejected");
+  const priorTrustKeyID = refreshedTrust.headers.get("X-Omnitrix-Trust-Signing-Key-ID");
+  assert.match(priorTrustKeyID, /^[a-f0-9]{64}$/);
+  const newRoot = await evidenceVerification.rotateTrust(priorTrustKeyID);
+  assert.equal((await fromReplacement(trustPath)).status, 503, "A stale replica cannot issue trust bundles");
+  assert.equal((await fromReplacement(casePath + "/evidence-export")).status, 200, "Evidence signing is independent");
+  const reissued = await fetch(newRoot.replacementURL + "/api/v1/tenants/" + tenant + trustPath, {
+    headers: { "X-Omnitrix-Proxy-Secret": secret, "X-Omnitrix-Subject": "browser-analyst" },
+  });
+  assert.equal(reissued.status, 200);
+  assert.equal(reissued.headers.get("X-Omnitrix-Trust-Signing-Key-ID"), newRoot.newKeyID);
+  const reissuedFile = join(evidenceVerification.temp, "new-root-trust.json");
+  await writeFile(reissuedFile, Buffer.from(await reissued.arrayBuffer()));
+  const reissuedDigest = reissued.headers.get("X-Omnitrix-Trust-Bundle-SHA256");
+  await verifyTrusted(newZIP, reissuedFile, reissuedDigest, newRoot.replacementPublic);
+  await assert.rejects(verifyTrusted(newZIP, refreshedTrustFile, currentDigest, newRoot.replacementPublic),
+    /trust bundle signature does not match/);
+  await assert.rejects(verifyTrusted(newZIP, reissuedFile, reissuedDigest), /trust bundle signature does not match/);
+  console.log("Trust key rotation passed: new auditor pin verifies the existing export and rejects the retired signing key");
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);
@@ -284,6 +302,7 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   assert(audit.some(({ label }) => label === "case.evidence_export_released"));
   const rotation = audit.find(({ label }) => label === "evidence.signing_key_rotated");
   assert(rotation);
+  assert.equal(audit.filter(({ label }) => label === "evidence.trust_key_rotated").length, 1);
   assert.equal(audit.filter(({ label }) => label === "evidence.signing_key_revoked").length, 1);
   console.log("Evidence revocation passed: the refreshed trust bundle rejected the revoked key offline and accepted the active key");
   console.log("Evidence signing rotation passed: old and new exports validated offline, stale replica blocked, and workspace audit recorded");

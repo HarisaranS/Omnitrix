@@ -222,6 +222,9 @@ func run() error {
 		if err := s.activateEvidenceSigner(activationCtx, os.Getenv("OMNITRIX_EVIDENCE_PREVIOUS_KEY_ID"), os.Getenv("OMNITRIX_EVIDENCE_ROTATION_REASON")); err != nil {
 			return fmt.Errorf("evidence signing key activation: %w", err)
 		}
+		if err := s.activateTrustSigner(activationCtx, os.Getenv("OMNITRIX_EVIDENCE_TRUST_PREVIOUS_KEY_ID"), os.Getenv("OMNITRIX_EVIDENCE_TRUST_ROTATION_REASON")); err != nil {
+			return fmt.Errorf("trust-bundle signing key activation: %w", err)
+		}
 		if err := s.revokeEvidenceKey(activationCtx, os.Getenv("OMNITRIX_EVIDENCE_REVOKE_KEY_ID"), os.Getenv("OMNITRIX_EVIDENCE_REVOCATION_REASON")); err != nil {
 			return fmt.Errorf("evidence signing key revocation: %w", err)
 		}
