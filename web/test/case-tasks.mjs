@@ -211,6 +211,7 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   const firstPackage = await packageDownload;
   assert.equal(firstPackage.suggestedFilename(), "omnitrix-auditor-package.json");
   const trustPath = "/evidence-signing-keys";
+  await page.getByText("Individual trust files", { exact: true }).click();
   const oldTrustDownload = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download evidence verification keys", exact: true }).click();
   const oldTrustFile = await (await oldTrustDownload).path();
@@ -234,7 +235,30 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
     ["--auditor-package", packageFile, "--bundle-signing-key", pinnedKey,
       "--current-package-sha256", digest, "--issuer", evidenceVerification.issuer, ...options, file]);
   const initialPackagePath = await firstPackage.path();
-  await verifyPackage(zipFile, initialPackagePath, fingerprint(await readFile(initialPackagePath)), evidenceVerification.trustPublicKey);
+  const downloadedFingerprint = fingerprint(await readFile(initialPackagePath));
+  const initialReceipt = (await verifyPackage(zipFile, initialPackagePath,
+    downloadedFingerprint, evidenceVerification.trustPublicKey, "--receipt")).stdout;
+  const handoff = page.getByRole("region", { name: "Audit handoff", exact: true });
+  const receiptInput = handoff.getByLabel("Choose verification receipt", { exact: true });
+  const verificationCommand = handoff.locator('pre[aria-label="Offline verification command"]');
+  await verificationCommand.getByText(new RegExp("--current-package-sha256 " + downloadedFingerprint)).waitFor();
+  assert((await verificationCommand.textContent()).includes("--receipt omnitrix-case-" + caseID));
+  await receiptInput.setInputFiles({ name: "invalid.json", mimeType: "application/json", buffer: Buffer.from("{") });
+  await handoff.getByRole("alert").getByText("The receipt is not valid JSON.", { exact: true }).waitFor();
+  await receiptInput.setInputFiles({ name: "verification-receipt.json", mimeType: "application/json", buffer: Buffer.from(initialReceipt) });
+  const receiptPreview = handoff.getByRole("region", { name: "Receipt preview", exact: true });
+  await receiptPreview.getByText("Receipt reports verified", { exact: true }).waitFor();
+  await receiptPreview.getByText("Receipt fingerprint matches this download.", { exact: true }).waitFor();
+  await receiptPreview.getByText(verifiedManifest.export_id, { exact: true }).waitFor();
+
+  const desktopViewport = page.viewportSize();
+  if (desktopViewport) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert(await handoff.evaluate((element) => element.scrollWidth <= element.clientWidth),
+      "Audit handoff should fit a narrow viewport");
+    await page.setViewportSize(desktopViewport);
+  }
+  console.log("Audit frontend passed: package download, offline command, local receipt preview, validation, and mobile layout");
   await verifyTrusted(zipFile, oldTrustFile);
 
   const replacementURL = await evidenceVerification.rotate(verifiedManifest.signing_key_id);

@@ -87,7 +87,7 @@ go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
 
 ### Verify with one auditor package
 
-In the case's closure reports, select **Download auditor package**. The JSON download contains both signed trust inputs and their SHA-256 fingerprints. It preserves the signed bytes of each input. The authenticated response also provides the whole package fingerprint in `X-Omnitrix-Auditor-Package-SHA256`. An operator can compute the same value with `sha256sum` on their authenticated download.
+Expand the case’s **Closure reports** and select **Download auditor package** in **Audit handoff**. The JSON download contains both signed trust inputs and their SHA-256 fingerprints. It preserves the signed bytes of each input. The authenticated response also provides the whole package fingerprint in `X-Omnitrix-Auditor-Package-SHA256`. An operator can compute the same value with `sha256sum` on their authenticated download.
 
 Publish the current package fingerprint with the expected issuer and pinned public PEM through the trusted issuer channel. Supply the published fingerprint, rather than calculating it from an untrusted copy. Refresh the package and fingerprint after rotation, revocation, or renewal. Run the following command offline with the downloaded JSON, the independently trusted public PEM, and the case evidence ZIP:
 
@@ -100,7 +100,7 @@ Publish the current package fingerprint with the expected issuer and pinned publ
 
 The command checks the package fingerprint, both inner fingerprints and signatures, both expiration windows, and revocation before verifying the case export. A successful run prints the authenticated case manifest without extracting files.
 
-For a machine-readable receipt, add `--receipt` to the auditor package command and redirect stdout to a JSON file. A successful receipt has `result: "verified"` and records the authenticated `export_id`, `signing_key_id`, and the SHA-256 of the auditor package actually read. A verification failure emits `result: "failed"`, reports its reason on stderr, and exits nonzero. A failed receipt leaves the export and signing key IDs null, and leaves the package fingerprint null if verification did not read the package. The receipt records the local verifier's result and carries no separate signature.
+For a machine-readable receipt, add `--receipt` to the auditor package command and redirect stdout to a JSON file. A successful receipt has `result: "verified"` and records the authenticated `export_id`, `signing_key_id`, and the SHA-256 of the auditor package actually read. A verification failure emits `result: "failed"`, reports its reason on stderr, and exits nonzero. A failed receipt leaves the export and signing key IDs null, and leaves the package fingerprint null if verification did not read the package. The receipt records the local verifier’s result and carries no separate signature. In **Audit handoff**, preview that JSON with **Choose verification receipt**. The preview stays in the browser and displays the receipt’s reported result.
 
 ### Rotate the trust-bundle signing key
 

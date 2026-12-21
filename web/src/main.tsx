@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
+import { AuditHandoff } from "./audit-handoff";
 
 type Membership = { subject: string; tenant: string; role: "analyst" | "viewer" | "delegated"; scopes: string[]; provider?: string; native_oidc?: boolean };
 type Alert = {
@@ -2998,12 +2999,7 @@ function ClosureReportHistory({ path, tenant, refresh, canExport }: { path: stri
   return <section aria-label="Case closure reports">
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading closure reports…</p>}
-    {!!data?.items.length && canExport && <p>
-      <a href={"/api/v1/" + path + "/evidence-export"}>Download case evidence ZIP</a>{" · "}
-      <a href={"/api/v1/tenants/" + encodeURIComponent(tenant) + "/evidence-signing-keys"}>Download evidence verification keys</a>{" · "}
-      <a href={"/api/v1/tenants/" + encodeURIComponent(tenant) + "/trust-signing-revocations"}>Download trust key revocations</a>{" · "}
-      <a href={"/api/v1/tenants/" + encodeURIComponent(tenant) + "/auditor-package"}>Download auditor package</a>
-    </p>}
+    {!!data?.items.length && canExport && <AuditHandoff key={path} casePath={path} tenant={tenant} />}
     {data?.items.length === 0 && <p>No closure reports filed.</p>}
     {data?.items.map((item, index) => <details key={item.id} open={!before && index === 0}>
       <summary>{statusLabels[item.disposition]} · {formatDate(item.created_at)} · Case revision {item.case_revision}</summary>
