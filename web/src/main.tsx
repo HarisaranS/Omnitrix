@@ -2747,6 +2747,8 @@ const caseActivityLabels: Record<string, string> = {
   closure_report_saved: "Closure report filed",
   "evidence.artifact_uploaded": "Forensic evidence uploaded",
   "evidence.artifact_released": "Verified evidence released",
+  "evidence.artifact_exported": "Verified evidence included in export",
+  "case.evidence_export_released": "Case evidence export released",
   "evidence.artifact_integrity_failed": "Evidence integrity verification failed",
   task_added: "Task added", task_updated: "Task updated", task_completed: "Task completed", task_reopened: "Task reopened",
   assignment_added: "Case assigned", assignment_cleared: "Assignment cleared", handoff: "Analyst handoff",
@@ -2981,21 +2983,24 @@ type CaseClosureReport = {
   report: Partial<CaseClosureFields>; evidence: { id: string; kind: "alert" | "event" | "artifact"; label: string }[]; evidence_limited: boolean;
 };
 
-function CaseClosureReports({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
+function CaseClosureReports({ path, tenant, refresh, canExport }: { path: string; tenant: string; refresh: number; canExport: boolean }) {
   const [open, setOpen] = useState(false);
   return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Closure reports</summary>
-    {open && <ClosureReportHistory path={path} tenant={tenant} refresh={refresh} />}
+    {open && <ClosureReportHistory path={path} tenant={tenant} refresh={refresh} canExport={canExport} />}
   </details>;
 }
 
-function ClosureReportHistory({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
+function ClosureReportHistory({ path, tenant, refresh, canExport }: { path: string; tenant: string; refresh: number; canExport: boolean }) {
   const [before, setBefore] = useState<number>();
   const { data, error } = useRecord<{ items: CaseClosureReport[]; next?: number }>(
     path + "/closure-reports" + (before ? "?before=" + before : ""), refresh);
   return <section aria-label="Case closure reports">
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading closure reports…</p>}
+    {!!data?.items.length && canExport && <p>
+      <a href={"/api/v1/" + path + "/evidence-export"}>Download case evidence ZIP</a>
+    </p>}
     {data?.items.length === 0 && <p>No closure reports filed.</p>}
     {data?.items.map((item, index) => <details key={item.id} open={!before && index === 0}>
       <summary>{statusLabels[item.disposition]} · {formatDate(item.created_at)} · Case revision {item.case_revision}</summary>
@@ -3158,7 +3163,8 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
       )}
       {membership.scopes.includes("events:read") && <CaseArtifactPanel key={"artifact:" + data.id}
         path={path} refresh={refresh} writable={writable} changed={saved} />}
-      <CaseClosureReports key={"closure:" + data.id} path={path} tenant={membership.tenant} refresh={refresh} />
+      <CaseClosureReports key={"closure:" + data.id} path={path} tenant={membership.tenant} refresh={refresh}
+        canExport={membership.scopes.includes("alerts:read") && membership.scopes.includes("events:read")} />
       <CaseChecklist key={data.id} path={path} base={base} refresh={refresh} writable={writable}
         canAssign={membership.scopes.includes("cases:coordinate")} changed={saved} />
       <CaseActivityTimeline path={path} membership={membership} refresh={refresh} writable={writable} changed={saved} />

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+
+const run = promisify(execFile);
 
 export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseID, secret }) {
   const casePath = "/cases/" + caseID;
@@ -89,6 +93,9 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   const fields = { findings: "The original sign-ins match a verified maintenance window.",
     actions_taken: "Reviewed the linked events and completed the investigation checklist.",
     impact: "No customer impact observed.", root_cause: "Scheduled maintenance.", follow_up: "Confirm the next maintenance window." };
+  const exportPath = casePath + "/evidence-export";
+  assert.equal((await api(exportPath)).status, 409);
+  assert.equal((await api(exportPath, undefined, "foreign-only", otherTenant)).status, 404);
   const invalid = await api(casePath, { status: "investigating", note: "Still reviewing", revision: before.revision,
     closure_report: fields }, "browser-analyst", tenant, "PATCH");
   assert.equal(invalid.status, 400);
@@ -143,11 +150,44 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   const historyCheck = (await (await api(casePath + "/closure-reports")).json()).items;
   assert.equal(historyCheck.length, 2);
   assert.deepEqual(historyCheck[1], saved);
+  await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "case", id: caseID }));
+  await page.getByText("Closure reports", { exact: true }).click();
+  const exportDownload = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download case evidence ZIP", exact: true }).click();
+  const bundle = await exportDownload;
+  assert.equal(bundle.suggestedFilename(), "omnitrix-case-" + caseID + ".zip");
+  const zipFile = await bundle.path();
+  const readZIP = async (entry) => (await run("unzip", ["-p", zipFile, entry], { encoding: "buffer" })).stdout;
+  const manifest = JSON.parse(await readZIP("manifest.json"));
+  const [bundled] = manifest.artifacts;
+  assert.equal(manifest.case_id, caseID);
+  assert.equal(manifest.workspace, tenant);
+  assert.equal(manifest.closure_revision, historyCheck[0].case_revision);
+  assert.equal(bundled.filename, filename);
+  assert.equal(bundled.sha256, digest);
+  assert.equal(bundled.path, "artifacts/" + artifact.id + ".bin");
+  assert.deepEqual(await readZIP(bundled.path), content);
+
+  const releasedClosure = JSON.parse(await readZIP("closure-report.json"));
+  assert.equal(releasedClosure.report.findings, historyCheck[0].report.findings);
+  assert.equal(releasedClosure.evidence.find(({ kind }) => kind === "artifact").href, bundled.path);
+  const custodyExport = JSON.parse(await readZIP("custody.json"));
+  assert(custodyExport.some(({ action, artifact_id }) => action === "evidence.artifact_uploaded" && artifact_id === artifact.id));
+  assert(custodyExport.some(({ action }) => action === "evidence.artifact_released"));
+  const checksums = (await readZIP("SHA256SUMS")).toString("utf8").trim().split("\n");
+  assert.equal(checksums.length, 4);
+  for (const line of checksums) {
+    const [checksum, entry] = line.split("  ");
+    assert.equal(createHash("sha256").update(await readZIP(entry)).digest("hex"), checksum);
+  }
+  const exportedCustody = (await (await api(artifactPath + "/custody")).json()).items;
+  assert.equal(exportedCustody[0].action, "evidence.artifact_exported");
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);
   assert(audit.some(({ label }) => label === "case.task_completed"));
   assert(audit.some(({ label }) => label === "case.closure_report_saved"));
   assert(audit.some(({ label }) => label === "evidence.artifact_released"));
+  assert(audit.some(({ label }) => label === "case.evidence_export_released"));
   console.log("Case tasks passed: assignment and handoff, completion and reopening, verified forensic upload and download, custody history, structured closure and retained evidence");
 }

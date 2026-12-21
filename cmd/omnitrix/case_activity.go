@@ -57,7 +57,7 @@ const activityQuery = `WITH target AS (
 		jsonb_build_object('artifact_id',f.id::text,'label',f.filename)
 	FROM target c JOIN omnitrix.case_artifacts f ON (f.tenant,f.case_id)=($1,c.id) AND $3
 	JOIN omnitrix.audit log ON log.tenant=$1 AND log.resource=f.id::text
-		AND log.action IN ('evidence.artifact_uploaded','evidence.artifact_released','evidence.artifact_integrity_failed')
+		AND log.action IN (` + artifactCustodyActions + `)
 	UNION ALL
 	SELECT 'closure:'||r.id::text,r.created_at,'closure_report_saved',r.author,
 		jsonb_build_object('label',r.disposition)
@@ -100,7 +100,7 @@ const activityQuery = `WITH target AS (
 	LEFT JOIN omnitrix.alerts a ON a.tenant=$1 AND a.id=c.alert_id AND ($3 OR $4) AND log.action='case.opened'
 	LEFT JOIN omnitrix.case_deliveries d ON d.tenant=$1 AND d.case_id=c.id AND d.kind='jira'
 		AND log.action='integration.jira_delivered' AND $5
-	WHERE log.action IN ('case.opened','case.updated','case.sla_escalated','case.alert_group_linked')
+	WHERE log.action IN ('case.opened','case.updated','case.sla_escalated','case.alert_group_linked','case.evidence_export_released')
 		OR ($5 AND log.action IN ('integration.slack_queued','integration.slack_retrying','integration.slack_delivered',
 			'integration.slack_failed','integration.jira_queued','integration.jira_retrying','integration.jira_delivered','integration.jira_failed','integration.jira_status_imported','integration.jira_status_exported','integration.jira_status_reconciled',
 			'integration.jira_comment_retrying','integration.jira_comment_delivered','integration.jira_comment_failed',

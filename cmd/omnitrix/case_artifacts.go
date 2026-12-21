@@ -238,6 +238,8 @@ func (s server) downloadCaseArtifact(w http.ResponseWriter, r *http.Request, p s
 	_, _ = w.Write(content)
 }
 
+const artifactCustodyActions = `'evidence.artifact_uploaded','evidence.artifact_released','evidence.artifact_integrity_failed','evidence.artifact_exported'`
+
 type artifactCustodyEntry struct {
 	ID     string    `json:"id"`
 	Action string    `json:"action"`
@@ -264,7 +266,7 @@ func (s server) listArtifactCustody(w http.ResponseWriter, r *http.Request, p se
 			return pgx.ErrNoRows
 		}
 		rows, err := tx.Query(ctx, `SELECT evidence_id::text,action,actor,created_at FROM omnitrix.audit
-			WHERE tenant=$1 AND resource=$2 AND action IN ('evidence.artifact_uploaded','evidence.artifact_released','evidence.artifact_integrity_failed')
+			WHERE tenant=$1 AND resource=$2 AND action IN (`+artifactCustodyActions+`)
 			AND ($3='' OR (created_at,evidence_id)<(
 				SELECT created_at,evidence_id FROM omnitrix.audit
 				WHERE tenant=$1 AND resource=$2 AND evidence_id=nullif($3,'')::uuid))

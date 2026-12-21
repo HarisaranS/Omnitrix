@@ -14,6 +14,7 @@ import (
 )
 
 const closureEvidenceLimit = 100
+const closureReportFields = "id::text,case_revision,created_at,author,disposition,report,evidence,evidence_limited"
 
 type closureFields struct {
 	Findings  string `json:"findings"`
@@ -38,6 +39,7 @@ type closureEvidence struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	Href  string `json:"href,omitempty"`
 }
 
 type closureReport struct {
@@ -66,7 +68,7 @@ func saveClosureReport(ctx context.Context, tx pgx.Tx, p session, caseID string,
 		SELECT kind,id,min(priority) AS priority FROM refs GROUP BY kind,id
 		ORDER BY min(priority),kind,id LIMIT $3
 	)
-	SELECT s.kind,s.id::text,coalesce(a.title,e.source_event_id,f.filename)
+	SELECT s.kind,s.id::text,coalesce(a.title,e.source_event_id,f.filename),''
 	FROM selected s
 	LEFT JOIN omnitrix.alerts a ON s.kind='alert' AND a.tenant=$1 AND a.id=s.id
 	LEFT JOIN omnitrix.events e ON s.kind='event' AND e.tenant=$1 AND e.id=s.id
@@ -118,7 +120,7 @@ func (s server) listClosureReports(w http.ResponseWriter, r *http.Request, p ses
 		if !exists {
 			return pgx.ErrNoRows
 		}
-		rows, err := tx.Query(ctx, `SELECT id::text,case_revision,created_at,author,disposition,report,evidence,evidence_limited
+		rows, err := tx.Query(ctx, `SELECT `+closureReportFields+`
 			FROM omnitrix.case_closure_reports WHERE tenant=$1 AND case_id=$2 AND ($3::int=0 OR case_revision<$3)
 			ORDER BY case_revision DESC LIMIT $4`, p.Tenant, caseID, before, limit+1)
 		if err != nil {
