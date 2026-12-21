@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { setTimeout } from "node:timers/promises";
+
+export async function testAliasSuggestions({ page, url, tenant, otherTenant, otherToken,
+  secret, providerTenant, suggestionCollectors, sendEndpoint }) {
+  const setup = "/setup/alias-suggestions";
+  const [identityA, identityB, deviceA, deviceB] = suggestionCollectors;
+  const observedActor = "observed-alias@example.test";
+  const observedDevice = "observed-alias-device";
+  const now = Date.now() - 5000;
+  function api(path, body, subject = "browser-analyst", workspace = tenant) {
+    return fetch(url + "/api/v1/tenants/" + workspace + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "X-Omnitrix-Proxy-Secret": secret, "X-Omnitrix-Subject": subject,
+        "X-Omnitrix-Request": "analyst-console", "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+  async function identity(credential, id, offset, status_id, actor = observedActor) {
+    const response = await fetch(url + "/api/v1/ingest/events", {
+      method: "POST", headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
+      body: JSON.stringify({ records: [{ id, event: { schema_version: "1.3.0", time: now + offset,
+        class_uid: 3002, activity_id: 1, status_id, actor } }] }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json())[0].status, "accepted");
+  }
+  async function device(credential, id, offset) {
+    const result = await sendEndpoint(id, providerTenant, id, now + offset, {
+      token: credential, finding: id, deviceIDs: [observedDevice], title: id,
+    });
+    assert.equal(result.status, "accepted");
+  }
+  async function draft(title, key, classUID, sources, statuses) {
+    const result = await api("/rules", { title, severity: "high", enabled: true, suppression_minutes: 0,
+      sequence: { correlation_key: key, window_minutes: 2, steps: sources.map((source, index) => ({
+        class_uid: classUID, source, count: 1, status_id: statuses?.[index],
+      })) } });
+    assert.equal(result.status, 201);
+    return (await result.json()).id;
+  }
+  async function drain() {
+    for (let i = 0; i < 60; i++) {
+      const response = await api("/operations");
+      assert.equal(response.status, 200);
+      if (!(await response.json()).pending) return;
+      await setTimeout(100);
+    }
+    assert.fail("Detection queue did not drain");
+  }
+
+  await identity(identityA.token, "suggest-identity-start", 100, 2);
+  await identity(identityB.token, "suggest-identity-trigger", 200, 1);
+  await identity(identityA.token, "suggest-foreign-one-side", 250, 2, "suggest-foreign-only");
+  await identity(otherToken, "suggest-foreign-other-side", 260, 1, "suggest-foreign-only");
+  await device(deviceA.token, "suggest-device-start", 300);
+  await device(deviceB.token, "suggest-device-trigger", 400);
+  await drain();
+
+  const identityRule = await draft("Approved observed identity sequence", "identity", 3002, [identityA.source, identityB.source], [2, 1]);
+  const deviceRule = await draft("Approved observed device sequence", "device", 2004, [deviceA.source, deviceB.source]);
+  const identityPath = "/rules/" + identityRule + "/versions/1";
+  const devicePath = "/rules/" + deviceRule + "/versions/1";
+  for (const path of [identityPath, devicePath]) {
+    const result = await api(path + "/dry-run", { hours: 1 });
+    assert.equal(result.status, 200);
+    assert.equal((await result.json()).matched, 0);
+  }
+  const before = await api(setup);
+  assert.equal(before.status, 200);
+  const suggestions = (await before.json()).items;
+  assert(!suggestions.some(({ evidence }) => evidence.some(({ alias }) => alias.actor === "suggest-foreign-only")));
+  const observed = suggestions.find(({ evidence }) => evidence[0].alias.actor === observedActor);
+  assert(observed);
+  const request = { entity_id: "observed-identity", evidence: observed.evidence.map(({ event_id, alias }) => ({ event_id, alias })) };
+  assert.equal((await api(setup, undefined, "browser-reviewer")).status, 403);
+  assert.equal((await api(setup + "/approve", request, "browser-reviewer")).status, 403);
+  assert.equal((await api(setup + "/approve", request, "foreign-only", otherTenant)).status, 409);
+  const forged = structuredClone(request);
+  for (const observation of forged.evidence) observation.alias.actor = "unobserved@example.test";
+  assert.equal((await api(setup + "/approve", forged)).status, 409);
+
+  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await page.getByRole("button", { name: "Entity aliases", exact: true }).click();
+  await page.getByText("Review alias suggestions", { exact: true }).click();
+  for (const [value, id, eventNames] of [
+    [observedActor, "observed-identity", ["suggest-identity-start", "suggest-identity-trigger"]],
+    [observedDevice, "observed-device", ["suggest-device-start", "suggest-device-trigger"]],
+  ]) {
+    const suggestion = page.getByRole("listitem", { name: "Suggestion for " + value, exact: true });
+    for (const name of eventNames) {
+      const link = suggestion.getByRole("link", { name, exact: true });
+      await link.waitFor();
+      const evidenceURL = new URL(await link.getAttribute("href"), url);
+      assert.equal(evidenceURL.searchParams.get("tenant"), tenant);
+      assert.equal(evidenceURL.searchParams.get("evidence"), "event");
+      const record = await api("/events/" + evidenceURL.searchParams.get("id"));
+      assert.equal(record.status, 200);
+      assert.equal((await record.json()).source_event_id, name);
+    }
+    await suggestion.getByRole("button", { name: "Review suggestion", exact: true }).click();
+    await suggestion.getByLabel("Entity ID").fill(id);
+    await suggestion.getByRole("button", { name: "Approve alias suggestion", exact: true }).click();
+    await page.getByText("Alias suggestion approved.", { exact: true }).waitFor();
+    await suggestion.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Edit " + id, exact: true }).waitFor();
+  }
+  assert.equal((await api(setup + "/approve", request)).status, 409);
+
+  for (const [path, trigger, earlier] of [
+    [identityPath, "suggest-identity-trigger", "suggest-identity-start"],
+    [devicePath, "suggest-device-trigger", "suggest-device-start"],
+  ]) {
+    const result = await api(path + "/dry-run", { hours: 1 });
+    assert.equal(result.status, 200);
+    const run = await result.json();
+    assert.equal(run.matched, 1);
+    assert.equal(run.examples[0].source_event_id, trigger);
+    assert.equal(run.examples[0].evidence[0].source_event_id, earlier);
+    assert.equal((await api(path + "/decision", { decision: "publish" }, "browser-reviewer")).status, 200);
+  }
+  await identity(identityA.token, "suggest-live-identity-start", 500, 2);
+  await identity(identityB.token, "suggest-live-identity-trigger", 600, 1);
+  await device(deviceA.token, "suggest-live-device-start", 700);
+  await device(deviceB.token, "suggest-live-device-trigger", 800);
+  await drain();
+
+  const list = await api("/alerts");
+  const alerts = (await list.json()).items;
+  for (const [rule, earlier, trigger] of [
+    [identityRule, "suggest-live-identity-start", "suggest-live-identity-trigger"],
+    [deviceRule, "suggest-live-device-start", "suggest-live-device-trigger"],
+  ]) {
+    const matches = alerts.filter((alert) => alert.rule_id === rule);
+    assert.equal(matches.length, 1);
+    await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "alert", id: matches[0].id }));
+    const evidence = page.getByRole("region", { name: "Matching event sequence", exact: true });
+    await evidence.getByRole("link", { name: trigger, exact: true }).waitFor();
+    assert.deepEqual(await evidence.getByRole("link").allTextContents(), [earlier, trigger]);
+    await page.getByRole("button", { name: "Open case", exact: true }).click();
+    await page.getByText("Activity timeline", { exact: true }).click();
+    await page.getByRole("region", { name: "Case activity timeline" }).getByRole("link", { name: earlier, exact: true }).click();
+    await page.getByRole("heading", { name: earlier, exact: true }).waitFor();
+  }
+  const report = await api("/compliance/reports", { framework: "iso27001", days: 1 });
+  assert.equal(report.status, 200);
+  const audited = (await report.json()).sections.flatMap((section) => section.evidence)
+    .filter((item) => item.label === "entity.alias_suggestion_approved");
+  assert.equal(audited.length, 2);
+  console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, admin approval, dry runs, audit, alert and case links");
+}

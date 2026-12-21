@@ -139,50 +139,11 @@ func (s server) changeWorkspaceAliases(w http.ResponseWriter, r *http.Request, p
 		}
 	}
 	ctx := r.Context()
-	configured := s.config.entities[p.Tenant]
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		if err := lockSetup(ctx, tx, p.Tenant); err != nil {
 			return err
 		}
-		items, err := readWorkspaceEntities(ctx, tx, p.Tenant)
-		if err != nil {
-			return err
-		}
-		var previous workspaceEntity
-		for _, item := range items {
-			if item.ID == input.ID {
-				previous = item
-				continue
-			}
-			if slices.ContainsFunc(item.Aliases, func(a entityAlias) bool { return seen[a] }) {
-				return errWorkspaceAliasConflict
-			}
-		}
-		if previous.Revision != strings.ToLower(input.Revision) || (previous.ID == "" && len(items) >= workspaceEntityLimit) ||
-			(!deleteEntity && conflictsWithConfig(input, configured, configuredEntities(configured))) {
-			return errWorkspaceAliasConflict
-		}
-		var action string
-		switch {
-		case deleteEntity:
-			action = "deleted"
-			_, err = tx.Exec(ctx, `DELETE FROM omnitrix.workspace_entities WHERE tenant=$1 AND id=$2`, p.Tenant, input.ID)
-		case previous.ID == "":
-			action = "created"
-			err = tx.QueryRow(ctx, `INSERT INTO omnitrix.workspace_entities (tenant,id,aliases)
-				VALUES ($1,$2,$3) RETURNING revision::text`, p.Tenant, input.ID, input.Aliases).Scan(&input.Revision)
-		default:
-			action = "updated"
-			err = tx.QueryRow(ctx, `UPDATE omnitrix.workspace_entities SET aliases=$3,revision=gen_random_uuid()
-				WHERE tenant=$1 AND id=$2 RETURNING revision::text`, p.Tenant, input.ID, input.Aliases).Scan(&input.Revision)
-		}
-		if err != nil {
-			return err
-		}
-		return auditRead(ctx, tx, p, "entity.aliases_"+action, input.ID, map[string]any{
-			"previous_revision": previous.Revision, "revision": input.Revision,
-			"previous_alias_count": len(previous.Aliases), "alias_count": len(input.Aliases),
-		})
+		return s.saveWorkspaceEntity(ctx, tx, p, &input, deleteEntity)
 	})
 	if errors.Is(err, errWorkspaceAliasConflict) {
 		problem(w, http.StatusConflict, "The entity or alias is already assigned, the workspace limit was reached, or this revision is stale. Check the alias list before retrying.")
@@ -197,4 +158,48 @@ func (s server) changeWorkspaceAliases(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	reply(w, http.StatusOK, input)
+}
+
+// The caller holds the workspace setup lock for validation and mutation.
+func (s server) saveWorkspaceEntity(ctx context.Context, tx pgx.Tx, p session, input *workspaceEntity, deleteEntity bool) error {
+	configured := s.config.entities[p.Tenant]
+	items, err := readWorkspaceEntities(ctx, tx, p.Tenant)
+	if err != nil {
+		return err
+	}
+	var previous workspaceEntity
+	for _, item := range items {
+		if item.ID == input.ID {
+			previous = item
+			continue
+		}
+		if slices.ContainsFunc(item.Aliases, func(a entityAlias) bool { return slices.Contains(input.Aliases, a) }) {
+			return errWorkspaceAliasConflict
+		}
+	}
+	if previous.Revision != strings.ToLower(input.Revision) || (previous.ID == "" && len(items) >= workspaceEntityLimit) ||
+		(!deleteEntity && conflictsWithConfig(*input, configured, configuredEntities(configured))) {
+		return errWorkspaceAliasConflict
+	}
+	var action string
+	switch {
+	case deleteEntity:
+		action = "deleted"
+		_, err = tx.Exec(ctx, `DELETE FROM omnitrix.workspace_entities WHERE tenant=$1 AND id=$2`, p.Tenant, input.ID)
+	case previous.ID == "":
+		action = "created"
+		err = tx.QueryRow(ctx, `INSERT INTO omnitrix.workspace_entities (tenant,id,aliases)
+			VALUES ($1,$2,$3) RETURNING revision::text`, p.Tenant, input.ID, input.Aliases).Scan(&input.Revision)
+	default:
+		action = "updated"
+		err = tx.QueryRow(ctx, `UPDATE omnitrix.workspace_entities SET aliases=$3,revision=gen_random_uuid()
+			WHERE tenant=$1 AND id=$2 RETURNING revision::text`, p.Tenant, input.ID, input.Aliases).Scan(&input.Revision)
+	}
+	if err != nil {
+		return err
+	}
+	return auditRead(ctx, tx, p, "entity.aliases_"+action, input.ID, map[string]any{
+		"previous_revision": previous.Revision, "revision": input.Revision,
+		"previous_alias_count": len(previous.Aliases), "alias_count": len(input.Aliases),
+	})
 }

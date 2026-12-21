@@ -442,7 +442,7 @@ function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
       <SetupConnectors tenant={tenant} path={path} connectors={data.connectors} changed={changed} />
       <button onClick={() => setStep("verify")}>Continue to verification</button>
     </>}
-    {data && step === "aliases" && <WorkspaceAliases key={tenant} path={path + "/aliases"} />}
+    {data && step === "aliases" && <WorkspaceAliases key={tenant} tenant={tenant} path={path} />}
     {data && step === "data" && <WorkspaceDataPolicy path={path + "/data-policy"} />}
     {data && step === "verify" &&
       <SetupVerify path={path} tenant={tenant} test={test} waiting={waiting} timedOut={timedOut}
@@ -454,11 +454,11 @@ type EntityAlias = { source: string; actor?: string; device_id?: string; provide
 type WorkspaceEntity = { id: string; aliases: EntityAlias[]; revision?: string; conflict?: boolean };
 type AliasEditorRow = EntityAlias & { key: number; kind: "identity" | "device" };
 
-function WorkspaceAliases({ path }: { path: string }) {
+function WorkspaceAliases({ path, tenant }: { path: string; tenant: string }) {
   const [refresh, setRefresh] = useState(0);
   const [editing, setEditing] = useState<WorkspaceEntity | null>(null);
   const [status, setStatus] = useState("");
-  const { data, error } = useRecord<{ items: WorkspaceEntity[] }>(path, refresh);
+  const { data, error } = useRecord<{ items: WorkspaceEntity[] }>(path + "/aliases", refresh);
   function changed(result: string) {
     setEditing(null);
     setStatus(result);
@@ -471,8 +471,9 @@ function WorkspaceAliases({ path }: { path: string }) {
     {!data && !error && <p role="status">Loading entity aliases…</p>}
     {status && <p role="status">{status}</p>}
     {data && !editing && <button onClick={() => { setStatus(""); setEditing({ id: "", aliases: [] }); }}>New entity</button>}
-    {editing && <EntityAliasForm key={editing.id} path={path} entity={editing} changed={changed}
+    {editing && <EntityAliasForm key={editing.id} path={path + "/aliases"} entity={editing} changed={changed}
       cancel={() => setEditing(null)} />}
+    <AliasSuggestions path={path + "/alias-suggestions"} tenant={tenant} refresh={refresh} applied={changed} />
     {data?.items.length === 0 && <p>No entities configured.</p>}
     {data && <ul className="entity-events" aria-label="Alias groups">
       {data.items.map((entity) => <li key={(entity.revision ? "workspace:" : "config:") + entity.id}>
@@ -488,6 +489,85 @@ function WorkspaceAliases({ path }: { path: string }) {
       </li>)}
     </ul>}
   </section>;
+}
+
+type AliasObservation = { alias: EntityAlias; event_id: string; source_event_id: string; time: number };
+type AliasSuggestion = { evidence: [AliasObservation, AliasObservation]; entity_id?: string; revision?: string };
+
+function AliasSuggestions({ path, tenant, refresh, applied }: {
+  path: string; tenant: string; refresh: number; applied: (status: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Review alias suggestions</summary>
+    {open && <AliasSuggestionList path={path} tenant={tenant} refresh={refresh} applied={applied} />}
+  </details>;
+}
+
+function AliasSuggestionList({ path, tenant, refresh, applied }: {
+  path: string; tenant: string; refresh: number; applied: (status: string) => void;
+}) {
+  const [reload, setReload] = useState(0);
+  const [reviewing, setReviewing] = useState("");
+  const { data, error } = useRecord<{ items: AliasSuggestion[] }>(path, refresh + reload);
+  return <section aria-label="Observed alias suggestions">
+    <p>Suggestions use matching values across collectors in recent events. Open both observations and verify they refer to the same entity before approving.</p>
+    <button onClick={() => { setReviewing(""); setReload((count) => count + 1); }}>Refresh suggestions</button>
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading alias suggestions…</p>}
+    {data?.items.length === 0 && <p>No alias suggestions in the recent event sample.</p>}
+    {data && <ul className="entity-events" aria-label="Suggested aliases">
+      {data.items.map((item) => {
+        const first = item.evidence[0];
+        const value = first.alias.actor ?? first.alias.device_id;
+        const key = JSON.stringify(item.evidence.map((entry) => [entry.event_id, entry.alias]));
+        return <li key={key} aria-label={"Suggestion for " + value}>
+          <strong>{first.alias.actor ? "Identity" : "Defender device"} · {value}</strong>
+          {first.alias.provider_tenant_id && <span>Microsoft tenant {first.alias.provider_tenant_id}</span>}
+          <ul>{item.evidence.map((observation) => <li key={observation.event_id}>
+            <a href={evidenceURL(tenant, "event", observation.event_id)} target="_blank" rel="noreferrer">
+              {observation.source_event_id}
+            </a>
+            {" · "}{observation.alias.source} · {formatDate(observation.time)}
+          </li>)}</ul>
+          {reviewing === key ? <AliasSuggestionApproval path={path} suggestion={item}
+            cancel={() => setReviewing("")} applied={() => { setReviewing(""); applied("Alias suggestion approved."); }} /> :
+            <button onClick={() => setReviewing(key)}>Review suggestion</button>}
+        </li>;
+      })}
+    </ul>}
+  </section>;
+}
+
+function AliasSuggestionApproval({ path, suggestion, cancel, applied }: {
+  path: string; suggestion: AliasSuggestion; cancel: () => void; applied: () => void;
+}) {
+  const [id, setID] = useState(suggestion.entity_id ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function approve(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api(path + "/approve", { method: "POST", body: JSON.stringify({
+        entity_id: id, revision: suggestion.revision,
+        evidence: suggestion.evidence.map(({ event_id, alias }) => ({ event_id, alias })),
+      }) });
+      applied();
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form className="notice search-form" onSubmit={approve}>
+    <label>Entity ID<input value={id} readOnly={!!suggestion.entity_id} maxLength={128} required
+      onChange={(event) => setID(event.target.value)} /></label>
+    <button disabled={busy}>Approve alias suggestion</button>
+    <button type="button" disabled={busy} onClick={cancel}>Cancel review</button>
+    {error && <p role="alert">{error}</p>}
+  </form>;
 }
 
 function EntityAliasForm({ path, entity, changed, cancel }: {

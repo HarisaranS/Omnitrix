@@ -29,3 +29,9 @@ You can also provision aliases through protected deployment configuration under 
 Map a device to an identity only when you can verify the association. Hostnames and display names are shown for context and are not used as join keys. The timeline evaluates all stable device IDs on a Defender alert; an event that matches multiple aliases appears once. A matched event does not expand the timeline into other entities.
 
 Without a verified mapping, the timeline shows exact same-source actor or Defender device ID matches. Defender matches also require the same Microsoft tenant. A Defender observation without a stable device ID remains available as alert evidence. Mappings apply at read time to retained events, including observations collected before this upgrade. Reads are audited and new Copilot summaries use the same correlation rules.
+
+### Review observed aliases
+
+Workspace administrators can open **Setup → Entity aliases → Review alias suggestions**. Omnitrix samples up to 2,000 recent retained events received in the past seven days and lists up to 50 suggestions. A pair must come from different collectors. Identity suggestions use the exact normalized actor. Defender suggestions use the exact device ID within the same Microsoft tenant. Matching text is a review signal. Open both evidence links and verify the association before approving.
+
+Approval creates a workspace entity or adds the unassigned alias to its existing editable group. Omnitrix rechecks the original observations, workspace, and current assignments at approval time. Deployment-configured groups and groups that already conflict are excluded. Successful approval records the evidence event IDs and entity revision in the audit log. Suggestions themselves do not change rule matches or investigation results.

@@ -12,6 +12,7 @@ import { testMISP } from "./misp.mjs";
 import { testSigninSequence } from "./signin-sequence.mjs";
 import { createWorkspaceAliasFixtures, verifyWorkspaceAliasEdits } from "./workspace-aliases.mjs";
 import { testSequenceAliases } from "./sequence-aliases.mjs";
+import { testAliasSuggestions } from "./alias-suggestions.mjs";
 import { testManagedSequence } from "./managed-sequence.mjs";
 import { testThreatIntelligence } from "./threat-intel.mjs";
 import { testInvestigationGraph } from "./investigation-graph.mjs";
@@ -42,6 +43,9 @@ const secret = randomBytes(32).toString("hex");
 const secondDefenderToken = randomBytes(32).toString("hex");
 const foreignDefenderToken = randomBytes(32).toString("hex");
 const providerTenant = "7ae06694-2d9f-4e85-9a77-56306ac1111d";
+const suggestionCollectors = ["suggest-identity-a", "suggest-identity-b", "suggest-device-a", "suggest-device-b"].map((source) => ({
+  source, token: randomBytes(32).toString("hex"),
+}));
 const config = join(temp, "config.json");
 
 let browser, app;
@@ -49,6 +53,10 @@ try {
   await writeFile(config, JSON.stringify({
     tenants: [tenant, otherTenant],
     collectors: [
+      ...suggestionCollectors.map(({ source, token: credential }) => ({
+        tenant, source, sha256: createHash("sha256").update(credential).digest("hex"),
+        ...(source.startsWith("suggest-device-") ? { defender_tenant_id: providerTenant } : {}),
+      })),
       { tenant, source: "browser-fixture", sha256: createHash("sha256").update(token).digest("hex") },
       { tenant, source: "entra", sha256: createHash("sha256").update(entraToken).digest("hex") },
       { tenant: otherTenant, source: "browser-fixture", sha256: createHash("sha256").update(otherBrowserToken).digest("hex") },
@@ -479,6 +487,8 @@ try {
   await testSequenceAliases({ page, reviewer, url, tenant, otherTenant, token, entraToken, secret,
     otherToken: otherBrowserToken, defenderToken, secondDefenderToken, sendEndpoint, providerTenant });
   await verifyWorkspaceAliasEdits(workspaceAliases);
+  await testAliasSuggestions({ page, url, tenant, otherTenant, otherToken: otherBrowserToken,
+    secret, providerTenant, suggestionCollectors, sendEndpoint });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {
