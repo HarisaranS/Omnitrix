@@ -382,9 +382,14 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 		var alertEvents, alertRules, alertTitles, alertSeverities []string
 		var alertVersions []int32
 		var candidates []iocCandidate
+		var signins []string
 		for _, event := range events {
 			ids = append(ids, event.id)
 			candidates = eventIOCs(candidates, event.id, event.event)
+			if event.event.ClassUID == 3002 && event.event.ActivityID != nil && *event.event.ActivityID == 1 &&
+				event.event.StatusID != nil && (*event.event.StatusID == 1 || *event.event.StatusID == 2) && strings.TrimSpace(event.event.Actor) != "" {
+				signins = append(signins, event.id)
+			}
 			for _, rule := range active {
 				if (rule.eventSource != "" && rule.eventSource != event.source) || !rule.matches(event.event) {
 					continue
@@ -423,6 +428,9 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 		if len(candidates) != 0 {
 			batch.Queue(matchIndicatorsSQL, tenant, candidates, iocRuleID)
 		}
+		if len(signins) != 0 {
+			batch.Queue(signinSequenceSQL, tenant, signins, signinSequenceRuleID)
+		}
 		batch.Queue(`UPDATE omnitrix.events SET processed_at = clock_timestamp()
 			WHERE tenant = $1 AND id = ANY($2::uuid[])`, tenant, ids)
 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -448,7 +456,8 @@ type alertRow struct {
 }
 
 type alertDetail struct {
-	IOCMatches []iocMatch `json:"ioc_matches,omitempty"`
+	SequenceEvents []sequenceEvent `json:"sequence_events,omitempty"`
+	IOCMatches     []iocMatch      `json:"ioc_matches,omitempty"`
 	alertRow
 	EventID    string          `json:"event_id"`
 	Source     string          `json:"source"`

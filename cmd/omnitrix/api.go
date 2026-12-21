@@ -436,6 +436,18 @@ func (s server) alert(w http.ResponseWriter, r *http.Request, p session) {
 		if !p.permits(casesRead) {
 			item.CaseID = nil
 		}
+		if item.RuleID == signinSequenceRuleID {
+			rows, err := tx.Query(ctx, `SELECT e.id::text,e.source_event_id,(e.normalized->>'time')::bigint
+				FROM omnitrix.alert_sequence_events m JOIN omnitrix.events e ON (e.tenant,e.id)=(m.tenant,m.event_id)
+				WHERE m.tenant=$1 AND m.alert_id=$2 ORDER BY 3,e.id`, p.Tenant, item.ID)
+			if err != nil {
+				return err
+			}
+			item.SequenceEvents, err = pgx.CollectRows(rows, pgx.RowToStructByPos[sequenceEvent])
+			if err != nil {
+				return err
+			}
+		}
 		item.Raw = string(raw)
 		item.IOCMatches, err = readIOCMatches(ctx, tx, p.Tenant, []string{item.EventID}, 96)
 		if err != nil {

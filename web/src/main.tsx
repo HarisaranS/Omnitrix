@@ -29,7 +29,7 @@ type EventRecord = {
 type IOCMatch = {
   kind: string; value: string; feed: string; confidence: number; fields: string[]; matched_at: string;
 };
-type Evidence = Alert & Omit<EventRecord, "id"> & { event_id: string; ioc_matches?: IOCMatch[] };
+type Evidence = Alert & Omit<EventRecord, "id"> & { event_id: string; ioc_matches?: IOCMatch[]; sequence_events?: { id: string; source_event_id: string; time: number }[] };
 type Investigation = {
   actor?: string;
   entity_id?: string;
@@ -2037,6 +2037,17 @@ function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
           <span>{match.fields.join(", ")} · {formatDate(match.matched_at)}</span>
         </li>)}</ul>
       </section>}
+      {!!data.sequence_events?.length && <section aria-label="Matching sign-in sequence">
+        <h3>Matching sign-in sequence</h3>
+        <ol className="entity-events">
+          {data.sequence_events.map((item) => <li key={item.id}>
+            <a href={evidenceURL(tenant, "event", item.id)}>{item.source_event_id}</a>
+            <span>Failed sign-in · {formatDate(item.time)}</span>
+          </li>)}
+          <li><a href={evidenceURL(tenant, "event", data.event_id)}>{data.source_event_id}</a>
+            <span>Successful sign-in · {formatDate(data.event.time)}</span></li>
+        </ol>
+      </section>}
       <button onClick={() => showEvent(data.event_id)}>{data.event.firewall ? "Open firewall event" : "Open source event"}</button>
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
@@ -2299,7 +2310,7 @@ type CaseActivityEntry = {
 
 const caseActivityLabels: Record<string, string> = {
   "case.opened": "Case opened", "case.updated": "Disposition updated", "case.alert_group_linked": "Alert group linked", "case.sla_escalated": "SLA escalated",
-  note: "Analyst note", disposition_note: "Disposition note", alert_linked: "Alert linked", event_linked: "Evidence linked",
+  sequence_evidence: "Matching failed sign-in", sequence_success: "Matching successful sign-in", note: "Analyst note", disposition_note: "Disposition note", alert_linked: "Alert linked", event_linked: "Evidence linked",
   assignment_added: "Case assigned", assignment_cleared: "Assignment cleared", handoff: "Analyst handoff",
   "response.requested": "Playbook requested", "response.approved": "Playbook approved",
   "response.executed": "Playbook executed", "response.rejected": "Playbook rejected",

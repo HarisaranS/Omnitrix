@@ -16,3 +16,9 @@ Definitions are immutable after a draft is saved. Reviewers can reject a draft t
 ## Suppression
 
 Set the interval to 1–1,440 minutes to allow one alert for each exact source and actor per rule version in each fixed UTC interval. Intervals are calculated from Unix epoch boundaries using the worker transaction time. Alerts near opposite sides of a boundary can occur close together. Events with missing actors remain individually alertable. Suppression affects alert creation while retaining the underlying events for search and investigations. Set the interval to 0 to disable suppression.
+
+## Repeated failed sign-ins followed by success
+
+Apply [migration 028](../db/028_signin_sequence.sql) outside an enclosing transaction before starting the upgraded workers. The built-in rule raises a high-severity alert when five failed OCSF logons precede a successful logon for the same exact actor and collector in a workspace. It uses event time and a ten-minute lookback. A prior success resets the sequence, and failures with the same timestamp as the triggering success are excluded.
+
+A late failure can complete a sequence while its matching events remain in the active store. The worker creates one alert per triggering success and preserves the five failures that caused it to fire. Later arrivals leave existing evidence links intact. The alert shows all six events, and the case activity timeline links to the evidence. Retention preserves events linked to the alert.

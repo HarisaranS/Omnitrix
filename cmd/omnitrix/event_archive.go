@@ -200,6 +200,7 @@ func archiveExpired(ctx context.Context, tx pgx.Tx, storage *eventArchive, tenan
 		AND candidate.received_at < statement_timestamp() - $2::integer * interval '24 hours'
 		AND NOT EXISTS (SELECT FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=candidate.id)
 		AND NOT EXISTS (SELECT FROM omnitrix.case_activity c WHERE c.tenant=$1 AND c.event_id=candidate.id)
+		AND NOT EXISTS (SELECT FROM omnitrix.alert_sequence_events m WHERE m.tenant=$1 AND m.event_id=candidate.id)
 		ORDER BY candidate.received_at,candidate.id LIMIT $3 FOR UPDATE OF candidate SKIP LOCKED`, tenant, days, archiveBatch)
 	if err != nil {
 		return 0, err

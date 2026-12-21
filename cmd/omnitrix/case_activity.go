@@ -34,7 +34,7 @@ type activityDetail struct {
 	IssueURL      *string `json:"issue_url,omitempty"`
 }
 
-var activityKey = regexp.MustCompile(`^(?:(?:audit|entry):[a-f0-9-]{36}|owner:[0-9]{10}|legacy:note)$`)
+var activityKey = regexp.MustCompile(`^(?:(?:audit|entry|sequence):[a-f0-9-]{36}|owner:[0-9]{10}|legacy:note)$`)
 
 // Read only the public columns of audit. Notes and evidence details come from
 // explicitly scoped case records, never from the unredacted audit JSON.
@@ -49,6 +49,23 @@ const activityQuery = `WITH target AS (
 	LEFT JOIN omnitrix.events e ON e.tenant=$1 AND e.id=x.event_id AND $3
 	WHERE (x.alert_id IS NULL OR $4) AND (x.event_id IS NULL OR $3)
 		AND (x.kind NOT IN ('jira_comment_in','jira_comment_out') OR $5)
+	UNION ALL
+	SELECT 'sequence:'||m.id::text,a.created_at,m.kind,NULL::text,
+		jsonb_build_object('event_id',e.id::text,'label',e.source_event_id)
+	FROM target c JOIN omnitrix.alerts a ON a.tenant=$1 AND (
+		a.id=c.alert_id OR a.triage_case_id=c.id OR EXISTS (
+			SELECT FROM omnitrix.case_activity x WHERE x.tenant=$1 AND x.case_id=c.id AND x.alert_id=a.id
+		))
+	CROSS JOIN LATERAL (
+		SELECT m.id,m.event_id,'sequence_evidence' AS kind FROM omnitrix.alert_sequence_events m
+		WHERE (m.tenant,m.alert_id)=(a.tenant,a.id)
+		UNION ALL
+		SELECT a.id,a.event_id,'sequence_success' WHERE a.id<>c.alert_id AND EXISTS (
+			SELECT FROM omnitrix.alert_sequence_events m WHERE (m.tenant,m.alert_id)=(a.tenant,a.id)
+		)
+	) m
+	JOIN omnitrix.events e ON e.tenant=$1 AND e.id=m.event_id
+	WHERE $3 AND $4
 	UNION ALL
 	SELECT 'owner:'||lpad(h.revision::text,10,'0'),h.created_at,
 		CASE WHEN h.new_owner IS NULL THEN 'assignment_cleared'
