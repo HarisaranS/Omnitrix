@@ -59,16 +59,18 @@ func saveClosureReport(ctx context.Context, tx pgx.Tx, p session, caseID string,
 	), linked AS (`+caseEvidenceLinksSQL+`), refs AS (
 		SELECT 'alert' AS kind,id,0 AS priority FROM opening
 		UNION ALL SELECT 'event',event_id,1 FROM opening
-		UNION ALL SELECT 'alert',alert_id,2 FROM linked WHERE alert_id IS NOT NULL
-		UNION ALL SELECT 'event',event_id,3 FROM linked WHERE event_id IS NOT NULL
+		UNION ALL SELECT 'artifact',id,2 FROM omnitrix.case_artifacts WHERE tenant=$1 AND case_id=$2
+		UNION ALL SELECT 'alert',alert_id,3 FROM linked WHERE alert_id IS NOT NULL
+		UNION ALL SELECT 'event',event_id,4 FROM linked WHERE event_id IS NOT NULL
 	), selected AS (
 		SELECT kind,id,min(priority) AS priority FROM refs GROUP BY kind,id
 		ORDER BY min(priority),kind,id LIMIT $3
 	)
-	SELECT s.kind,s.id::text,coalesce(a.title,e.source_event_id)
+	SELECT s.kind,s.id::text,coalesce(a.title,e.source_event_id,f.filename)
 	FROM selected s
 	LEFT JOIN omnitrix.alerts a ON s.kind='alert' AND a.tenant=$1 AND a.id=s.id
 	LEFT JOIN omnitrix.events e ON s.kind='event' AND e.tenant=$1 AND e.id=s.id
+	LEFT JOIN omnitrix.case_artifacts f ON s.kind='artifact' AND f.tenant=$1 AND f.case_id=$2 AND f.id=s.id
 	ORDER BY s.priority,s.kind,s.id`, p.Tenant, caseID, closureEvidenceLimit+1)
 	if err != nil {
 		return err
@@ -133,7 +135,7 @@ func (s server) listClosureReports(w http.ResponseWriter, r *http.Request, p ses
 		for i := range result.Items {
 			item := &result.Items[i]
 			item.Evidence = slices.DeleteFunc(item.Evidence, func(ref closureEvidence) bool {
-				return (ref.Kind == "alert" && !p.permits(alertsRead)) || (ref.Kind == "event" && !p.permits(eventsRead))
+				return (ref.Kind == "alert" && !p.permits(alertsRead)) || ((ref.Kind == "event" || ref.Kind == "artifact") && !p.permits(eventsRead))
 			})
 			if !p.permits(alertsRead) || !p.permits(eventsRead) {
 				item.Limited = false

@@ -22,6 +22,7 @@ type caseActivityEntry struct {
 }
 
 type activityDetail struct {
+	ArtifactID    *string `json:"artifact_id,omitempty"`
 	TaskTitle     *string `json:"task_title,omitempty"`
 	TaskOwner     *string `json:"task_owner,omitempty"`
 	Note          *string `json:"note,omitempty"`
@@ -51,6 +52,12 @@ const activityQuery = `WITH target AS (
 	LEFT JOIN omnitrix.events e ON e.tenant=$1 AND e.id=x.event_id AND $3
 	WHERE (x.alert_id IS NULL OR $4) AND (x.event_id IS NULL OR $3)
 		AND (x.kind NOT IN ('jira_comment_in','jira_comment_out') OR $5)
+	UNION ALL
+	SELECT 'audit:'||log.evidence_id::text,log.created_at,log.action,log.actor,
+		jsonb_build_object('artifact_id',f.id::text,'label',f.filename)
+	FROM target c JOIN omnitrix.case_artifacts f ON (f.tenant,f.case_id)=($1,c.id) AND $3
+	JOIN omnitrix.audit log ON log.tenant=$1 AND log.resource=f.id::text
+		AND log.action IN ('evidence.artifact_uploaded','evidence.artifact_released','evidence.artifact_integrity_failed')
 	UNION ALL
 	SELECT 'closure:'||r.id::text,r.created_at,'closure_report_saved',r.author,
 		jsonb_build_object('label',r.disposition)

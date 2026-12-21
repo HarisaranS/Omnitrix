@@ -385,6 +385,6 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   await page.getByText(/matched a detection sequence linked to this case/).waitFor();
   await page.getByRole("button", { name: "reopened-live-identity-start", exact: true }).waitFor();
 
-  await testCaseTasks({ page, api, url, tenant, otherTenant, caseID });
+  await testCaseTasks({ page, api, url, tenant, otherTenant, caseID, secret });
   console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, durable rejection, audited reopening, impact preview gains and losses, approval-gated dry runs, rollback, and retained case evidence");
 }

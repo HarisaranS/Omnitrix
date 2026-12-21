@@ -2736,7 +2736,7 @@ type CaseActivityEntry = {
   created_at: string;
   actor?: string;
   detail: {
-    note?: string; label?: string; task_title?: string; task_owner?: string; event_id?: string; alert_id?: string; previous_owner?: string;
+    note?: string; label?: string; artifact_id?: string; task_title?: string; task_owner?: string; event_id?: string; alert_id?: string; previous_owner?: string;
     new_owner?: string; playbook?: string; run_id?: string; issue_key?: string; issue_url?: string;
   };
 };
@@ -2745,6 +2745,9 @@ const caseActivityLabels: Record<string, string> = {
   "case.opened": "Case opened", "case.updated": "Disposition updated", "case.alert_group_linked": "Alert group linked", "case.sla_escalated": "SLA escalated",
   sequence_evidence: "Matching sequence event", sequence_success: "Triggering sequence event", note: "Analyst note", disposition_note: "Disposition note", alert_linked: "Alert linked", event_linked: "Evidence linked",
   closure_report_saved: "Closure report filed",
+  "evidence.artifact_uploaded": "Forensic evidence uploaded",
+  "evidence.artifact_released": "Verified evidence released",
+  "evidence.artifact_integrity_failed": "Evidence integrity verification failed",
   task_added: "Task added", task_updated: "Task updated", task_completed: "Task completed", task_reopened: "Task reopened",
   assignment_added: "Case assigned", assignment_cleared: "Assignment cleared", handoff: "Analyst handoff",
   "response.requested": "Playbook requested", "response.approved": "Playbook approved",
@@ -2771,12 +2774,12 @@ function CaseActivityTimeline({ path, membership, refresh, writable, changed }: 
   const [open, setOpen] = useState(false);
   return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Activity timeline</summary>
-    {open && <CaseActivityFeed path={path + "/timeline"} membership={membership} refresh={refresh} writable={writable} changed={changed} />}
+    {open && <CaseActivityFeed path={path + "/timeline"} casePath={path} membership={membership} refresh={refresh} writable={writable} changed={changed} />}
   </details>;
 }
 
-function CaseActivityFeed({ path, membership, refresh, writable, changed }: {
-  path: string; membership: Membership; refresh: number; writable: boolean; changed: () => void;
+function CaseActivityFeed({ path, casePath, membership, refresh, writable, changed }: {
+  path: string; casePath: string; membership: Membership; refresh: number; writable: boolean; changed: () => void;
 }) {
   const { current, error, loading, loadMore } = usePage<CaseActivityEntry>(path, refresh);
   return <section aria-label="Case activity timeline">
@@ -2801,6 +2804,7 @@ function CaseActivityFeed({ path, membership, refresh, writable, changed }: {
           {detail.event_id && <a href={evidenceURL(membership.tenant, "event", detail.event_id)}>
             {item.kind === "case.opened" ? "Original event" : detail.label || "Linked event"}
           </a>}
+          {detail.artifact_id && <a href={artifactDownload(casePath, detail.artifact_id)}>{detail.label || "Download evidence"}</a>}
           {detail.issue_url && <a href={detail.issue_url} target="_blank" rel="noreferrer">{detail.issue_key}</a>}
         </li>;
       })}
@@ -2974,21 +2978,21 @@ const closureFieldLabels: Record<keyof CaseClosureFields, string> = {
 
 type CaseClosureReport = {
   id: string; case_revision: number; created_at: string; author: string; disposition: CaseStatus;
-  report: Partial<CaseClosureFields>; evidence: { id: string; kind: "alert" | "event"; label: string }[]; evidence_limited: boolean;
+  report: Partial<CaseClosureFields>; evidence: { id: string; kind: "alert" | "event" | "artifact"; label: string }[]; evidence_limited: boolean;
 };
 
 function CaseClosureReports({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
   const [open, setOpen] = useState(false);
   return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Closure reports</summary>
-    {open && <ClosureReportHistory path={path + "/closure-reports"} tenant={tenant} refresh={refresh} />}
+    {open && <ClosureReportHistory path={path} tenant={tenant} refresh={refresh} />}
   </details>;
 }
 
 function ClosureReportHistory({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
   const [before, setBefore] = useState<number>();
   const { data, error } = useRecord<{ items: CaseClosureReport[]; next?: number }>(
-    path + (before ? "?before=" + before : ""), refresh);
+    path + "/closure-reports" + (before ? "?before=" + before : ""), refresh);
   return <section aria-label="Case closure reports">
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading closure reports…</p>}
@@ -3001,7 +3005,8 @@ function ClosureReportHistory({ path, tenant, refresh }: { path: string; tenant:
       ))}</dl>
       {!!item.evidence.length && <ul className="entity-events" aria-label="Closure evidence">
         {item.evidence.map((ref) => <li key={ref.kind + ":" + ref.id}>
-          <a href={evidenceURL(tenant, ref.kind, ref.id)}>{ref.label}</a><span>{ref.kind}</span>
+          <a href={ref.kind === "artifact" ? artifactDownload(path, ref.id) : evidenceURL(tenant, ref.kind, ref.id)}>{ref.label}</a>
+          <span>{ref.kind === "artifact" ? "Forensic file" : ref.kind}</span>
         </li>)}
       </ul>}
       {item.evidence_limited && <p>Showing the first 100 evidence links. Open the case timeline for more.</p>}
@@ -3009,6 +3014,129 @@ function ClosureReportHistory({ path, tenant, refresh }: { path: string; tenant:
     {before && <button onClick={() => setBefore(undefined)}>Latest closure reports</button>}
     {data?.next && <button onClick={() => setBefore(data.next)}>Older closure reports</button>}
   </section>;
+}
+
+type CaseArtifact = {
+  id: string; filename: string; acquisition_note: string; sha256: string; bytes: number; uploaded_by: string; created_at: string;
+};
+type ArtifactCustodyEntry = { id: string; action: string; actor: string; created_at: string };
+
+function artifactDownload(casePath: string, id: string) {
+  return "/api/v1/" + casePath + "/artifacts/" + encodeURIComponent(id) + "/download";
+}
+
+function CaseArtifactPanel({ path, refresh, writable, changed }: {
+  path: string; refresh: number; writable: boolean; changed: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Forensic evidence</summary>
+    {open && <CaseArtifactList path={path} refresh={refresh} writable={writable} changed={changed} />}
+  </details>;
+}
+
+function CaseArtifactList({ path, refresh, writable, changed }: {
+  path: string; refresh: number; writable: boolean; changed: () => void;
+}) {
+  const { data, error } = useRecord<{ items: CaseArtifact[] }>(path + "/artifacts", refresh);
+  const [custody, setCustody] = useState("");
+  const [custodyRefresh, setCustodyRefresh] = useState(0);
+  return <section aria-label="Case forensic evidence">
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading forensic evidence…</p>}
+    {writable && data && <CaseArtifactUpload path={path + "/artifacts"} saved={changed} />}
+    {data?.items.length === 0 && <p>No forensic evidence uploaded.</p>}
+    {data && <ul className="entity-events" aria-label="Forensic files">
+      {data.items.map((item) => <li key={item.id}>
+        <a href={artifactDownload(path, item.id)}>{item.filename}</a>
+        <span>{item.bytes.toLocaleString()} bytes · {item.uploaded_by} · {formatDate(item.created_at)}</span>
+        <code style={{ overflowWrap: "anywhere" }}>SHA-256 {item.sha256}</code>
+        {item.acquisition_note && <p className="activity-note">{item.acquisition_note}</p>}
+        <button aria-expanded={custody === item.id} onClick={() => setCustody(custody === item.id ? "" : item.id)}>
+          Custody history for {item.filename}
+        </button>
+        {custody === item.id && <>
+          <button onClick={() => setCustodyRefresh((value) => value + 1)}>Refresh custody</button>
+          <CaseArtifactCustody path={path + "/artifacts/" + item.id + "/custody"} refresh={custodyRefresh} />
+        </>}
+      </li>)}
+    </ul>}
+  </section>;
+}
+
+function CaseArtifactCustody({ path, refresh }: { path: string; refresh: number }) {
+  const [before, setBefore] = useState("");
+  const { data, error } = useRecord<{ items: ArtifactCustodyEntry[]; next?: string }>(
+    path + (before ? "?before=" + encodeURIComponent(before) : ""), refresh);
+  return <section aria-label="Forensic chain of custody">
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading custody history…</p>}
+    {data && <ol>{data.items.map((entry) => <li key={entry.id}>
+      {caseActivityLabels[entry.action]} · {entry.actor} · {formatDate(entry.created_at)}
+    </li>)}</ol>}
+    {before && <button onClick={() => setBefore("")}>Latest custody entries</button>}
+    {data?.next && <button onClick={() => setBefore(data.next!)}>Older custody entries</button>}
+  </section>;
+}
+
+function CaseArtifactUpload({ path, saved }: { path: string; saved: () => void }) {
+  const [file, setFile] = useState<File>();
+  const [note, setNote] = useState("");
+  const [uploadID, setUploadID] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+
+  async function upload(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!file) return;
+    const form = event.currentTarget;
+    if (!file.size || file.size > 4 * 1024 * 1024) {
+      setError("Choose a file between 1 byte and 4 MiB.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      const response = await fetch("/api/v1/" + path + "/" + uploadID, {
+        method: "PUT", credentials: "same-origin", body: file,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Omnitrix-Request": "analyst-console",
+          "X-Omnitrix-Evidence-Name": encodeURIComponent(file.name),
+          "X-Omnitrix-Evidence-Note": encodeURIComponent(note),
+          "X-Omnitrix-Evidence-SHA256": hash,
+        },
+      });
+      if (!response.ok) {
+        const issue = await response.json().catch(() => undefined);
+        throw new Error(issue?.error ?? "The evidence upload failed.");
+      }
+      form.reset();
+      setFile(undefined);
+      setNote("");
+      setStatus("Evidence uploaded and verified.");
+      saved();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form className="notice search-form" onSubmit={upload}>
+    <label>Evidence file<input type="file" required disabled={busy} onChange={(event) => {
+      setFile(event.target.files?.[0]); setUploadID(crypto.randomUUID()); setError(""); setStatus("");
+    }} /></label>
+    <label>Acquisition note<textarea maxLength={1000} disabled={busy} value={note}
+      onChange={(event) => setNote(event.target.value)} /></label>
+    <p className="muted">Up to 4 MiB per file. Files download as attachments.</p>
+    <button disabled={busy || !file}>{busy ? "Uploading…" : "Upload evidence"}</button>
+    {status && <p role="status">{status}</p>}
+    {error && <p role="alert">{error}</p>}
+  </form>;
 }
 
 function CaseDetail({ path, base, refresh, writable, saved, showAlert, membership, showEvent }: {
@@ -3028,6 +3156,8 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
       {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
         <dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl>
       )}
+      {membership.scopes.includes("events:read") && <CaseArtifactPanel key={"artifact:" + data.id}
+        path={path} refresh={refresh} writable={writable} changed={saved} />}
       <CaseClosureReports key={"closure:" + data.id} path={path} tenant={membership.tenant} refresh={refresh} />
       <CaseChecklist key={data.id} path={path} base={base} refresh={refresh} writable={writable}
         canAssign={membership.scopes.includes("cases:coordinate")} changed={saved} />

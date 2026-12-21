@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 
-export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseID }) {
+export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseID, secret }) {
   const casePath = "/cases/" + caseID;
   const tasksPath = casePath + "/tasks";
   const title = "Validate the matching sign-in records";
@@ -39,6 +41,49 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   await updated.getByRole("button", { name: "Complete task", exact: true }).click();
   await updated.getByText("Completed · browser-analyst", { exact: true }).waitFor();
 
+  const filename = "authentication evidence.json";
+  const content = Buffer.from('{"sample":"forensic fixture"}\n');
+  const digest = createHash("sha256").update(content).digest("hex");
+  const uploadHeaders = {
+    "Content-Type": "application/octet-stream", "X-Omnitrix-Request": "analyst-console",
+    "X-Omnitrix-Proxy-Secret": secret, "X-Omnitrix-Subject": "browser-analyst",
+    "X-Omnitrix-Evidence-Name": encodeURIComponent(filename),
+  };
+  const caseAPI = url + "/api/v1/tenants/" + tenant + casePath;
+  const mismatch = await fetch(caseAPI + "/artifacts/" + randomUUID(), { method: "PUT", body: content,
+    headers: { ...uploadHeaders, "X-Omnitrix-Evidence-SHA256": "0".repeat(64) } });
+  assert.equal(mismatch.status, 400);
+
+  await page.getByText("Forensic evidence", { exact: true }).click();
+  const artifacts = page.getByRole("region", { name: "Case forensic evidence", exact: true });
+  await artifacts.getByLabel("Evidence file", { exact: true }).setInputFiles({ name: filename, mimeType: "application/json", buffer: content });
+  await artifacts.getByLabel("Acquisition note", { exact: true }).fill("Collected from the test identity gateway.");
+  await artifacts.getByRole("button", { name: "Upload evidence", exact: true }).click();
+  await artifacts.getByText("Evidence uploaded and verified.", { exact: true }).waitFor();
+  await artifacts.getByText("SHA-256 " + digest, { exact: true }).waitFor();
+  const listed = await api(casePath + "/artifacts");
+  const [artifact] = (await listed.json()).items;
+  assert.equal(artifact.sha256, digest);
+  assert.equal(artifact.bytes, content.length);
+  const artifactPath = casePath + "/artifacts/" + artifact.id;
+  const replay = await fetch(caseAPI + "/artifacts/" + artifact.id, { method: "PUT", body: content,
+    headers: { ...uploadHeaders, "X-Omnitrix-Evidence-SHA256": digest,
+      "X-Omnitrix-Evidence-Note": encodeURIComponent(artifact.acquisition_note) } });
+  assert.equal(replay.status, 200);
+  assert.equal((await api(artifactPath + "/download", undefined, "foreign-only", otherTenant)).status, 404);
+  const verified = await api(artifactPath + "/download");
+  assert.equal(verified.status, 200);
+  assert.match(verified.headers.get("content-disposition"), /^attachment/);
+  assert.equal(verified.headers.get("content-type"), "application/octet-stream");
+  assert.equal(verified.headers.get("x-omnitrix-evidence-sha256"), digest);
+  assert.deepEqual(Buffer.from(await verified.arrayBuffer()), content);
+  await artifacts.getByRole("button", { name: "Custody history for " + filename, exact: true }).click();
+  const custody = artifacts.getByRole("region", { name: "Forensic chain of custody", exact: true });
+  await custody.getByText(/Forensic evidence uploaded.*user:browser-analyst/).waitFor();
+  await custody.getByText(/Verified evidence released.*user:browser-analyst/).waitFor();
+  const initialCustody = (await (await api(artifactPath + "/custody")).json()).items;
+  assert.equal(initialCustody.filter(({ action }) => action === "evidence.artifact_uploaded").length, 1);
+
   const caseBefore = await api(casePath);
   const before = await caseBefore.json();
   const fields = { findings: "The original sign-ins match a verified maintenance window.",
@@ -65,10 +110,16 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   const links = history.getByRole("list", { name: "Closure evidence", exact: true });
   await links.getByRole("link", { name: "reopened-live-identity-start", exact: true }).waitFor();
   await links.getByRole("link", { name: "reopened-live-identity-trigger", exact: true }).waitFor();
+  const fromClosure = page.waitForEvent("download");
+  await links.getByRole("link", { name: filename, exact: true }).click();
+  const downloaded = await fromClosure;
+  assert.equal(downloaded.suggestedFilename(), filename);
+  assert.deepEqual(await readFile(await downloaded.path()), content);
   const saved = (await (await api(casePath + "/closure-reports")).json()).items[0];
   assert.equal(saved.disposition, "benign");
   assert.deepEqual(saved.report, fields);
   assert.equal(saved.evidence.filter(({ kind }) => kind === "alert").length, 1);
+  assert(saved.evidence.some(({ kind, id }) => kind === "artifact" && id === artifact.id));
   assert.equal((await api(casePath + "/closure-reports", undefined, "foreign-only", otherTenant)).status, 404);
   const staleClosure = await api(casePath, { status: "benign", note: "Stale closure", revision: before.revision,
     closure_report: fields }, "browser-analyst", tenant, "PATCH");
@@ -97,5 +148,6 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);
   assert(audit.some(({ label }) => label === "case.task_completed"));
   assert(audit.some(({ label }) => label === "case.closure_report_saved"));
-  console.log("Case tasks passed: assignment and handoff, completion and reopening, structured closure, retained evidence, workspace access, and compliance audit");
+  assert(audit.some(({ label }) => label === "evidence.artifact_released"));
+  console.log("Case tasks passed: assignment and handoff, completion and reopening, verified forensic upload and download, custody history, structured closure and retained evidence");
 }

@@ -19,3 +19,11 @@ The checklist tracks investigative work independently of disposition. The case t
 Apply [migration 035](../db/035_case_closure_reports.sql). Select a resolved disposition and enable **File a closure report**. Enter findings and actions taken, with optional impact, root cause, and follow-up. The disposition and report save together. Omnitrix snapshots up to 100 existing case evidence links, including the opening alert, triggering event, explicit links, and sequence events. Readers see only links permitted by their workspace scopes.
 
 Open **Closure reports** to review the filed revisions. Reopening or closing a case again preserves previous reports and their event links. Each filing also appears in the case timeline and compliance audit evidence. Existing case disposition clients and Jira sync can continue to update state through their current workflows.
+
+## Forensic evidence
+
+Apply [migration 036](../db/036_case_artifacts.sql). From **Forensic evidence** on a case, upload a file and optionally record where and how it was acquired. The browser sends a SHA-256 checksum and the server checks it before committing the file. The file, checksum, size, uploader, timestamp, and acquisition note are retained in PostgreSQL with tenant row isolation. The application database role can insert and read artifacts. Files are immutable through the application.
+
+Case and event read scopes are required to access evidence. Uploads also require case write access. Each file is limited to 4 MiB, each case to 32 files, and the workspace to 64 MiB of artifacts. The API accepts raw bytes with a filename and checksum in the evidence headers. Use a stable upload UUID when retrying. Store PostgreSQL on encrypted volumes and use the encrypted backup workflow for artifact contents as well as case records.
+
+Downloads are verified against the stored digest and served as attachments. **Custody history** records uploads, verified releases, and failed integrity checks with the actor and time. A release records that the server verified the bytes before sending them. The audit archive can retain those records externally when configured. New closure reports include evidence uploaded before filing. Existing report revisions preserve their original links.
