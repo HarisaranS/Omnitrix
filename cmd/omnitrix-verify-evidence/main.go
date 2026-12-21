@@ -12,13 +12,6 @@ import (
 	"github.com/HarisaranS/Omnitrix/internal/evidencebundle"
 )
 
-type verificationReceipt struct {
-	ExportID             *string `json:"export_id"`
-	AuditorPackageSHA256 *string `json:"auditor_package_sha256"`
-	SigningKeyID         *string `json:"signing_key_id"`
-	Result               string  `json:"result"`
-}
-
 func main() {
 	publicPath := flag.String("public-key", "", "independently trusted Ed25519 PKIX public key (PEM)")
 	bundlePath := flag.String("key-bundle", "", "independently trusted Omnitrix public key bundle (JSON)")
@@ -81,16 +74,7 @@ func main() {
 		manifest, err = evidencebundle.Verify(flag.Arg(0), key, *issuer)
 	}
 	if *receipt {
-		result := verificationReceipt{Result: "failed"}
-		if fingerprint != "" {
-			result.AuditorPackageSHA256 = &fingerprint
-		}
-		if err == nil {
-			result.Result = "verified"
-			result.ExportID = &manifest.ID
-			result.SigningKeyID = &manifest.KeyID
-		}
-		writeJSON(result)
+		writeJSON(evidencebundle.NewVerificationReceipt(manifest, fingerprint, err))
 	} else if err == nil {
 		writeJSON(manifest)
 	}

@@ -1,0 +1,17 @@
+.offline-verifier { max-width: 840px; }
+.offline-intro { margin-block: .5rem 1.4rem; }
+.offline-intro p { line-height: 1.5; margin-block: .6rem; }
+.offline-ready { color: #a4f0d9; }
+.offline-form, .offline-result { padding: clamp(1rem, 3vw, 1.6rem); }
+.offline-form { gap: 1.3rem; }
+.offline-form fieldset { min-width: 0; margin: 0; padding: .8rem; border: 1px solid var(--line); border-radius: 8px; display: grid; gap: .7rem; }
+.offline-form legend { padding-inline: .4rem; font-weight: 650; }
+.offline-form label { display: grid; gap: .35rem; min-width: 0; }
+.offline-form small { color: var(--muted); margin-inline-start: .3rem; }
+.offline-form input { width: 100%; min-width: 0; font: inherit; color: inherit; padding: .55rem; border: 1px solid var(--line); border-radius: 6px; background: #18233a; }
+.offline-file input::file-selector-button { background: #223250; color: inherit; padding: .4rem; border: 0; border-radius: 4px; margin-inline-end: .5rem; cursor: pointer; }
+.offline-trust p { margin: 0; font-size: .9rem; }
+.offline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
+.offline-form [role="alert"] { margin: 0; }
+.offline-result { margin-top: 1rem; }
+.offline-result h2 { font-size: 1.2rem; margin: 0; }

@@ -79,6 +79,10 @@ func readPEM(path, blockType string, private bool) ([]byte, error) {
 	if err != nil || len(data) > keyFileLimit {
 		return nil, errors.New("key file could not be read within the size limit")
 	}
+	return decodePEM(data, blockType)
+}
+
+func decodePEM(data []byte, blockType string) ([]byte, error) {
 	block, rest := pem.Decode(bytes.TrimSpace(data))
 	if block == nil || block.Type != blockType || len(bytes.TrimSpace(rest)) != 0 {
 		return nil, fmt.Errorf("expected one PEM %s block", blockType)
@@ -107,6 +111,22 @@ func ReadPublicKey(path string) (ed25519.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parsePublicKey(der)
+}
+
+// ParsePublicKeyPEM accepts the same pinned public key format as ReadPublicKey.
+func ParsePublicKeyPEM(data []byte) (ed25519.PublicKey, error) {
+	if len(data) > keyFileLimit {
+		return nil, errors.New("public key PEM exceeds the size limit")
+	}
+	der, err := decodePEM(data, "PUBLIC KEY")
+	if err != nil {
+		return nil, err
+	}
+	return parsePublicKey(der)
+}
+
+func parsePublicKey(der []byte) (ed25519.PublicKey, error) {
 	key, err := x509.ParsePKIXPublicKey(der)
 	if err != nil {
 		return nil, errors.New("invalid PKIX public key")

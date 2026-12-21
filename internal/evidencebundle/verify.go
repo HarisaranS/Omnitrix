@@ -15,12 +15,12 @@ import (
 )
 
 const (
-	bundleLimit   = 80 << 20
-	manifestLimit = 256 << 10
-	custodyLimit  = 8 << 20
-	closureLimit  = 256 << 10
-	artifactLimit = 4 << 20
-	maxArtifacts  = 32
+	MaxEvidenceZIP = 80 << 20
+	manifestLimit  = 256 << 10
+	custodyLimit   = 8 << 20
+	closureLimit   = 256 << 10
+	artifactLimit  = 4 << 20
+	maxArtifacts   = 32
 )
 
 var artifactPath = regexp.MustCompile(`^artifacts/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\.bin$`)
@@ -85,10 +85,18 @@ func verify(path, issuer string, resolve func(string) ed25519.PublicKey) (Manife
 	if err != nil {
 		return empty, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > bundleLimit {
+	if !info.Mode().IsRegular() || info.Size() > MaxEvidenceZIP {
 		return empty, errors.New("evidence bundle must be a regular ZIP of at most 80 MiB")
 	}
-	archive, err := zip.NewReader(file, info.Size())
+	return verifyArchive(file, info.Size(), issuer, resolve)
+}
+
+func verifyArchive(reader io.ReaderAt, size int64, issuer string, resolve func(string) ed25519.PublicKey) (Manifest, error) {
+	var empty Manifest
+	if size > MaxEvidenceZIP {
+		return empty, errors.New("evidence ZIP exceeds 80 MiB")
+	}
+	archive, err := zip.NewReader(reader, size)
 	if err != nil {
 		return empty, err
 	}

@@ -102,6 +102,12 @@ The command checks the package fingerprint, both inner fingerprints and signatur
 
 For a machine-readable receipt, add `--receipt` to the auditor package command and redirect stdout to a JSON file. A successful receipt has `result: "verified"` and records the authenticated `export_id`, `signing_key_id`, and the SHA-256 of the auditor package actually read. A verification failure emits `result: "failed"`, reports its reason on stderr, and exits nonzero. A failed receipt leaves the export and signing key IDs null, and leaves the package fingerprint null if verification did not read the package. The receipt records the local verifier’s result and carries no separate signature. In **Audit handoff**, preview that JSON with **Choose verification receipt**. The preview stays in the browser and displays the receipt’s reported result.
 
+### Verify in a browser
+
+In **Audit handoff**, select **Open offline verifier**. Load the page while connected and wait for **Ready for offline verification** before disconnecting. Keep that tab open. Select the case evidence ZIP, auditor package, and separately trusted public key PEM. Enter the expected issuer and the current package SHA-256 from the trusted issuer channel.
+
+Select **Verify case evidence**, then **Download JSON receipt**. The browser runs the same evidence verifier as the command line and keeps the inputs in memory. It makes no network requests during verification and never extracts the ZIP. The page needs WebAssembly support, and the verifier runtime must be loaded again after closing the tab or reloading the page.
+
 ### Rotate the trust-bundle signing key
 
 1. Apply [migration 039](../db/039_trust_signing_rotation.sql) and upgrade every bundle-serving API replica with the existing trust signing key mounted. The first upgraded instance registers that key in PostgreSQL. Keep the case evidence signing key in place during this rollout.

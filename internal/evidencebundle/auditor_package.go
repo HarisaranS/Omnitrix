@@ -4,7 +4,10 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"io"
 )
+
+const MaxAuditorPackage = 3 * trustInputLimit
 
 type auditorPackage struct {
 	Version              int    `json:"version"`
@@ -26,9 +29,30 @@ func MakeAuditorPackage(issuer string, bundle, revocations []byte) ([]byte, erro
 
 // VerifyWithAuditorPackage returns the SHA-256 of the bytes read even if verification fails.
 func VerifyWithAuditorPackage(path, packagePath, issuer, currentDigest string, root ed25519.PublicKey) (Manifest, string, error) {
-	data, err := readTrustInput(packagePath, 3*trustInputLimit)
+	data, err := readTrustInput(packagePath, MaxAuditorPackage)
 	if err != nil {
 		return Manifest{}, "", err
+	}
+	return verifyAuditorPackage(data, issuer, currentDigest, root, func(resolve func(string) ed25519.PublicKey) (Manifest, error) {
+		return verify(path, issuer, resolve)
+	})
+}
+
+// VerifyAuditorPackageBytes verifies locally supplied bytes without filesystem or network access.
+func VerifyAuditorPackageBytes(archive io.ReaderAt, size int64, data, publicPEM []byte, issuer, currentDigest string) (Manifest, string, error) {
+	root, err := ParsePublicKeyPEM(publicPEM)
+	if err != nil {
+		return Manifest{}, "", err
+	}
+	return verifyAuditorPackage(data, issuer, currentDigest, root, func(resolve func(string) ed25519.PublicKey) (Manifest, error) {
+		return verifyArchive(archive, size, issuer, resolve)
+	})
+}
+
+func verifyAuditorPackage(data []byte, issuer, currentDigest string, root ed25519.PublicKey,
+	verifyEvidence func(resolve func(string) ed25519.PublicKey) (Manifest, error)) (Manifest, string, error) {
+	if len(data) > MaxAuditorPackage {
+		return Manifest{}, "", errors.New("auditor package exceeds 3 MiB")
 	}
 	fingerprint := Digest(data)
 	if fingerprint != currentDigest {
@@ -40,9 +64,13 @@ func VerifyWithAuditorPackage(path, packagePath, issuer, currentDigest string, r
 		len(pack.RevocationList) == 0 || len(pack.RevocationList) > trustInputLimit {
 		return Manifest{}, fingerprint, errors.New("invalid auditor package or unexpected issuer")
 	}
-	manifest, err := verifyTrustInputs(path, TrustBundleVerification{
+	keys, err := verifiedTrustKeys(TrustBundleVerification{
 		Issuer: issuer, BundleSigner: root, BundleDigest: pack.TrustBundleSHA256,
 		RevocationsSigner: root, RevocationsDigest: pack.RevocationListSHA256,
 	}, pack.TrustBundle, pack.RevocationList)
+	if err != nil {
+		return Manifest{}, fingerprint, err
+	}
+	manifest, err := verifyEvidence(func(id string) ed25519.PublicKey { return keys[id] })
 	return manifest, fingerprint, err
 }

@@ -161,6 +161,9 @@ export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: s
     </details>
     <div className="audit-verification">
       <h4>Offline verification</h4>
+      <div className="audit-command">
+        <a className="audit-action" href="/verify.html" target="_blank" rel="noopener noreferrer">Open offline verifier</a>
+      </div>
       <p className="muted">{download
         ? "Share the current fingerprint and trust signing public key with the auditor through your trusted issuer channel."
         : "Download the auditor package to prepare a verification command for this case."}</p>

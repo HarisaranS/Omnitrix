@@ -14,3 +14,8 @@
 !web/tsconfig.json
 !web/src/
 !web/src/**
+!web/verify.html
+!web/vite.config.mjs
+!web/public/
+!web/public/offline-verifier/
+!web/public/offline-verifier/worker.js

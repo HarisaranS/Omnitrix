@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "sh ./build-offline-verifier.sh && npm run build:console",
+    "build:console": "tsc --noEmit && vite build",
     "test:e2e": "node test/flow.mjs"
   },
   "dependencies": {

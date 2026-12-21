@@ -198,13 +198,17 @@ func VerifyWithKeyBundle(path string, trust TrustBundleVerification) (Manifest, 
 }
 
 func verifyTrustInputs(path string, trust TrustBundleVerification, bundle, revocations []byte) (Manifest, error) {
-	now := time.Now()
-	if err := checkTrustRevocations(revocations, trust.Issuer, trust.BundleSigner, trust.RevocationsSigner, trust.RevocationsDigest, now); err != nil {
-		return Manifest{}, err
-	}
-	keys, err := checkKeyBundle(bundle, trust.Issuer, trust.BundleSigner, trust.BundleDigest, now)
+	keys, err := verifiedTrustKeys(trust, bundle, revocations)
 	if err != nil {
 		return Manifest{}, err
 	}
 	return verify(path, trust.Issuer, func(id string) ed25519.PublicKey { return keys[id] })
+}
+
+func verifiedTrustKeys(trust TrustBundleVerification, bundle, revocations []byte) (map[string]ed25519.PublicKey, error) {
+	now := time.Now()
+	if err := checkTrustRevocations(revocations, trust.Issuer, trust.BundleSigner, trust.RevocationsSigner, trust.RevocationsDigest, now); err != nil {
+		return nil, err
+	}
+	return checkKeyBundle(bundle, trust.Issuer, trust.BundleSigner, trust.BundleDigest, now)
 }

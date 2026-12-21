@@ -173,6 +173,13 @@ func (s server) routes(static http.Handler) http.Handler {
 		problem(w, http.StatusNotFound, "Endpoint not found.")
 	})
 	mux.Handle("GET /{$}", static)
+	mux.Handle("GET /verify.html", static)
+	mux.HandleFunc("GET /offline-verifier/worker.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'")
+		static.ServeHTTP(w, r)
+	})
+	mux.Handle("GET /offline-verifier/generated/wasm_exec.js", static)
+	mux.Handle("GET /offline-verifier/generated/verify.wasm", static)
 	mux.HandleFunc("GET /assets/{asset}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 		static.ServeHTTP(w, r)

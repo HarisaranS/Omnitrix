@@ -438,6 +438,49 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   await writeFile(damagedPackageFile, damagedPackage);
   await assert.rejects(verifyPackage(newZIP, damagedPackageFile, fingerprint(damagedPackage), newRoot.replacementPublic), /trust bundle.*fingerprint/);
   console.log("Auditor package passed: downloaded both signed files, verified a case export offline with one command, and rejected stale or inconsistent inputs");
+  const tamperedCurrentZIP = join(evidenceVerification.temp, "tampered-current-evidence.zip");
+  await run("python3", ["-c", rewrite, newZIP, tamperedCurrentZIP]);
+  const openedVerifier = page.context().waitForEvent("page");
+  await handoff.getByRole("link", { name: "Open offline verifier", exact: true }).click();
+  const offline = await openedVerifier;
+  const browserContext = page.context();
+  try {
+    await offline.getByText("Ready for offline verification", { exact: true }).waitFor();
+    await browserContext.setOffline(true);
+    const requests = [];
+    offline.on("request", (request) => requests.push(request.url()));
+    await offline.getByLabel(/Case evidence ZIP/).setInputFiles(newZIP);
+    await offline.getByLabel(/Auditor package/).setInputFiles(currentPackageFile);
+    await offline.getByLabel(/Trusted public key/).setInputFiles(newRoot.replacementPublic);
+    await offline.getByLabel("Expected issuer", { exact: true }).fill(evidenceVerification.issuer);
+    await offline.getByLabel("Current auditor package SHA-256", { exact: true }).fill(packageFingerprint);
+    await offline.getByRole("button", { name: "Verify case evidence", exact: true }).click();
+    await offline.getByRole("heading", { name: "Case evidence verified", exact: true }).waitFor();
+    const receiptDownload = offline.waitForEvent("download");
+    await offline.getByRole("button", { name: "Download JSON receipt", exact: true }).click();
+    const browserReceipt = await receiptDownload;
+    assert.equal(browserReceipt.suggestedFilename(), "verification-receipt.json");
+    assert.deepEqual(JSON.parse(await readFile(await browserReceipt.path())), receipt);
+
+    await offline.getByLabel(/Case evidence ZIP/).setInputFiles(tamperedCurrentZIP);
+    await offline.getByRole("button", { name: "Verify case evidence", exact: true }).click();
+    await offline.getByRole("alert").getByText(/member SHA-256 or byte count does not match/).waitFor();
+    const failedDownload = offline.waitForEvent("download");
+    await offline.getByRole("button", { name: "Download JSON receipt", exact: true }).click();
+    assert.deepEqual(JSON.parse(await readFile(await (await failedDownload).path())), {
+      export_id: null, auditor_package_sha256: packageFingerprint, signing_key_id: null, result: "failed",
+    });
+
+    await offline.getByLabel(/Case evidence ZIP/).setInputFiles(newZIP);
+    await offline.getByLabel(/Auditor package/).setInputFiles(beforeRevocationPackage);
+    await offline.getByRole("button", { name: "Verify case evidence", exact: true }).click();
+    await offline.getByRole("alert").getByText(/package.*superseded/).waitFor();
+    assert.deepEqual(requests, [], "Local verification must not make network requests");
+  } finally {
+    await browserContext.setOffline(false);
+    await offline.close();
+  }
+  console.log("Browser offline verifier passed: no network, valid ZIP and matching CLI receipt, tampered ZIP, and stale trust package");
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);

@@ -1,5 +1,6 @@
 /web/node_modules/
 /web/dist/
+/web/public/offline-verifier/generated/
 /omnitrix
 /.env
 /config.local.json
