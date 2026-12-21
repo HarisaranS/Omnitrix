@@ -53,7 +53,7 @@ func sameAliasSignal(a, b entityAlias) bool {
 	return a.Source != b.Source && aliasSignal(a) == aliasSignal(b)
 }
 
-func readAliasObservations(ctx context.Context, tx pgx.Tx, tenant string, since time.Time, ids []string) ([]eventRow, error) {
+func readAliasObservations(ctx context.Context, tx pgx.Tx, tenant string, since time.Time, ids []string, lock bool) ([]eventRow, error) {
 	query := `SELECT e.id::text,e.source,e.source_event_id,e.received_at,jsonb_build_object(
 		'time',e.normalized->'time','actor',e.normalized->>'actor',
 		'endpoint',CASE WHEN e.normalized ? 'endpoint' THEN jsonb_build_object(
@@ -62,7 +62,10 @@ func readAliasObservations(ctx context.Context, tx pgx.Tx, tenant string, since 
 		FROM omnitrix.events e WHERE e.tenant=$1 AND e.received_at >= $2`
 	args := []any{tenant, since}
 	if ids != nil {
-		query += " AND e.id=ANY($3::uuid[]) ORDER BY e.id FOR SHARE OF e"
+		query += " AND e.id=ANY($3::uuid[]) ORDER BY e.id"
+		if lock {
+			query += " FOR SHARE OF e"
+		}
 		args = append(args, ids)
 	} else {
 		query += " ORDER BY e.received_at DESC,e.id DESC LIMIT $3"
@@ -126,7 +129,7 @@ func (s server) listAliasSuggestions(w http.ResponseWriter, r *http.Request, p s
 			return err
 		}
 		assignments := newSuggestionAssignments(s.config.entities[p.Tenant], items)
-		events, err := readAliasObservations(ctx, tx, p.Tenant, time.Now().Add(-aliasLookback), nil)
+		events, err := readAliasObservations(ctx, tx, p.Tenant, time.Now().Add(-aliasLookback), nil, false)
 		if err != nil {
 			return err
 		}
@@ -188,17 +191,40 @@ func (s server) listAliasSuggestions(w http.ResponseWriter, r *http.Request, p s
 	reply(w, http.StatusOK, result)
 }
 
-func (s server) approveAliasSuggestion(w http.ResponseWriter, r *http.Request, p session) {
-	var input struct {
-		EntityID string             `json:"entity_id"`
-		Revision string             `json:"revision,omitempty"`
-		Evidence []aliasEvidenceRef `json:"evidence"`
+type aliasApprovalInput struct {
+	EntityID string             `json:"entity_id"`
+	Revision string             `json:"revision,omitempty"`
+	Evidence []aliasEvidenceRef `json:"evidence"`
+}
+
+func (input aliasApprovalInput) valid() bool {
+	return identifier.MatchString(input.EntityID) && (input.Revision == "" || uuidPattern.MatchString(input.Revision)) &&
+		validAliasEvidence(input.Evidence)
+}
+
+func (input aliasApprovalInput) proposedEntity(configured entityIndex, items []workspaceEntity) (workspaceEntity, []entityAlias, error) {
+	first, second := input.Evidence[0].Alias, input.Evidence[1].Alias
+	target, ok := newSuggestionAssignments(configured, items).target(first, second)
+	if !ok || (target.ID != "" && target.ID != input.EntityID) || target.Revision != input.Revision {
+		return workspaceEntity{}, nil, errWorkspaceAliasConflict
 	}
+	entity := workspaceEntity{ID: input.EntityID, Revision: input.Revision, Aliases: slices.Clone(target.Aliases)}
+	added := make([]entityAlias, 0, 2)
+	for _, alias := range []entityAlias{first, second} {
+		if !slices.Contains(entity.Aliases, alias) {
+			entity.Aliases = append(entity.Aliases, alias)
+			added = append(added, alias)
+		}
+	}
+	return entity, added, nil
+}
+
+func (s server) approveAliasSuggestion(w http.ResponseWriter, r *http.Request, p session) {
+	var input aliasApprovalInput
 	if !readJSON(w, r, 4096, &input) {
 		return
 	}
-	if !identifier.MatchString(input.EntityID) || (input.Revision != "" && !uuidPattern.MatchString(input.Revision)) ||
-		!validAliasEvidence(input.Evidence) {
+	if !input.valid() {
 		problem(w, http.StatusBadRequest, "Choose a valid entity and two matching observations from different collectors.")
 		return
 	}
@@ -215,7 +241,7 @@ func (s server) approveAliasSuggestion(w http.ResponseWriter, r *http.Request, p
 		} else if rejected {
 			return errAliasRejected
 		}
-		evidence, err := verifyAliasEvidence(ctx, tx, p.Tenant, input.Evidence)
+		evidence, err := verifyAliasEvidence(ctx, tx, p.Tenant, input.Evidence, true)
 		if err != nil {
 			return err
 		}
@@ -223,18 +249,10 @@ func (s server) approveAliasSuggestion(w http.ResponseWriter, r *http.Request, p
 		if err != nil {
 			return err
 		}
-		first, second := input.Evidence[0].Alias, input.Evidence[1].Alias
-		target, ok := newSuggestionAssignments(s.config.entities[p.Tenant], items).target(first, second)
-		if !ok || (target.ID != "" && target.ID != input.EntityID) || target.Revision != input.Revision {
-			return errWorkspaceAliasConflict
-		}
-		applied = workspaceEntity{ID: input.EntityID, Revision: input.Revision, Aliases: slices.Clone(target.Aliases)}
-		added := make([]entityAlias, 0, 2)
-		for _, alias := range []entityAlias{first, second} {
-			if !slices.Contains(applied.Aliases, alias) {
-				applied.Aliases = append(applied.Aliases, alias)
-				added = append(added, alias)
-			}
+		var added []entityAlias
+		applied, added, err = input.proposedEntity(s.config.entities[p.Tenant], items)
+		if err != nil {
+			return err
 		}
 		if err := s.saveWorkspaceEntity(ctx, tx, p, &applied, false); err != nil {
 			return err

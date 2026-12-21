@@ -537,7 +537,7 @@ function AliasSuggestionList({ path, tenant, refresh, applied }: {
           <strong>{first.alias.actor ? "Identity" : "Defender device"} · {value}</strong>
           {first.alias.provider_tenant_id && <span>Microsoft tenant {first.alias.provider_tenant_id}</span>}
           <AliasObservationLinks evidence={item.evidence} tenant={tenant} />
-          {reviewing === key ? <AliasSuggestionReview path={path} suggestion={item}
+          {reviewing === key ? <AliasSuggestionReview path={path} tenant={tenant} suggestion={item}
             cancel={() => setReviewing("")} decided={(status) => { setReviewing(""); applied(status); }} /> :
             <button onClick={() => setReviewing(key)}>Review suggestion</button>}
         </li>;
@@ -546,23 +546,90 @@ function AliasSuggestionList({ path, tenant, refresh, applied }: {
   </section>;
 }
 
-function AliasSuggestionReview({ path, suggestion, cancel, decided }: {
-  path: string; suggestion: AliasSuggestion; cancel: () => void; decided: (status: string) => void;
+type AliasImpactEvent = {
+  id: string; source: string; source_event_id: string; time: number; evidence?: AliasImpactEvent[];
+};
+type AliasImpact = {
+  from: string; to: string; scanned: number; truncated: boolean; evaluated: number;
+  rules: { id: string; version: number; title: string; state: string; gained: number; lost: number;
+    gain_examples: AliasImpactEvent[]; loss_examples: AliasImpactEvent[] }[];
+};
+
+function useAliasImpact() {
+  const [preview, setPreview] = useState<AliasImpact>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  function clear() { setPreview(undefined); setError(""); }
+  async function load(path: string, options?: RequestInit) {
+    clear();
+    setBusy(true);
+    try {
+      setPreview(await api<AliasImpact>(path, options));
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { preview, busy, error, clear, load };
+}
+
+function AliasImpactExamples({ tenant, label, examples }: {
+  tenant: string; label: string; examples: AliasImpactEvent[];
+}) {
+  function link(event: AliasImpactEvent) {
+    return <a href={evidenceURL(tenant, "event", event.id)} target="_blank" rel="noreferrer">
+      {event.source_event_id}
+    </a>;
+  }
+  return <ul aria-label={label}>{examples.map((event) => <li key={event.id}>
+    {link(event)} · {event.source} · {formatDate(event.time)}
+    {!!event.evidence?.length && <ul aria-label="Earlier sequence events">
+      {event.evidence.map((item) => <li key={item.id}>{link(item)} · {item.source}</li>)}
+    </ul>}
+  </li>)}</ul>;
+}
+
+function AliasImpactResult({ impact, tenant }: { impact: ReturnType<typeof useAliasImpact>; tenant: string }) {
+  const data = impact.preview;
+  return <section aria-label="Alias impact preview">
+    {impact.busy && <p role="status">Comparing historical rule matches…</p>}
+    {impact.error && <p role="alert">{impact.error}</p>}
+    {data && <>
+      <p role="status">{data.evaluated} mapped rule versions checked across {data.scanned} recent events.</p>
+      <p className="muted">Past 24 hours · Before alert suppression{data.truncated ? " · Limited to the newest 2,000 events" : ""}.
+        {' '}{formatDate(data.from)} to {formatDate(data.to)}</p>
+      {data.rules.length === 0 && <p>No rules gain or lose a match in this sample.</p>}
+      {data.rules.map((rule) => <section key={rule.id + ":" + rule.version} aria-label={rule.title + " impact"}>
+        <h4>{rule.title} · v{rule.version} {rule.state}</h4>
+        <p>{rule.gained} gained · {rule.lost} lost</p>
+        {!!rule.gain_examples.length && <AliasImpactExamples tenant={tenant} label="Gained matches" examples={rule.gain_examples} />}
+        {!!rule.loss_examples.length && <AliasImpactExamples tenant={tenant} label="Lost matches" examples={rule.loss_examples} />}
+      </section>)}
+    </>}
+  </section>;
+}
+
+function AliasSuggestionReview({ path, tenant, suggestion, cancel, decided }: {
+  path: string; tenant: string; suggestion: AliasSuggestion; cancel: () => void; decided: (status: string) => void;
 }) {
   const [id, setID] = useState(suggestion.entity_id ?? "");
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const impact = useAliasImpact();
+  const evidence = suggestion.evidence.map(({ event_id, alias }) => ({ event_id, alias }));
+  const approval = { entity_id: id, revision: suggestion.revision, evidence };
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!rejecting && !impact.preview) return;
     setBusy(true);
     setError("");
-    const evidence = suggestion.evidence.map(({ event_id, alias }) => ({ event_id, alias }));
     try {
       await api(path + (rejecting ? "/reject" : "/approve"), { method: "POST", body: JSON.stringify(rejecting ?
         { reason: reason.trim(), evidence } :
-        { entity_id: id, revision: suggestion.revision, evidence }) });
+        approval) });
       decided(rejecting ? "Alias suggestion rejected." : "Alias suggestion approved.");
     } catch (error) {
       setError(message(error));
@@ -578,9 +645,12 @@ function AliasSuggestionReview({ path, suggestion, cancel, decided }: {
       <button type="button" disabled={busy} onClick={() => { setRejecting(false); setError(""); }}>Back to review</button>
     </> : <>
       <label>Entity ID<input value={id} readOnly={!!suggestion.entity_id} maxLength={128} required
-        onChange={(event) => setID(event.target.value)} /></label>
-      <button disabled={busy}>Approve alias suggestion</button>
-      <button type="button" disabled={busy} onClick={() => { setRejecting(true); setError(""); }}>Reject alias suggestion</button>
+        disabled={impact.busy || busy} onChange={(event) => { setID(event.target.value); impact.clear(); }} /></label>
+      <button type="button" disabled={busy || impact.busy || !id.trim()} onClick={() => void impact.load(path + "/preview",
+        { method: "POST", body: JSON.stringify(approval) })}>Preview impact</button>
+      <AliasImpactResult impact={impact} tenant={tenant} />
+      <button disabled={busy || !impact.preview}>Approve alias suggestion</button>
+      <button type="button" disabled={busy || impact.busy} onClick={() => { setRejecting(true); setError(""); impact.clear(); }}>Reject alias suggestion</button>
     </>}
     <button type="button" disabled={busy} onClick={cancel}>Cancel review</button>
     {error && <p role="alert">{error}</p>}
@@ -623,9 +693,9 @@ function AliasDecisionPage({ path, tenant, refresh, changed }: {
         {item.entity_id && <span>Entity {item.entity_id}</span>}
         {item.reason && <p>{item.reason}</p>}
         <AliasObservationLinks evidence={item.evidence} tenant={tenant} />
-        {item.can_reopen && <AliasHistoryAction path={path + "/" + item.id + "/reopen"} action="reopen"
+        {item.can_reopen && <AliasHistoryAction path={path + "/" + item.id + "/reopen"} action="reopen" tenant={tenant}
           saved={() => { setCursor(""); changed("Alias suggestion reopened for review."); }} />}
-        {item.can_rollback && <AliasHistoryAction path={path + "/" + item.id + "/rollback"} action="rollback"
+        {item.can_rollback && <AliasHistoryAction path={path + "/" + item.id + "/rollback"} action="rollback" tenant={tenant}
           saved={() => { setCursor(""); changed("Alias approval rolled back."); }} />}
         {item.decision === "approved" && !item.can_rollback && <span>Rollback unavailable for this approval</span>}
       </li>)}
@@ -635,15 +705,18 @@ function AliasDecisionPage({ path, tenant, refresh, changed }: {
   </section>;
 }
 
-function AliasHistoryAction({ path, action, saved }: {
-  path: string; action: "reopen" | "rollback"; saved: () => void;
+function AliasHistoryAction({ path, tenant, action, saved }: {
+  path: string; tenant: string; action: "reopen" | "rollback"; saved: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const impact = useAliasImpact();
+  const undo = action === "rollback";
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (undo && !impact.preview) return;
     setBusy(true);
     setError("");
     try {
@@ -656,15 +729,18 @@ function AliasHistoryAction({ path, action, saved }: {
       setBusy(false);
     }
   }
-  const undo = action === "rollback";
   if (!editing) return <button onClick={() => setEditing(true)}>
     {undo ? "Roll back alias approval" : "Reopen alias suggestion"}
   </button>;
   return <form className="notice search-form" onSubmit={submit}>
     <label>{undo ? "Rollback reason" : "Reopening reason"}<textarea value={reason} required maxLength={500}
       onChange={(event) => setReason(event.target.value)} /></label>
-    <button disabled={busy || !reason.trim()}>{undo ? "Confirm rollback" : "Confirm reopening"}</button>
-    <button type="button" disabled={busy} onClick={() => { setEditing(false); setReason(""); setError(""); }}>{undo ? "Cancel rollback" : "Cancel reopening"}</button>
+    {undo && <>
+      <button type="button" disabled={busy || impact.busy} onClick={() => void impact.load(path + "-preview")}>Preview impact</button>
+      <AliasImpactResult impact={impact} tenant={tenant} />
+    </>}
+    <button disabled={busy || !reason.trim() || (undo && !impact.preview)}>{undo ? "Confirm rollback" : "Confirm reopening"}</button>
+    <button type="button" disabled={busy} onClick={() => { setEditing(false); setReason(""); setError(""); impact.clear(); }}>{undo ? "Cancel rollback" : "Cancel reopening"}</button>
     {error && <p role="alert">{error}</p>}
   </form>;
 }

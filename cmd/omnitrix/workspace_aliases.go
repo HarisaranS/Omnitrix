@@ -61,8 +61,15 @@ func conflictsWithConfig(item workspaceEntity, configured entityIndex, ids map[s
 
 func readEntityIndex(ctx context.Context, tx pgx.Tx, tenant string, configured entityIndex) (entityIndex, error) {
 	items, err := readWorkspaceEntities(ctx, tx, tenant)
-	if err != nil || len(items) == 0 {
-		return configured, err
+	if err != nil {
+		return nil, err
+	}
+	return mergeEntityIndex(tenant, configured, items), nil
+}
+
+func mergeEntityIndex(tenant string, configured entityIndex, items []workspaceEntity) entityIndex {
+	if len(items) == 0 {
+		return configured
 	}
 	merged := make(entityIndex, len(configured))
 	maps.Copy(merged, configured)
@@ -76,7 +83,7 @@ func readEntityIndex(ctx context.Context, tx pgx.Tx, tenant string, configured e
 			merged[alias] = entity
 		}
 	}
-	return merged, nil
+	return merged
 }
 
 func (s server) listWorkspaceAliases(w http.ResponseWriter, r *http.Request, p session) {
@@ -167,19 +174,9 @@ func (s server) saveWorkspaceEntity(ctx context.Context, tx pgx.Tx, p session, i
 	if err != nil {
 		return err
 	}
-	var previous workspaceEntity
-	for _, item := range items {
-		if item.ID == input.ID {
-			previous = item
-			continue
-		}
-		if slices.ContainsFunc(item.Aliases, func(a entityAlias) bool { return slices.Contains(input.Aliases, a) }) {
-			return errWorkspaceAliasConflict
-		}
-	}
-	if previous.Revision != strings.ToLower(input.Revision) || (previous.ID == "" && len(items) >= workspaceEntityLimit) ||
-		(!deleteEntity && conflictsWithConfig(*input, configured, configuredEntities(configured))) {
-		return errWorkspaceAliasConflict
+	previous, err := validateWorkspaceEntity(configured, items, *input, deleteEntity)
+	if err != nil {
+		return err
 	}
 	var action string
 	switch {
@@ -202,4 +199,22 @@ func (s server) saveWorkspaceEntity(ctx context.Context, tx pgx.Tx, p session, i
 		"previous_revision": previous.Revision, "revision": input.Revision,
 		"previous_alias_count": len(previous.Aliases), "alias_count": len(input.Aliases),
 	})
+}
+
+func validateWorkspaceEntity(configured entityIndex, items []workspaceEntity, input workspaceEntity, deleteEntity bool) (workspaceEntity, error) {
+	var previous workspaceEntity
+	for _, item := range items {
+		if item.ID == input.ID {
+			previous = item
+			continue
+		}
+		if slices.ContainsFunc(item.Aliases, func(a entityAlias) bool { return slices.Contains(input.Aliases, a) }) {
+			return previous, errWorkspaceAliasConflict
+		}
+	}
+	if previous.Revision != strings.ToLower(input.Revision) || (previous.ID == "" && len(items) >= workspaceEntityLimit) ||
+		(!deleteEntity && conflictsWithConfig(input, configured, configuredEntities(configured))) {
+		return previous, errWorkspaceAliasConflict
+	}
+	return previous, nil
 }

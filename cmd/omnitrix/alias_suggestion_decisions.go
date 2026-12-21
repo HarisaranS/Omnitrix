@@ -33,10 +33,10 @@ func validAliasEvidence(evidence []aliasEvidenceRef) bool {
 		sameAliasSignal(evidence[0].Alias, evidence[1].Alias)
 }
 
-func verifyAliasEvidence(ctx context.Context, tx pgx.Tx, tenant string, refs []aliasEvidenceRef) ([2]aliasObservation, error) {
+func verifyAliasEvidence(ctx context.Context, tx pgx.Tx, tenant string, refs []aliasEvidenceRef, lock bool) ([2]aliasObservation, error) {
 	var observations [2]aliasObservation
 	events, err := readAliasObservations(ctx, tx, tenant, time.Now().Add(-aliasLookback),
-		[]string{refs[0].EventID, refs[1].EventID})
+		[]string{refs[0].EventID, refs[1].EventID}, lock)
 	if err != nil {
 		return observations, err
 	}
@@ -144,7 +144,7 @@ func (s server) rejectAliasSuggestion(w http.ResponseWriter, r *http.Request, p 
 		} else if rejected {
 			return errAliasRejected
 		}
-		evidence, err := verifyAliasEvidence(ctx, tx, p.Tenant, input.Evidence)
+		evidence, err := verifyAliasEvidence(ctx, tx, p.Tenant, input.Evidence, true)
 		if err != nil {
 			return err
 		}
@@ -241,27 +241,11 @@ func (s server) rollbackAliasApproval(w http.ResponseWriter, r *http.Request, p 
 		if err := lockSetup(ctx, tx, p.Tenant); err != nil {
 			return err
 		}
-		var entity workspaceEntity
-		var added []entityAlias
-		var available bool
-		err := tx.QueryRow(ctx, `SELECT d.entity_id,coalesce(e.revision::text,''),e.aliases,d.added_aliases,
-			coalesce((`+availableAliasRollback+`),false)
-			FROM omnitrix.alias_suggestion_decisions d
-			LEFT JOIN omnitrix.workspace_entities e ON (e.tenant,e.id)=(d.tenant,d.entity_id)
-			WHERE d.tenant=$1 AND d.id=$2 AND d.decision='approved'`, p.Tenant, approvalID).
-			Scan(&entity.ID, &entity.Revision, &entity.Aliases, &added, &available)
+		entity, removed, err := proposedAliasRollback(ctx, tx, p.Tenant, approvalID)
 		if err != nil {
 			return err
 		}
-		if !available {
-			return errAliasRollback
-		}
 		previousRevision := entity.Revision
-		previousCount := len(entity.Aliases)
-		entity.Aliases = slices.DeleteFunc(entity.Aliases, func(alias entityAlias) bool { return slices.Contains(added, alias) })
-		if previousCount-len(entity.Aliases) != len(added) || len(entity.Aliases) == 1 {
-			return errAliasRollback
-		}
 		if err := s.saveWorkspaceEntity(ctx, tx, p, &entity, len(entity.Aliases) == 0); err != nil {
 			return err
 		}
@@ -275,7 +259,7 @@ func (s server) rollbackAliasApproval(w http.ResponseWriter, r *http.Request, p 
 		}
 		details := map[string]any{
 			"approval_id": approvalID, "entity_id": entity.ID, "reason": input.Reason,
-			"previous_revision": previousRevision, "removed_alias_count": len(added),
+			"previous_revision": previousRevision, "removed_alias_count": removed,
 		}
 		if len(entity.Aliases) > 0 {
 			details["revision"] = entity.Revision
@@ -287,6 +271,30 @@ func (s server) rollbackAliasApproval(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	reply(w, http.StatusCreated, map[string]string{"id": decisionID})
+}
+
+func proposedAliasRollback(ctx context.Context, tx pgx.Tx, tenant, approvalID string) (workspaceEntity, int, error) {
+	var entity workspaceEntity
+	var added []entityAlias
+	var available bool
+	err := tx.QueryRow(ctx, `SELECT d.entity_id,coalesce(e.revision::text,''),e.aliases,d.added_aliases,
+		coalesce((`+availableAliasRollback+`),false)
+		FROM omnitrix.alias_suggestion_decisions d
+		LEFT JOIN omnitrix.workspace_entities e ON (e.tenant,e.id)=(d.tenant,d.entity_id)
+		WHERE d.tenant=$1 AND d.id=$2 AND d.decision='approved'`, tenant, approvalID).
+		Scan(&entity.ID, &entity.Revision, &entity.Aliases, &added, &available)
+	if err != nil {
+		return workspaceEntity{}, 0, err
+	}
+	if !available {
+		return workspaceEntity{}, 0, errAliasRollback
+	}
+	previousCount := len(entity.Aliases)
+	entity.Aliases = slices.DeleteFunc(entity.Aliases, func(alias entityAlias) bool { return slices.Contains(added, alias) })
+	if previousCount-len(entity.Aliases) != len(added) || len(entity.Aliases) == 1 {
+		return workspaceEntity{}, 0, errAliasRollback
+	}
+	return entity, len(added), nil
 }
 
 func aliasDecisionError(w http.ResponseWriter, err error) {

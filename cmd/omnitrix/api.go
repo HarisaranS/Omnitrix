@@ -142,6 +142,8 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/alias-suggestions/history/{id}/rollback", s.authorize(s.rollbackAliasApproval, tenantSetup, eventsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/alias-suggestions/history/{id}/reopen", s.authorize(s.reopenAliasSuggestion, tenantSetup, eventsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/alias-suggestions/reject", s.authorize(s.rejectAliasSuggestion, tenantSetup, eventsRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/alias-suggestions/preview", s.authorize(s.previewAliasApproval, tenantSetup, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup/alias-suggestions/history/{id}/rollback-preview", s.authorize(s.previewAliasRollback, tenantSetup, eventsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/alias-suggestions/approve", s.authorize(s.approveAliasSuggestion, tenantSetup, eventsRead))
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/setup/aliases/{entity}", s.authorize(s.changeWorkspaceAliases, tenantSetup))
 	mux.HandleFunc("DELETE /api/v1/tenants/{tenant}/setup/aliases/{entity}", s.authorize(s.changeWorkspaceAliases, tenantSetup))

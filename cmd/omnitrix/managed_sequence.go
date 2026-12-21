@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -204,17 +205,21 @@ func (r rule) sequenceBatch(tenant string, changed []string, aliases []sequenceA
 	SELECT $1,o.id,unnest(m.evidence) FROM opened o JOIN selected m ON m.id=o.event_id`, args
 }
 
-func previewSequence(ctx context.Context, tx pgx.Tx, tenant string, sequence *managedSequence, result *dryRunResult, aliases []sequenceAlias) error {
+func (sequence managedSequence) historicalQuery(tenant string, from, to time.Time, limit int, aliases []sequenceAlias) (string, []any) {
 	candidates, args := sequence.candidateSQL(` AND e.received_at >= $2 AND e.received_at < $3
 		AND (e.received_at,e.id) >= (SELECT received_at,id FROM cutoff)`,
-		[]any{tenant, result.From, result.To, dryRunLimit}, aliases)
-	query, args := sequence.query(`WITH sample AS MATERIALIZED (
+		[]any{tenant, from, to, limit}, aliases)
+	return sequence.query(`WITH sample AS MATERIALIZED (
 		SELECT received_at,id FROM omnitrix.events
 		WHERE tenant=$1 AND received_at >= $2 AND received_at < $3 ORDER BY received_at DESC,id DESC LIMIT $4+1
 	), cutoff AS (
 		SELECT received_at,id FROM (SELECT * FROM sample ORDER BY received_at DESC,id DESC LIMIT $4) bounded
 		ORDER BY received_at,id LIMIT 1
 	), `+candidates, `SELECT DISTINCT t.* FROM candidates t WHERE true`, args)
+}
+
+func previewSequence(ctx context.Context, tx pgx.Tx, tenant string, sequence *managedSequence, result *dryRunResult, aliases []sequenceAlias) error {
+	query, args := sequence.historicalQuery(tenant, result.From, result.To, dryRunLimit, aliases)
 	return tx.QueryRow(ctx, query+`, selected AS (
 		SELECT DISTINCT ON (id) * FROM matches ORDER BY id,correlation_key COLLATE "C"
 	), examples AS (

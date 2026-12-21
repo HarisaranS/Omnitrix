@@ -81,6 +81,8 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   const request = { entity_id: "observed-identity", evidence: observed.evidence.map(({ event_id, alias }) => ({ event_id, alias })) };
   assert.equal((await api(setup, undefined, "browser-reviewer")).status, 403);
   assert.equal((await api(setup + "/approve", request, "browser-reviewer")).status, 403);
+  assert.equal((await api(setup + "/preview", request, "browser-reviewer")).status, 403);
+  assert.equal((await api(setup + "/preview", request, "foreign-only", otherTenant)).status, 409);
   assert.equal((await api(setup + "/approve", request, "foreign-only", otherTenant)).status, 409);
   const forged = structuredClone(request);
   for (const observation of forged.evidence) observation.alias.actor = "unobserved@example.test";
@@ -162,7 +164,17 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
     }
     await suggestion.getByRole("button", { name: "Review suggestion", exact: true }).click();
     await suggestion.getByLabel("Entity ID").fill(id);
-    await suggestion.getByRole("button", { name: "Approve alias suggestion", exact: true }).click();
+    const approve = suggestion.getByRole("button", { name: "Approve alias suggestion", exact: true });
+    assert(await approve.isDisabled());
+    await suggestion.getByRole("button", { name: "Preview impact", exact: true }).click();
+    const impact = suggestion.getByRole("region", { name: "Alias impact preview" });
+    await impact.getByText("1 gained · 0 lost", { exact: true }).waitFor();
+    await impact.getByRole("link", { name: eventNames[1], exact: true }).waitFor();
+    await impact.getByRole("link", { name: eventNames[0], exact: true }).waitFor();
+    const pendingPath = id === "observed-identity" ? identityPath : devicePath;
+    const pending = await api(pendingPath + "/dry-run", { hours: 1 });
+    assert.equal((await pending.json()).matched, 0);
+    await approve.click();
     await page.getByText("Alias suggestion approved.", { exact: true }).waitFor();
     await suggestion.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Edit " + id, exact: true }).waitFor();
@@ -235,6 +247,9 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
 
   await reopenedSuggestion.getByRole("button", { name: "Review suggestion", exact: true }).click();
   await reopenedSuggestion.getByLabel("Entity ID").fill("reopened-identity");
+  await reopenedSuggestion.getByRole("button", { name: "Preview impact", exact: true }).click();
+  await reopenedSuggestion.getByRole("region", { name: "Alias impact preview" })
+    .getByText("2 gained · 0 lost", { exact: true }).waitFor();
   await reopenedSuggestion.getByRole("button", { name: "Approve alias suggestion", exact: true }).click();
   await page.getByText("Alias suggestion approved.", { exact: true }).waitFor();
   await reopenedSuggestion.waitFor({ state: "hidden" });
@@ -302,6 +317,14 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   await approvalRow.getByRole("button", { name: "Roll back alias approval", exact: true }).click();
   assert(await approvalRow.getByRole("button", { name: "Confirm rollback", exact: true }).isDisabled());
   await approvalRow.getByLabel("Rollback reason", { exact: true }).fill(rollbackReason);
+  assert(await approvalRow.getByRole("button", { name: "Confirm rollback", exact: true }).isDisabled());
+  await approvalRow.getByRole("button", { name: "Preview impact", exact: true }).click();
+  const rollbackImpact = approvalRow.getByRole("region", { name: "Alias impact preview" });
+  await rollbackImpact.getByText("0 gained · 3 lost", { exact: true }).waitFor();
+  await rollbackImpact.getByRole("link", { name: "reopened-live-identity-start", exact: true }).waitFor();
+  await rollbackImpact.getByRole("link", { name: "reopened-live-identity-trigger", exact: true }).waitFor();
+  const stillApproved = await api(identityPath + "/dry-run", { hours: 1 });
+  assert.equal((await stillApproved.json()).matched, 5);
   await approvalRow.getByRole("button", { name: "Confirm rollback", exact: true }).click();
   await history.getByText(rollbackReason, { exact: true }).waitFor();
   await approvalRow.getByRole("button", { name: "Roll back alias approval", exact: true }).waitFor({ state: "hidden" });
@@ -352,5 +375,5 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   const rollbackAudits = (await rollbackReport.json()).sections.flatMap((section) => section.evidence)
     .filter((item) => item.label === "entity.alias_suggestion_rolled_back");
   assert.equal(rollbackAudits.length, 2);
-  console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, durable rejection, audited reopening, approval-gated dry runs, rollback, and retained case evidence");
+  console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, durable rejection, audited reopening, impact preview gains and losses, approval-gated dry runs, rollback, and retained case evidence");
 }
