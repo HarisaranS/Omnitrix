@@ -13,3 +13,9 @@ The timeline requires case read access. Event and alert references also require 
 Apply [migration 034](../db/034_case_tasks.sql) to add the **Investigation tasks** checklist. Analysts can create and edit tasks, complete them, and reopen them. Analysts with case coordination access can assign tasks to direct workspace analysts. Revision checks protect changes made by other analysts. Task actions record the actor and a task snapshot in the timeline and appear as audit evidence in compliance exports. Teams can maintain up to 64 tasks per case.
 
 The checklist tracks investigative work independently of disposition. The case timeline, graph, and Copilot summary use persisted detection-sequence evidence even after identity or device alias mappings change.
+
+## Structured closure reports
+
+Apply [migration 035](../db/035_case_closure_reports.sql). Select a resolved disposition and enable **File a closure report**. Enter findings and actions taken, with optional impact, root cause, and follow-up. The disposition and report save together. Omnitrix snapshots up to 100 existing case evidence links, including the opening alert, triggering event, explicit links, and sequence events. Readers see only links permitted by their workspace scopes.
+
+Open **Closure reports** to review the filed revisions. Reopening or closing a case again preserves previous reports and their event links. Each filing also appears in the case timeline and compliance audit evidence. Existing case disposition clients and Jira sync can continue to update state through their current workflows.

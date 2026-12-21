@@ -90,6 +90,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/alerts/{id}/case", s.authorize(s.openCase, alertsRead, casesWrite))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases", s.authorize(s.cases, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}", s.authorize(s.caseDetail, casesRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/closure-reports", s.authorize(s.listClosureReports, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/tasks", s.authorize(s.listCaseTasks, casesRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/tasks", s.authorize(s.saveCaseTask, casesRead, casesWrite))
 	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/cases/{id}/tasks/{task}", s.authorize(s.saveCaseTask, casesRead, casesWrite))
@@ -535,11 +536,12 @@ var errDispositionHeld = errors.New("case disposition is held")
 
 func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 	var input struct {
-		Status   string `json:"status"`
-		Note     string `json:"note"`
-		Revision int    `json:"revision"`
+		Status   string         `json:"status"`
+		Note     string         `json:"note"`
+		Revision int            `json:"revision"`
+		Closure  *closureFields `json:"closure_report,omitempty"`
 	}
-	if !readJSON(w, r, 32<<10, &input) {
+	if !readJSON(w, r, 64<<10, &input) {
 		return
 	}
 	switch input.Status {
@@ -551,6 +553,10 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 	if input.Revision < 1 || input.Revision >= 2147483647 || len([]rune(input.Note)) > 4000 || strings.ContainsRune(input.Note, 0) ||
 		((input.Status == "confirmed" || input.Status == "benign") && strings.TrimSpace(input.Note) == "") {
 		problem(w, http.StatusBadRequest, "A valid revision and disposition note are required.")
+		return
+	}
+	if input.Closure != nil && ((input.Status != "confirmed" && input.Status != "benign") || !input.Closure.normalize()) {
+		problem(w, http.StatusBadRequest, "Closure reports require a resolved disposition, findings, and actions taken. Each field is limited to 2,000 characters.")
 		return
 	}
 	var item caseRow
@@ -596,6 +602,11 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 		}
 		if err := saveDispositionActivity(ctx, tx, p, id, previousNote, input.Note, previousAt); err != nil {
 			return err
+		}
+		if input.Closure != nil {
+			if err := saveClosureReport(ctx, tx, p, id, item.Revision, item.Status, *input.Closure); err != nil {
+				return err
+			}
 		}
 		return audit(ctx, tx, p.Tenant, p.actor(), "case.updated", id, map[string]any{
 			"previous_status": previous, "status": item.Status, "revision": item.Revision,

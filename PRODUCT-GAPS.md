@@ -37,7 +37,7 @@ Use the connector matrix for feed coverage and the tables below to track capabil
 | Blueprint area | What remains |
 | --- | --- |
 | Assets and detections | Automatic asset discovery and enrichment, deeper ATT&CK mapping of provider rules, richer cross-event rules, behavior baselines, and additional native threat-intelligence providers |
-| Analyst workflow | Forensic artifact uploads and custody, structured closure reports, and customer-configurable dashboards |
+| Analyst workflow | Forensic artifact uploads and custody, and customer-configurable dashboards |
 | SOAR and Copilot | A playbook authoring interface, more approval-gated response integrations, read-only investigative tools, and measured analyst-confirmed triage quality |
 | Compliance and reporting | Additional evidence templates, scheduled reports, MTTD and MTTR across the full investigation lifecycle, and auditor validation |
 | Administration and APIs | SCIM and SAML, deployable customer connector jobs, MSSP branding, explicit data residency controls, and the blueprint's extensibility interfaces |
@@ -51,7 +51,7 @@ The workspace notes `product.txt` and `soc-as-a-service.txt` prioritize a comple
 | --- | --- | --- |
 | Source onboarding and intake | Register a collector, verify permission failure and recovery, ingest a first event, and confirm normalization, search, and detection. The browser suite exercises CloudTrail and connector fixtures. | Live provider credentials, deployment and connector permission validation. |
 | Detection and triage | Preview a rule, independently approve it, ingest a matching sequence, open grouped alerts and pivot to the exact events. | Wider detection content, behavior baselines and tuning with operator-reviewed incidents. |
-| Investigation through resolution | Open a case, assign and complete investigation tasks, link underlying sequence evidence in the timeline and graph, cite it in the case summary, and save the audited disposition. | Structured incident closure reports and custody controls for uploaded forensic artifacts. |
+| Investigation through resolution | Open a case, assign and complete investigation tasks, link underlying sequence evidence in the timeline and graph, cite it in the case summary, and file a structured closure report with the audited disposition. | Custody controls for uploaded forensic artifacts. |
 | Response and reporting | Review a defensive playbook, apply it with approval, verify rollback, and open event, case, and audit links from compliance exports. | Pilot validation of authorized provider response actions, export review by operators and auditors, and scheduling. |
 | Operational recovery | Restore case and task data into an isolated local database and verify the persisted records. | Pilot recovery targets, external audit retention, and load measurements against the chosen deployment topology. |
 

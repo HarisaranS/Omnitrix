@@ -39,17 +39,63 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   await updated.getByRole("button", { name: "Complete task", exact: true }).click();
   await updated.getByText("Completed · browser-analyst", { exact: true }).waitFor();
 
+  const caseBefore = await api(casePath);
+  const before = await caseBefore.json();
+  const fields = { findings: "The original sign-ins match a verified maintenance window.",
+    actions_taken: "Reviewed the linked events and completed the investigation checklist.",
+    impact: "No customer impact observed.", root_cause: "Scheduled maintenance.", follow_up: "Confirm the next maintenance window." };
+  const invalid = await api(casePath, { status: "investigating", note: "Still reviewing", revision: before.revision,
+    closure_report: fields }, "browser-analyst", tenant, "PATCH");
+  assert.equal(invalid.status, 400);
+  const incomplete = await api(casePath, { status: "benign", note: "Reviewed", revision: before.revision,
+    closure_report: { findings: fields.findings } }, "browser-analyst", tenant, "PATCH");
+  assert.equal(incomplete.status, 400);
+
   await page.getByLabel("Disposition", { exact: true }).selectOption("benign");
   await page.getByLabel("Analyst notes", { exact: true }).fill("Completed investigation checklist and reviewed the linked events.");
+  await page.getByLabel("File a closure report", { exact: true }).check();
+  for (const [label, field] of [["Findings", "findings"], ["Actions taken", "actions_taken"], ["Impact", "impact"],
+    ["Root cause", "root_cause"], ["Follow-up", "follow_up"]]) {
+    await page.getByLabel(label, { exact: true }).fill(fields[field]);
+  }
   await page.getByRole("button", { name: "Save disposition", exact: true }).click();
+  await page.getByText("Closure reports", { exact: true }).click();
+  const history = page.getByRole("region", { name: "Case closure reports", exact: true });
+  await history.getByText(fields.findings, { exact: true }).waitFor();
+  const links = history.getByRole("list", { name: "Closure evidence", exact: true });
+  await links.getByRole("link", { name: "reopened-live-identity-start", exact: true }).waitFor();
+  await links.getByRole("link", { name: "reopened-live-identity-trigger", exact: true }).waitFor();
+  const saved = (await (await api(casePath + "/closure-reports")).json()).items[0];
+  assert.equal(saved.disposition, "benign");
+  assert.deepEqual(saved.report, fields);
+  assert.equal(saved.evidence.filter(({ kind }) => kind === "alert").length, 1);
+  assert.equal((await api(casePath + "/closure-reports", undefined, "foreign-only", otherTenant)).status, 404);
+  const staleClosure = await api(casePath, { status: "benign", note: "Stale closure", revision: before.revision,
+    closure_report: fields }, "browser-analyst", tenant, "PATCH");
+  assert.equal(staleClosure.status, 409);
   await page.getByText("Activity timeline", { exact: true }).click();
   const timeline = page.getByRole("region", { name: "Case activity timeline", exact: true });
-  for (const label of ["Task added", "Task completed", "Task reopened", "Task updated", "Disposition updated"]) {
+  for (const label of ["Task added", "Task completed", "Task reopened", "Task updated", "Closure report filed", "Disposition updated"]) {
     await timeline.getByText(label, { exact: true }).first().waitFor();
   }
+  await links.getByRole("link", { name: "reopened-live-identity-start", exact: true }).click();
+  await page.getByRole("heading", { name: "reopened-live-identity-start", exact: true }).waitFor();
+
+  const reopened = await api(casePath, { status: "investigating", note: "Reviewing follow-up",
+    revision: saved.case_revision }, "browser-analyst", tenant, "PATCH");
+  assert.equal(reopened.status, 200);
+  const reopenedCase = await reopened.json();
+  const second = await api(casePath, { status: "benign", note: "Follow-up reviewed",
+    revision: reopenedCase.revision, closure_report: { ...fields, findings: "Follow-up confirmed the maintenance schedule." } },
+    "browser-analyst", tenant, "PATCH");
+  assert.equal(second.status, 200);
+  const historyCheck = (await (await api(casePath + "/closure-reports")).json()).items;
+  assert.equal(historyCheck.length, 2);
+  assert.deepEqual(historyCheck[1], saved);
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);
   assert(audit.some(({ label }) => label === "case.task_completed"));
-  console.log("Case tasks passed: assignment and handoff, completion and reopening, audited disposition, workspace access, and compliance evidence");
+  assert(audit.some(({ label }) => label === "case.closure_report_saved"));
+  console.log("Case tasks passed: assignment and handoff, completion and reopening, structured closure, retained evidence, workspace access, and compliance audit");
 }

@@ -36,7 +36,7 @@ type activityDetail struct {
 	IssueURL      *string `json:"issue_url,omitempty"`
 }
 
-var activityKey = regexp.MustCompile(`^(?:(?:audit|entry|sequence|task):[a-f0-9-]{36}|owner:[0-9]{10}|legacy:note)$`)
+var activityKey = regexp.MustCompile(`^(?:(?:audit|entry|sequence|task|closure):[a-f0-9-]{36}|owner:[0-9]{10}|legacy:note)$`)
 
 // Read only the public columns of audit. Notes and evidence details come from
 // explicitly scoped case records, never from the unredacted audit JSON.
@@ -51,6 +51,10 @@ const activityQuery = `WITH target AS (
 	LEFT JOIN omnitrix.events e ON e.tenant=$1 AND e.id=x.event_id AND $3
 	WHERE (x.alert_id IS NULL OR $4) AND (x.event_id IS NULL OR $3)
 		AND (x.kind NOT IN ('jira_comment_in','jira_comment_out') OR $5)
+	UNION ALL
+	SELECT 'closure:'||r.id::text,r.created_at,'closure_report_saved',r.author,
+		jsonb_build_object('label',r.disposition)
+	FROM target c JOIN omnitrix.case_closure_reports r ON (r.tenant,r.case_id)=($1,c.id)
 	UNION ALL
 	SELECT 'task:'||x.id::text,x.created_at,x.kind,x.actor,
 		jsonb_strip_nulls(jsonb_build_object('task_title',x.title,'task_owner',x.owner))

@@ -2744,6 +2744,7 @@ type CaseActivityEntry = {
 const caseActivityLabels: Record<string, string> = {
   "case.opened": "Case opened", "case.updated": "Disposition updated", "case.alert_group_linked": "Alert group linked", "case.sla_escalated": "SLA escalated",
   sequence_evidence: "Matching sequence event", sequence_success: "Triggering sequence event", note: "Analyst note", disposition_note: "Disposition note", alert_linked: "Alert linked", event_linked: "Evidence linked",
+  closure_report_saved: "Closure report filed",
   task_added: "Task added", task_updated: "Task updated", task_completed: "Task completed", task_reopened: "Task reopened",
   assignment_added: "Case assigned", assignment_cleared: "Assignment cleared", handoff: "Analyst handoff",
   "response.requested": "Playbook requested", "response.approved": "Playbook approved",
@@ -2965,6 +2966,51 @@ function CaseTaskEditor({ path, base, task, canAssign, cancel, saved }: {
   </form>;
 }
 
+type CaseClosureFields = { findings: string; actions_taken: string; impact: string; root_cause: string; follow_up: string };
+
+const closureFieldLabels: Record<keyof CaseClosureFields, string> = {
+  findings: "Findings", actions_taken: "Actions taken", impact: "Impact", root_cause: "Root cause", follow_up: "Follow-up",
+};
+
+type CaseClosureReport = {
+  id: string; case_revision: number; created_at: string; author: string; disposition: CaseStatus;
+  report: Partial<CaseClosureFields>; evidence: { id: string; kind: "alert" | "event"; label: string }[]; evidence_limited: boolean;
+};
+
+function CaseClosureReports({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Closure reports</summary>
+    {open && <ClosureReportHistory path={path + "/closure-reports"} tenant={tenant} refresh={refresh} />}
+  </details>;
+}
+
+function ClosureReportHistory({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
+  const [before, setBefore] = useState<number>();
+  const { data, error } = useRecord<{ items: CaseClosureReport[]; next?: number }>(
+    path + (before ? "?before=" + before : ""), refresh);
+  return <section aria-label="Case closure reports">
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading closure reports…</p>}
+    {data?.items.length === 0 && <p>No closure reports filed.</p>}
+    {data?.items.map((item, index) => <details key={item.id} open={!before && index === 0}>
+      <summary>{statusLabels[item.disposition]} · {formatDate(item.created_at)} · Case revision {item.case_revision}</summary>
+      <p className="muted">Filed by {item.author}</p>
+      <dl>{(Object.keys(closureFieldLabels) as (keyof CaseClosureFields)[]).map((field) => item.report[field] && (
+        <div key={field}><dt>{closureFieldLabels[field]}</dt><dd className="activity-note">{item.report[field]}</dd></div>
+      ))}</dl>
+      {!!item.evidence.length && <ul className="entity-events" aria-label="Closure evidence">
+        {item.evidence.map((ref) => <li key={ref.kind + ":" + ref.id}>
+          <a href={evidenceURL(tenant, ref.kind, ref.id)}>{ref.label}</a><span>{ref.kind}</span>
+        </li>)}
+      </ul>}
+      {item.evidence_limited && <p>Showing the first 100 evidence links. Open the case timeline for more.</p>}
+    </details>)}
+    {before && <button onClick={() => setBefore(undefined)}>Latest closure reports</button>}
+    {data?.next && <button onClick={() => setBefore(data.next)}>Older closure reports</button>}
+  </section>;
+}
+
 function CaseDetail({ path, base, refresh, writable, saved, showAlert, membership, showEvent }: {
   path: string; base: string; refresh: number; writable: boolean; saved: () => void; membership: Membership; showAlert?: (id: string) => void; showEvent?: (id: string) => void;
 }) {
@@ -2982,6 +3028,7 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
       {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
         <dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl>
       )}
+      <CaseClosureReports key={"closure:" + data.id} path={path} tenant={membership.tenant} refresh={refresh} />
       <CaseChecklist key={data.id} path={path} base={base} refresh={refresh} writable={writable}
         canAssign={membership.scopes.includes("cases:coordinate")} changed={saved} />
       <CaseActivityTimeline path={path} membership={membership} refresh={refresh} writable={writable} changed={saved} />
@@ -3222,6 +3269,9 @@ function ResponseActions({ path, refresh, membership, changed }: {
 function CaseEditor({ item, path, saved }: { item: Case; path: string; saved: (item: Case) => void }) {
   const [status, setStatus] = useState(item.status);
   const [note, setNote] = useState(item.note);
+  const [includeReport, setIncludeReport] = useState(false);
+  const [closure, setClosure] = useState<CaseClosureFields>({ findings: "", actions_taken: "", impact: "", root_cause: "", follow_up: "" });
+  const resolved = status === "confirmed" || status === "benign";
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -3230,7 +3280,8 @@ function CaseEditor({ item, path, saved }: { item: Case; path: string; saved: (i
     setSaving(true);
     setError("");
     try {
-      const updated = await api<Case>(path, { method: "PATCH", body: JSON.stringify({ status, note, revision: item.revision }) });
+      const updated = await api<Case>(path, { method: "PATCH", body: JSON.stringify({ status, note, revision: item.revision,
+        closure_report: resolved && includeReport ? closure : undefined }) });
       saved(updated);
     } catch (failure) {
       setError(message(failure));
@@ -3247,6 +3298,17 @@ function CaseEditor({ item, path, saved }: { item: Case; path: string; saved: (i
       <label htmlFor="case-note">Analyst notes</label>
       <textarea id="case-note" rows={5} maxLength={4000} value={note} disabled={saving}
         required={status === "confirmed" || status === "benign"} onChange={(event) => setNote(event.target.value)} />
+      {resolved && <label><input type="checkbox" checked={includeReport} disabled={saving}
+        onChange={(event) => setIncludeReport(event.target.checked)} /> File a closure report</label>}
+      {resolved && includeReport && <fieldset disabled={saving}>
+        <legend>Closure report</legend>
+        <p>Includes the opening alert and events already linked to the case.</p>
+        {(Object.keys(closureFieldLabels) as (keyof CaseClosureFields)[]).map((field) => <label key={field}>
+          {closureFieldLabels[field]}<textarea maxLength={2000} rows={3}
+            required={field === "findings" || field === "actions_taken"} value={closure[field]}
+            onChange={(event) => setClosure({ ...closure, [field]: event.target.value })} />
+        </label>)}
+      </fieldset>}
       {error && <p role="alert">{error}</p>}
       <button type="submit" className="primary" disabled={saving}>{saving ? "Saving…" : "Save disposition"}</button>
     </form>
