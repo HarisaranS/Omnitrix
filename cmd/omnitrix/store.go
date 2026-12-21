@@ -332,8 +332,10 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 func (s store) processWithAliases(ctx context.Context, tenant string, rules []rule, configured entityIndex) (int, error) {
 	var processed int
 	err := s.transaction(ctx, tenant, func(tx pgx.Tx) error {
+		// Workers update processed_at only. This lock permits foreign-key checks
+		// when another worker links a pending event as sequence evidence.
 		rows, err := tx.Query(ctx, `SELECT id::text, source, normalized FROM omnitrix.events
-			WHERE tenant = $1 AND processed_at IS NULL ORDER BY received_at, id LIMIT 128 FOR UPDATE SKIP LOCKED`, tenant)
+			WHERE tenant = $1 AND processed_at IS NULL ORDER BY received_at, id LIMIT 128 FOR NO KEY UPDATE SKIP LOCKED`, tenant)
 		if err != nil {
 			return err
 		}
