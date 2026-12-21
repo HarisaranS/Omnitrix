@@ -10,6 +10,7 @@ import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
 import { testMISP } from "./misp.mjs";
 import { testSigninSequence } from "./signin-sequence.mjs";
+import { createWorkspaceAliasFixtures, verifyWorkspaceAliasEdits } from "./workspace-aliases.mjs";
 import { testSequenceAliases } from "./sequence-aliases.mjs";
 import { testManagedSequence } from "./managed-sequence.mjs";
 import { testThreatIntelligence } from "./threat-intel.mjs";
@@ -61,15 +62,6 @@ try {
       { source: "entra", actor: entraActor }, { source: "aws-cloudtrail", actor: awsActor },
       { source: "defender-browser", device_id: "endpoint-01", provider_tenant_id: providerTenant },
       { source: "defender-browser", device_id: "endpoint-02", provider_tenant_id: providerTenant },
-    ] }, { tenant, id: "sequence-identity", aliases: [
-      { source: "browser-fixture", actor: "sequence-local-user" },
-      { source: "entra", actor: "sequence-entra-user" },
-    ] }, { tenant, id: "sequence-device", aliases: [
-      { source: "defender-browser", device_id: "sequence-device-1", provider_tenant_id: providerTenant },
-      { source: "defender-browser", device_id: "sequence-device-duplicate", provider_tenant_id: providerTenant },
-      { source: "defender-secondary", device_id: "sequence-device-2", provider_tenant_id: providerTenant },
-      { source: "defender-secondary", device_id: "sequence-device-wrong-provider",
-        provider_tenant_id: "287cb288-c8d8-47e4-b4d9-15cd16471111" },
     ] }, { tenant, id: "sequence-other-device", aliases: [
       { source: "defender-browser", device_id: "sequence-device-foreign-key", provider_tenant_id: providerTenant },
       { source: "defender-secondary", device_id: "sequence-device-foreign-key", provider_tenant_id: providerTenant },
@@ -482,8 +474,11 @@ try {
   await testMISP({ page, url, tenant, otherTenant, token, secret, temp, binary: mispBinary });
   await testSigninSequence({ page, url, tenant, token, secret, otherToken: otherBrowserToken });
   await testManagedSequence({ page, reviewer, url, tenant, otherTenant, token, entraToken, otherToken: otherBrowserToken, secret });
+  const workspaceAliases = { page, url, tenant, otherTenant, secret, providerTenant };
+  await createWorkspaceAliasFixtures(workspaceAliases);
   await testSequenceAliases({ page, reviewer, url, tenant, otherTenant, token, entraToken, secret,
     otherToken: otherBrowserToken, defenderToken, secondDefenderToken, sendEndpoint, providerTenant });
+  await verifyWorkspaceAliasEdits(workspaceAliases);
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

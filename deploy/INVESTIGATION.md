@@ -6,7 +6,7 @@ The **Entity timeline** is available from an alert and its case. It shows the al
 
 Apply [021_endpoint_timeline.sql](../db/021_endpoint_timeline.sql) outside an enclosing transaction so PostgreSQL can create the device index concurrently. Use identical mappings on each API replica.
 
-Add entries to the protected Omnitrix configuration under `entities`. Identity aliases use the exact source and normalized actor. Entra uses the user object ID and CloudTrail uses the AWS principal ARN when available, or the principal ID otherwise. Map an AWS role session only when you can attribute the exact identity to the entity. Defender aliases use the exact collector source and Defender for Endpoint device ID together with the originating Microsoft tenant ID. The Defender source can be registered in workspace Setup or configured statically.
+Workspace administrators can create, edit, or delete groups under **Setup → Entity aliases** after applying [migration 030](../db/030_workspace_aliases.sql). Enter the stable entity ID and its exact connector aliases. Identity aliases use the exact source and normalized actor. Entra uses the user object ID and CloudTrail uses the AWS principal ARN when available, or the principal ID otherwise. Map an AWS role session only when you can attribute the exact identity to the entity. Defender aliases use the exact collector source and Defender for Endpoint device ID together with the originating Microsoft tenant ID. The Defender source can be registered in workspace Setup or configured statically.
 
 ```json
 {
@@ -22,6 +22,10 @@ Add entries to the protected Omnitrix configuration under `entities`. Identity a
 }
 ```
 
-Each entity accepts 2–16 aliases. An alias belongs to at most one entity in each workspace. Map a device to an identity only when you can verify the association. Hostnames and display names are shown for context and are not used as join keys. The timeline evaluates all stable device IDs on a Defender alert; an event that matches multiple aliases appears once. A matched event does not expand the timeline into other entities.
+Each entity accepts 2–16 aliases. A workspace supports up to 128 groups created in Setup. An alias belongs to at most one entity in each workspace. Create, edit, and delete operations record the actor, entity ID, revisions, and alias counts in the audit log. ISO 27001 evidence exports include these audit entries.
+
+You can also provision aliases through protected deployment configuration under `entities`, as shown above. Those groups appear read-only in Setup and reserve their IDs and aliases. If a later deployment change conflicts with a workspace group, that workspace group becomes inactive until an administrator edits or removes it or the deployment conflict is resolved. Use the same deployment configuration on all API and worker nodes. Database-backed changes take effect on the next lookup. Stored alert and case evidence links remain available after alias changes.
+
+Map a device to an identity only when you can verify the association. Hostnames and display names are shown for context and are not used as join keys. The timeline evaluates all stable device IDs on a Defender alert; an event that matches multiple aliases appears once. A matched event does not expand the timeline into other entities.
 
 Without a verified mapping, the timeline shows exact same-source actor or Defender device ID matches. Defender matches also require the same Microsoft tenant. A Defender observation without a stable device ID remains available as alert evidence. Mappings apply at read time to retained events, including observations collected before this upgrade. Reads are audited and new Copilot summaries use the same correlation rules.

@@ -329,7 +329,7 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 	return s.processWithAliases(ctx, tenant, rules, nil)
 }
 
-func (s store) processWithAliases(ctx context.Context, tenant string, rules []rule, entities map[entityAlias]entityConfig) (int, error) {
+func (s store) processWithAliases(ctx context.Context, tenant string, rules []rule, configured entityIndex) (int, error) {
 	var processed int
 	err := s.transaction(ctx, tenant, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id::text, source, normalized FROM omnitrix.events
@@ -356,6 +356,13 @@ func (s store) processWithAliases(ctx context.Context, tenant string, rules []ru
 		managed, err := publishedDetections(ctx, tx, tenant)
 		if err != nil {
 			return err
+		}
+		entities := configured
+		if slices.ContainsFunc(managed, func(r rule) bool { return r.sequence != nil && r.sequence.usesAliases() }) {
+			entities, err = readEntityIndex(ctx, tx, tenant, configured)
+			if err != nil {
+				return err
+			}
 		}
 		// Acquire suppression keys in the same order across workers. Preserve arrival order within a key.
 		if slices.ContainsFunc(managed, func(r rule) bool { return r.suppressionMinutes > 0 }) {

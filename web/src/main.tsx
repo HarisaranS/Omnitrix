@@ -406,7 +406,7 @@ type SetupState = {
 };
 
 function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
-  const [step, setStep] = useState<"team" | "connectors" | "verify" | "data">("team");
+  const [step, setStep] = useState<"team" | "connectors" | "verify" | "data" | "aliases">("team");
   const [refresh, setRefresh] = useState(0);
   const [testID, setTestID] = useState("");
   const [waiting, setWaiting] = useState(false);
@@ -428,6 +428,7 @@ function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
     <nav className="sections" aria-label="Setup steps">
       <button aria-current={step === "team" ? "step" : undefined} onClick={() => setStep("team")}>Team roles</button>
       <button aria-current={step === "connectors" ? "step" : undefined} onClick={() => setStep("connectors")}>Connectors</button>
+      <button aria-current={step === "aliases" ? "step" : undefined} onClick={() => setStep("aliases")}>Entity aliases</button>
       <button aria-current={step === "data" ? "step" : undefined} onClick={() => setStep("data")}>Data policy</button>
       <button aria-current={step === "verify" ? "step" : undefined} onClick={() => setStep("verify")}>Verify pipeline</button>
     </nav>
@@ -441,11 +442,125 @@ function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
       <SetupConnectors tenant={tenant} path={path} connectors={data.connectors} changed={changed} />
       <button onClick={() => setStep("verify")}>Continue to verification</button>
     </>}
+    {data && step === "aliases" && <WorkspaceAliases key={tenant} path={path + "/aliases"} />}
     {data && step === "data" && <WorkspaceDataPolicy path={path + "/data-policy"} />}
     {data && step === "verify" &&
       <SetupVerify path={path} tenant={tenant} test={test} waiting={waiting} timedOut={timedOut}
         refresh={changed} queued={(id) => { setTestID(id); setTimedOut(false); setWaiting(true); changed(); }} />}
   </section>;
+}
+
+type EntityAlias = { source: string; actor?: string; device_id?: string; provider_tenant_id?: string };
+type WorkspaceEntity = { id: string; aliases: EntityAlias[]; revision?: string; conflict?: boolean };
+type AliasEditorRow = EntityAlias & { key: number; kind: "identity" | "device" };
+
+function WorkspaceAliases({ path }: { path: string }) {
+  const [refresh, setRefresh] = useState(0);
+  const [editing, setEditing] = useState<WorkspaceEntity | null>(null);
+  const [status, setStatus] = useState("");
+  const { data, error } = useRecord<{ items: WorkspaceEntity[] }>(path, refresh);
+  function changed(result: string) {
+    setEditing(null);
+    setStatus(result);
+    setRefresh((count) => count + 1);
+  }
+  return <section aria-label="Entity alias management">
+    <h3>Entity aliases</h3>
+    <p>Map exact collector actors or Defender device IDs to a shared entity for rules and investigations.</p>
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading entity aliases…</p>}
+    {status && <p role="status">{status}</p>}
+    {data && !editing && <button onClick={() => { setStatus(""); setEditing({ id: "", aliases: [] }); }}>New entity</button>}
+    {editing && <EntityAliasForm key={editing.id} path={path} entity={editing} changed={changed}
+      cancel={() => setEditing(null)} />}
+    {data?.items.length === 0 && <p>No entities configured.</p>}
+    {data && <ul className="entity-events" aria-label="Alias groups">
+      {data.items.map((entity) => <li key={(entity.revision ? "workspace:" : "config:") + entity.id}>
+        <strong>{entity.id}</strong>
+        {!entity.revision && <span>Deployment configuration</span>}
+        {entity.conflict && <span role="status">Inactive because this group conflicts with deployment configuration.</span>}
+        {entity.revision && <button disabled={!!editing} onClick={() => { setStatus(""); setEditing(entity); }}>
+          Edit {entity.id}
+        </button>}
+        <ul>{entity.aliases.map((alias, index) => <li key={index}>
+          {alias.source} · {alias.actor ? "Identity " + alias.actor : "Device " + alias.device_id + " · Microsoft tenant " + alias.provider_tenant_id}
+        </li>)}</ul>
+      </li>)}
+    </ul>}
+  </section>;
+}
+
+function EntityAliasForm({ path, entity, changed, cancel }: {
+  path: string; entity: WorkspaceEntity; changed: (message: string) => void; cancel: () => void;
+}) {
+  const [id, setID] = useState(entity.id);
+  const [rows, setRows] = useState<AliasEditorRow[]>(() =>
+    (entity.aliases.length ? entity.aliases : [{ source: "" }, { source: "" }]).map((alias, key) => ({
+      ...alias, key, kind: alias.device_id ? "device" : "identity",
+    })));
+  const [nextKey, setNextKey] = useState(rows.length);
+  const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [error, setError] = useState("");
+  function change(key: number, patch: Partial<AliasEditorRow>) {
+    setRows(rows.map((row) => row.key === key ? { ...row, ...patch } : row));
+  }
+  async function save(remove = false) {
+    const aliases = rows.map<EntityAlias>((row) => row.kind === "identity" ?
+      { source: row.source, actor: row.actor } :
+      { source: row.source, device_id: row.device_id, provider_tenant_id: row.provider_tenant_id });
+    setBusy(true);
+    setError("");
+    try {
+      await api(path + "/" + encodeURIComponent(id), {
+        method: remove ? "DELETE" : "PUT",
+        body: JSON.stringify({ revision: entity.revision, aliases: remove ? undefined : aliases }),
+      });
+      changed(remove ? "Entity deleted." : "Entity saved.");
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form className="notice search-form" aria-label="Entity editor"
+    onSubmit={(event) => { event.preventDefault(); if (!removing) void save(); }}>
+    <label>Entity ID<input value={id} onChange={(e) => setID(e.target.value)}
+      readOnly={!!entity.revision} maxLength={128} required /></label>
+    {rows.map((row, index) => <fieldset key={row.key} disabled={busy || removing}>
+      <legend>Alias {index + 1}</legend>
+      <label>Alias type<select value={row.kind} onChange={(e) => change(row.key, { kind: e.target.value as AliasEditorRow["kind"] })}>
+        <option value="identity">Identity</option><option value="device">Defender device</option>
+      </select></label>
+      <label>Collector source<input value={row.source} onChange={(e) => change(row.key, { source: e.target.value })}
+        maxLength={128} required /></label>
+      {row.kind === "identity" ?
+        <label>Normalized actor<input value={row.actor ?? ""} onChange={(e) => change(row.key, { actor: e.target.value })}
+          maxLength={256} required /></label> : <>
+          <label>Defender device ID<input value={row.device_id ?? ""} onChange={(e) => change(row.key, { device_id: e.target.value })}
+            maxLength={128} required /></label>
+          <label>Microsoft tenant ID<input value={row.provider_tenant_id ?? ""}
+            onChange={(e) => change(row.key, { provider_tenant_id: e.target.value })} maxLength={36} required /></label>
+        </>}
+      <button type="button" disabled={rows.length <= 2} onClick={() => setRows(rows.filter((alias) => alias.key !== row.key))}>
+        Remove alias {index + 1}
+      </button>
+    </fieldset>)}
+    {removing ? <>
+      <p>Delete {entity.id}? Future correlation will use the remaining entity mappings.</p>
+      <button type="button" disabled={busy} onClick={() => void save(true)}>Confirm delete</button>
+      <button type="button" disabled={busy} onClick={() => setRemoving(false)}>Keep entity</button>
+    </> : <>
+      <button type="button" disabled={busy || rows.length >= 16} onClick={() => {
+        setRows([...rows, { key: nextKey, source: "", kind: "identity" }]);
+        setNextKey(nextKey + 1);
+      }}>Add alias</button>
+      <button disabled={busy}>Save entity</button>
+      {entity.revision && <button type="button" disabled={busy} onClick={() => setRemoving(true)}>Delete entity</button>}
+      <button type="button" disabled={busy} onClick={cancel}>Cancel</button>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </form>;
 }
 
 type DataPolicy = { daily_events: number; daily_bytes: number; retention_days: number };

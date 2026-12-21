@@ -48,23 +48,32 @@ func (cfg *configuration) indexEntities() error {
 		}
 		ids[entity.Tenant][entity.ID] = true
 		for i, alias := range entity.Aliases {
-			if alias.DeviceID != "" {
-				if alias.Actor != "" || !identifier.MatchString(alias.Source) || alias.Source == setupTestSource ||
-					!validAliasValue(alias.DeviceID, 128) || !defender.TenantID.MatchString(alias.ProviderTenant) {
-					return errors.New("device alias requires a source, Defender device ID and Microsoft tenant ID")
-				}
-				alias.ProviderTenant = strings.ToLower(alias.ProviderTenant)
-				entity.Aliases[i] = alias
-			} else if !identifier.MatchString(alias.Source) || alias.Source == setupTestSource || alias.ProviderTenant != "" || !validAliasValue(alias.Actor, 256) {
-				return errors.New("identity alias requires a valid collector source name and actor")
+			normalized, err := normalizeEntityAlias(alias)
+			if err != nil {
+				return err
 			}
-			if _, exists := cfg.entities[entity.Tenant][alias]; exists {
+			entity.Aliases[i] = normalized
+			if _, exists := cfg.entities[entity.Tenant][normalized]; exists {
 				return errors.New("entity alias already assigned in tenant")
 			}
-			cfg.entities[entity.Tenant][alias] = entity
+			cfg.entities[entity.Tenant][normalized] = entity
 		}
 	}
 	return nil
+}
+
+func normalizeEntityAlias(alias entityAlias) (entityAlias, error) {
+	if alias.DeviceID != "" {
+		if alias.Actor != "" || !identifier.MatchString(alias.Source) || alias.Source == setupTestSource ||
+			!validAliasValue(alias.DeviceID, 128) || !defender.TenantID.MatchString(alias.ProviderTenant) {
+			return alias, errors.New("Device aliases require a collector source, Defender device ID, and Microsoft tenant ID.")
+		}
+		alias.ProviderTenant = strings.ToLower(alias.ProviderTenant)
+	} else if !identifier.MatchString(alias.Source) || alias.Source == setupTestSource ||
+		alias.ProviderTenant != "" || !validAliasValue(alias.Actor, 256) {
+		return alias, errors.New("Identity aliases require a collector source and exact actor.")
+	}
+	return alias, nil
 }
 
 func validAliasValue(value string, limit int) bool {
@@ -95,11 +104,15 @@ func (s server) investigation(w http.ResponseWriter, r *http.Request, p session)
 		if result.Seed.Event.Endpoint == nil {
 			result.Actor = result.Seed.Event.Actor
 		}
-		_, result.EntityIDs = s.config.correlationAliases(p.Tenant, result.Seed)
+		entities, err := readEntityIndex(ctx, tx, p.Tenant, s.config.entities[p.Tenant])
+		if err != nil {
+			return err
+		}
+		_, result.EntityIDs = entities.correlationAliases(result.Seed)
 		if len(result.EntityIDs) == 1 {
 			result.EntityID = result.EntityIDs[0]
 		}
-		result.Related, result.Truncated, err = s.config.correlateEvents(ctx, tx, p.Tenant, result.Seed, result.WindowMinutes, pageSize)
+		result.Related, result.Truncated, err = entities.correlateEvents(ctx, tx, p.Tenant, result.Seed, result.WindowMinutes, pageSize)
 		if err != nil {
 			return err
 		}
@@ -131,12 +144,12 @@ func eventAliases(source string, event normalizedEvent) []entityAlias {
 	return nil
 }
 
-func (cfg configuration) correlationAliases(tenant string, seed eventRow) ([]entityAlias, []string) {
+func (entities entityIndex) correlationAliases(seed eventRow) ([]entityAlias, []string) {
 	aliases := map[entityAlias]bool{}
 	groups := map[string]bool{}
 	for _, key := range eventAliases(seed.Source, seed.Event) {
 		aliases[key] = true
-		entity := cfg.entities[tenant][key]
+		entity := entities[key]
 		if entity.ID == "" || groups[entity.ID] {
 			continue
 		}
@@ -148,8 +161,8 @@ func (cfg configuration) correlationAliases(tenant string, seed eventRow) ([]ent
 	return slices.Collect(maps.Keys(aliases)), slices.Sorted(maps.Keys(groups))
 }
 
-func (cfg configuration) correlateEvents(ctx context.Context, tx pgx.Tx, tenant string, seed eventRow, minutes, limit int) ([]eventRow, bool, error) {
-	aliases, _ := cfg.correlationAliases(tenant, seed)
+func (entities entityIndex) correlateEvents(ctx context.Context, tx pgx.Tx, tenant string, seed eventRow, minutes, limit int) ([]eventRow, bool, error) {
+	aliases, _ := entities.correlationAliases(seed)
 	if len(aliases) == 0 {
 		return []eventRow{}, false, nil
 	}

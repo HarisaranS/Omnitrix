@@ -64,7 +64,7 @@ func (b *graphBuilder) record(kind, id, label, detail string) string {
 	return b.addNode(graphNode{Key: kind + ":" + id, Kind: kind, Label: label, Context: detail, RecordID: id})
 }
 
-func (b *graphBuilder) event(cfg configuration, tenant string, event eventRow) {
+func (b *graphBuilder) event(entities entityIndex, event eventRow) {
 	label := event.Event.Message
 	if label == "" {
 		label = event.SourceID
@@ -73,7 +73,7 @@ func (b *graphBuilder) event(cfg configuration, tenant string, event eventRow) {
 	observe := func(alias entityAlias, node graphNode, relationship string) {
 		observed := b.addNode(node)
 		b.connect(observed, key, relationship)
-		if entity := cfg.entities[tenant][alias]; entity.ID != "" {
+		if entity := entities[alias]; entity.ID != "" {
 			group := b.addNode(graphNode{Key: "entity:" + entity.ID, Kind: "entity", Label: entity.ID, Context: "Configured entity"})
 			b.connect(group, observed, "Configured alias")
 		}
@@ -120,12 +120,16 @@ func (s server) investigationGraph(kind string) func(http.ResponseWriter, *http.
 			if err != nil {
 				return err
 			}
-			b.event(s.config, p.Tenant, seed)
+			entities, err := readEntityIndex(ctx, tx, p.Tenant, s.config.entities[p.Tenant])
+			if err != nil {
+				return err
+			}
+			b.event(entities, seed)
 			eventIDs := []string{seed.ID}
 			seenEvents := map[string]bool{seed.ID: true}
 			addEvent := func(event eventRow) {
 				if !seenEvents[event.ID] {
-					b.event(s.config, p.Tenant, event)
+					b.event(entities, event)
 					seenEvents[event.ID] = true
 					eventIDs = append(eventIDs, event.ID)
 				}
@@ -146,7 +150,7 @@ func (s server) investigationGraph(kind string) func(http.ResponseWriter, *http.
 					}
 				}
 			}
-			related, limited, err := s.config.correlateEvents(ctx, tx, p.Tenant, seed, graphWindowMinutes, graphRelatedLimit)
+			related, limited, err := entities.correlateEvents(ctx, tx, p.Tenant, seed, graphWindowMinutes, graphRelatedLimit)
 			if err != nil {
 				return err
 			}

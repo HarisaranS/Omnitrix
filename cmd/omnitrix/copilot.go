@@ -201,7 +201,11 @@ func (s server) generateSummary(w http.ResponseWriter, r *http.Request, p sessio
 		if err != nil {
 			return err
 		}
-		related, truncated, err := s.config.correlateEvents(ctx, tx, p.Tenant, seed, copilotWindowMinutes, copilotRelatedLimit)
+		entities, err := readEntityIndex(ctx, tx, p.Tenant, s.config.entities[p.Tenant])
+		if err != nil {
+			return err
+		}
+		related, truncated, err := entities.correlateEvents(ctx, tx, p.Tenant, seed, copilotWindowMinutes, copilotRelatedLimit)
 		if err != nil {
 			return err
 		}

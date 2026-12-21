@@ -336,7 +336,15 @@ func (s server) dryRunDetection(w http.ResponseWriter, r *http.Request, p sessio
 		result.From = result.To.Add(-time.Duration(input.Hours) * time.Hour)
 		compiled := item.Definition.compile(id, version)
 		if compiled.sequence != nil {
-			if err := previewSequence(ctx, tx, p.Tenant, compiled.sequence, &result, compiled.sequence.aliases(s.config.entities[p.Tenant])); err != nil {
+			var aliases []sequenceAlias
+			if compiled.sequence.usesAliases() {
+				entities, err := readEntityIndex(ctx, tx, p.Tenant, s.config.entities[p.Tenant])
+				if err != nil {
+					return err
+				}
+				aliases = compiled.sequence.aliases(entities)
+			}
+			if err := previewSequence(ctx, tx, p.Tenant, compiled.sequence, &result, aliases); err != nil {
 				return err
 			}
 		} else {
