@@ -24,22 +24,25 @@ func MakeAuditorPackage(issuer string, bundle, revocations []byte) ([]byte, erro
 		RevocationList: revocations, RevocationListSHA256: Digest(revocations)})
 }
 
-func VerifyWithAuditorPackage(path, packagePath, issuer, currentDigest string, root ed25519.PublicKey) (Manifest, error) {
+// VerifyWithAuditorPackage returns the SHA-256 of the bytes read even if verification fails.
+func VerifyWithAuditorPackage(path, packagePath, issuer, currentDigest string, root ed25519.PublicKey) (Manifest, string, error) {
 	data, err := readTrustInput(packagePath, 3*trustInputLimit)
 	if err != nil {
-		return Manifest{}, err
+		return Manifest{}, "", err
 	}
-	if Digest(data) != currentDigest {
-		return Manifest{}, errors.New("auditor package does not match the current fingerprint; it may have been modified or superseded")
+	fingerprint := Digest(data)
+	if fingerprint != currentDigest {
+		return Manifest{}, fingerprint, errors.New("auditor package does not match the current fingerprint; it may have been modified or superseded")
 	}
 	var pack auditorPackage
 	if json.Unmarshal(data, &pack) != nil || pack.Version != 1 || issuer == "" || pack.Issuer != issuer ||
 		len(pack.TrustBundle) == 0 || len(pack.TrustBundle) > trustInputLimit ||
 		len(pack.RevocationList) == 0 || len(pack.RevocationList) > trustInputLimit {
-		return Manifest{}, errors.New("invalid auditor package or unexpected issuer")
+		return Manifest{}, fingerprint, errors.New("invalid auditor package or unexpected issuer")
 	}
-	return verifyTrustInputs(path, TrustBundleVerification{
+	manifest, err := verifyTrustInputs(path, TrustBundleVerification{
 		Issuer: issuer, BundleSigner: root, BundleDigest: pack.TrustBundleSHA256,
 		RevocationsSigner: root, RevocationsDigest: pack.RevocationListSHA256,
 	}, pack.TrustBundle, pack.RevocationList)
+	return manifest, fingerprint, err
 }

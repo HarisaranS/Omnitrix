@@ -230,9 +230,9 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
       "--revocation-signing-key", list.signer, "--issuer", evidenceVerification.issuer, file]);
   const payloadOf = (data) => JSON.parse(Buffer.from(JSON.parse(data).payload, "base64"));
 
-  const verifyPackage = (file, packageFile, digest, pinnedKey) => run(evidenceVerification.binary,
+  const verifyPackage = (file, packageFile, digest, pinnedKey, ...options) => run(evidenceVerification.binary,
     ["--auditor-package", packageFile, "--bundle-signing-key", pinnedKey,
-      "--current-package-sha256", digest, "--issuer", evidenceVerification.issuer, file]);
+      "--current-package-sha256", digest, "--issuer", evidenceVerification.issuer, ...options, file]);
   const initialPackagePath = await firstPackage.path();
   await verifyPackage(zipFile, initialPackagePath, fingerprint(await readFile(initialPackagePath)), evidenceVerification.trustPublicKey);
   await verifyTrusted(zipFile, oldTrustFile);
@@ -384,6 +384,28 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   assert.equal(payloadOf(includedBundle).issued_at, payloadOf(includedList).issued_at);
   const packagedManifest = JSON.parse((await verifyPackage(newZIP, currentPackageFile, packageFingerprint, newRoot.replacementPublic)).stdout);
   assert.equal(packagedManifest.export_id, rotated.export_id);
+  const receipt = JSON.parse((await verifyPackage(newZIP, currentPackageFile, packageFingerprint, newRoot.replacementPublic, "--receipt")).stdout);
+  assert.deepEqual(receipt, {
+    export_id: rotated.export_id,
+    auditor_package_sha256: packageFingerprint,
+    signing_key_id: rotated.signing_key_id,
+    result: "verified",
+  });
+  const staleDigest = fingerprint(await readFile(beforeRevocationPackage));
+  const expectFailureReceipt = (digest, message) => (err) => {
+    assert.equal(err.code, 1);
+    assert.match(err.stderr, message);
+    assert.deepEqual(JSON.parse(err.stdout), {
+      export_id: null, auditor_package_sha256: digest, signing_key_id: null, result: "failed",
+    });
+    return true;
+  };
+  await assert.rejects(verifyPackage(newZIP, beforeRevocationPackage, packageFingerprint, newRoot.replacementPublic, "--receipt"),
+    expectFailureReceipt(staleDigest, /package.*superseded/));
+  await assert.rejects(verifyPackage(zipFile, currentPackageFile, packageFingerprint, newRoot.replacementPublic, "--receipt"),
+    expectFailureReceipt(packageFingerprint, /absent from the trusted key bundle/));
+  console.log("Offline verification receipts passed: successful and rejected exports emitted JSON with the expected exit status");
+
   await assert.rejects(verifyPackage(newZIP, beforeRevocationPackage, packageFingerprint, newRoot.replacementPublic), /package.*superseded/);
   await assert.rejects(verifyPackage(newZIP, currentPackageFile, packageFingerprint, evidenceVerification.trustPublicKey), /revocation list signature/);
   await assert.rejects(verifyPackage(zipFile, currentPackageFile, packageFingerprint, newRoot.replacementPublic), /absent from the trusted key bundle/);

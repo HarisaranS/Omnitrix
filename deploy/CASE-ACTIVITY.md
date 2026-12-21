@@ -100,6 +100,8 @@ Publish the current package fingerprint with the expected issuer and pinned publ
 
 The command checks the package fingerprint, both inner fingerprints and signatures, both expiration windows, and revocation before verifying the case export. A successful run prints the authenticated case manifest without extracting files.
 
+For a machine-readable receipt, add `--receipt` to the auditor package command and redirect stdout to a JSON file. A successful receipt has `result: "verified"` and records the authenticated `export_id`, `signing_key_id`, and the SHA-256 of the auditor package actually read. A verification failure emits `result: "failed"`, reports its reason on stderr, and exits nonzero. A failed receipt leaves the export and signing key IDs null, and leaves the package fingerprint null if verification did not read the package. The receipt records the local verifier's result and carries no separate signature.
+
 ### Rotate the trust-bundle signing key
 
 1. Apply [migration 039](../db/039_trust_signing_rotation.sql) and upgrade every bundle-serving API replica with the existing trust signing key mounted. The first upgraded instance registers that key in PostgreSQL. Keep the case evidence signing key in place during this rollout.
