@@ -72,13 +72,18 @@ let browser;
 const apps = [];
 try {
   const signing = generateKeyPairSync("ed25519");
+  const trust = generateKeyPairSync("ed25519");
+  const trustSigningKey = join(temp, "trust-signing.pem");
+  const trustPublicKey = join(temp, "trust-public.pem");
+  await writeFile(trustSigningKey, trust.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  await writeFile(trustPublicKey, trust.publicKey.export({ type: "spki", format: "pem" }));
   const signingKeyFile = join(temp, "evidence-signing.pem");
   const publicKey = join(temp, "evidence-public.pem");
   const untrustedKey = join(temp, "untrusted-public.pem");
   await writeFile(signingKeyFile, signing.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
   await writeFile(publicKey, signing.publicKey.export({ type: "spki", format: "pem" }));
   await writeFile(untrustedKey, generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }));
-  const evidenceVerification = { issuer: "browser-" + suffix + ".omnitrix.test", publicKey, untrustedKey, binary: resolve(verifierBinary), temp };
+  const evidenceVerification = { issuer: "browser-" + suffix + ".omnitrix.test", publicKey, untrustedKey, trustPublicKey, trustPrivateKey: trust.privateKey, binary: resolve(verifierBinary), temp };
   await writeFile(config, JSON.stringify({
     tenants: [tenant, otherTenant],
     collectors: [
@@ -127,7 +132,7 @@ try {
       env: { ...process.env, DATABASE_URL: database, OMNITRIX_CONFIG: config,
         OMNITRIX_LISTEN: address, OMNITRIX_PROXY_SECRET: secret,
         OMNITRIX_EVIDENCE_ISSUER: evidenceVerification.issuer, OMNITRIX_EVIDENCE_SIGNING_KEY_FILE: keyFile,
-        ...rotation },
+        OMNITRIX_EVIDENCE_TRUST_SIGNING_KEY_FILE: trustSigningKey, ...rotation },
       stdio: ["ignore", "ignore", "inherit"],
     });
     apps.push(instance);

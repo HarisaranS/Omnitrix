@@ -36,15 +36,18 @@ type exportCustodyEntry struct {
 }
 
 type evidenceSigner struct {
-	issuer string
-	keyID  string
-	key    ed25519.PrivateKey
+	issuer     string
+	keyID      string
+	key        ed25519.PrivateKey
+	trustKey   ed25519.PrivateKey
+	trustKeyID string
 }
 
 func loadEvidenceSigner() (*evidenceSigner, error) {
 	issuer := os.Getenv("OMNITRIX_EVIDENCE_ISSUER")
 	path := os.Getenv("OMNITRIX_EVIDENCE_SIGNING_KEY_FILE")
-	if issuer == "" && path == "" {
+	trustPath := os.Getenv("OMNITRIX_EVIDENCE_TRUST_SIGNING_KEY_FILE")
+	if issuer == "" && path == "" && trustPath == "" {
 		return nil, nil
 	}
 	if !identifier.MatchString(issuer) || path == "" {
@@ -58,7 +61,18 @@ func loadEvidenceSigner() (*evidenceSigner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &evidenceSigner{issuer: issuer, keyID: keyID, key: key}, nil
+	signer := &evidenceSigner{issuer: issuer, keyID: keyID, key: key}
+	if trustPath != "" {
+		signer.trustKey, err = evidencebundle.ReadPrivateKey(trustPath)
+		if err != nil {
+			return nil, errors.New("cannot load the Ed25519 trust signing key from OMNITRIX_EVIDENCE_TRUST_SIGNING_KEY_FILE")
+		}
+		signer.trustKeyID, err = evidencebundle.KeyID(signer.trustKey.Public().(ed25519.PublicKey))
+		if err != nil || signer.trustKeyID == keyID {
+			return nil, errors.New("the trust signing key must be distinct from the evidence signing key")
+		}
+	}
+	return signer, nil
 }
 
 type evidenceExportManifest struct {

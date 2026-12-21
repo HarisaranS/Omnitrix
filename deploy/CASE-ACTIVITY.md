@@ -51,7 +51,7 @@ For the production Compose profile, pass those settings through a site-specific 
 1. Generate a new owner-only private key and mount it at the configured key path on the replacement API instances.
 2. Set `OMNITRIX_EVIDENCE_PREVIOUS_KEY_ID` to the current key fingerprint from a verified export and `OMNITRIX_EVIDENCE_ROTATION_REASON` to the change record or reason. Roll out the replacement API instances with these settings. The first one to activate the key commits the public key and audit records atomically. Other instances with the same new key can start without recording another rotation.
 3. Drain any instances with the retired key and remove the rotation settings from the deployment configuration. Retired instances reject new evidence exports. For uninterrupted downloads during rollout, route export traffic to the replacement instances as they become ready. Upgrade all API nodes to this release before rotating so they all enforce the active-key check.
-4. Download **Download evidence verification keys** from a case's closure reports. Send the JSON file and the expected issuer through a trusted channel separately from evidence ZIPs. Refresh auditors' copies after each rotation. The archive's signature identifies which trusted key to use.
+4. Publish a fresh auditor trust bundle and its fingerprint after each rotation. The archive's signature identifies which trusted key to use.
 
 PostgreSQL retains the issuer, previous and new fingerprints, activation time and reason in append-only `omnitrix.evidence_signing_history`. Workspace audit entries also record the rotation. Back up the registry alongside case data. Keys retired before deploying this feature can still be verified with their separately retained public PEM. Routine rotation preserves trust in the prior key.
 
@@ -61,11 +61,28 @@ Apply [migration 038](../db/038_evidence_signing_revocation.sql) and upgrade eve
 
 Download and distribute a fresh trust bundle. It omits the revoked key, so the offline verifier rejects any export signed by it regardless of when it was created. Auditors must replace older copies and stop using standalone PEM files for revoked keys. Offline verification relies on the trust material supplied to it. If a database restore predates a revocation, reapply the revocation from the incident record before serving trust bundles.
 
+### Issue and verify a signed auditor trust bundle
+
+Generate a dedicated Ed25519 key pair for signing trust bundles. Mount the owner-only private key read-only on each bundle-serving API node, using `OMNITRIX_EVIDENCE_TRUST_SIGNING_KEY_FILE`. Use the same key on each replica and keep it separate from all evidence export signing keys. Pin its public PEM and the expected issuer through a trusted channel.
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -out trust-bundle-signing.pem
+openssl pkey -in trust-bundle-signing.pem -pubout -out trust-bundle-public.pem
+```
+
+Download **Download evidence verification keys** from a case's closure reports. The authenticated response supplies the exact file's SHA-256 in `X-Omnitrix-Trust-Bundle-SHA256`. An operator can also run `sha256sum` on their authenticated download. Publish the fingerprint as the current approved value through a trusted channel, separately from submitted evidence and trust bundle files. Publish a new fingerprint after rotation, revocation, or renewal. Auditors must source the current fingerprint from the issuer and use a correct system clock. A verifier without network access learns that a bundle was superseded only when provided the updated fingerprint.
+
+The bundle expires 24 hours after the start of its UTC issue hour. Renew it before expiry. The verifier requires a signed bundle and the current fingerprint. Keep downloaded bytes intact because the fingerprint covers the entire file.
+
 ```sh
 go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
-./omnitrix-verify-evidence --key-bundle omnitrix-evidence-keys.json --issuer soc.example.com omnitrix-case.zip
-# Verify with a separately retained PEM instead
-./omnitrix-verify-evidence --public-key evidence-public.pem --issuer soc.example.com omnitrix-case.zip
+./omnitrix-verify-evidence --key-bundle omnitrix-evidence-keys.json \
+  --bundle-signing-key trust-bundle-public.pem \
+  --current-bundle-sha256 "$EXPECTED_TRUST_BUNDLE_SHA256" \
+  --issuer soc.example.com omnitrix-case.zip
 ```
+
+The legacy `--public-key evidence-public.pem` mode pins an individual evidence key and does not apply bundle expiration or revocation. Use signed bundle mode for auditor verification.
 
 The offline tool verifies the signature and every member without extracting files. Success prints authenticated manifest metadata. Failure exits nonzero for a signature, issuer, inventory, or checksum mismatch. It expects a version 2 signed export. Earlier unsigned exports require a new export for signed verification. `SHA256SUMS` also supports `sha256sum -c SHA256SUMS` after extraction. The signature attests to the issuing deployment and its recorded export actor.

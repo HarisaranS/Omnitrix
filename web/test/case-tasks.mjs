@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, sign } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -210,8 +210,13 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   const oldTrustDownload = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download evidence verification keys", exact: true }).click();
   const oldTrustFile = await (await oldTrustDownload).path();
-  const verifyTrusted = (file, trustFile) => run(evidenceVerification.binary,
-    ["--key-bundle", trustFile, "--issuer", evidenceVerification.issuer, file]);
+  const fingerprint = (data) => createHash("sha256").update(data).digest("hex");
+  const verifyTrusted = async (file, trustFile, currentDigest) => run(evidenceVerification.binary,
+    ["--key-bundle", trustFile, "--bundle-signing-key", evidenceVerification.trustPublicKey,
+      "--current-bundle-sha256", currentDigest ?? fingerprint(await readFile(trustFile)),
+      "--issuer", evidenceVerification.issuer, file]);
+  const payloadOf = (data) => JSON.parse(Buffer.from(JSON.parse(data).payload, "base64"));
+
   await verifyTrusted(zipFile, oldTrustFile);
 
   const replacementURL = await evidenceVerification.rotate(verifiedManifest.signing_key_id);
@@ -223,10 +228,11 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   assert.equal((await fromReplacement(trustPath, "foreign-only")).status, 403);
   const newTrust = await fromReplacement(trustPath);
   assert.equal(newTrust.status, 200);
-  const trust = await newTrust.json();
-  assert.equal(trust.keys.length, 2);
+  const trust = Buffer.from(await newTrust.arrayBuffer());
+  assert.equal(newTrust.headers.get("X-Omnitrix-Trust-Bundle-SHA256"), fingerprint(trust));
+  assert.equal(payloadOf(trust).keys.length, 2);
   const trustFile = join(evidenceVerification.temp, "trusted-keys.json");
-  await writeFile(trustFile, JSON.stringify(trust));
+  await writeFile(trustFile, trust);
   const newExport = await fromReplacement(casePath + "/evidence-export");
   assert.equal(newExport.status, 200);
   const newZIP = join(evidenceVerification.temp, "rotated-evidence.zip");
@@ -240,12 +246,35 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   await evidenceVerification.revoke(previous.signing_key_id, rotated.signing_key_id);
   const refreshedTrust = await fromReplacement(trustPath);
   assert.equal(refreshedTrust.status, 200);
-  const refreshed = await refreshedTrust.json();
-  assert.deepEqual(refreshed.keys.map(({ id }) => id), [rotated.signing_key_id]);
+  const refreshed = Buffer.from(await refreshedTrust.arrayBuffer());
+  assert.deepEqual(payloadOf(refreshed).keys.map(({ id }) => id), [rotated.signing_key_id]);
   const refreshedTrustFile = join(evidenceVerification.temp, "trusted-keys-after-revocation.json");
-  await writeFile(refreshedTrustFile, JSON.stringify(refreshed));
+  await writeFile(refreshedTrustFile, refreshed);
   await assert.rejects(verifyTrusted(zipFile, refreshedTrustFile), /absent from the trusted key bundle/);
   await verifyTrusted(newZIP, refreshedTrustFile);
+  const currentDigest = refreshedTrust.headers.get("X-Omnitrix-Trust-Bundle-SHA256");
+  assert.equal(currentDigest, fingerprint(refreshed));
+  await assert.rejects(verifyTrusted(zipFile, trustFile, currentDigest), /superseded/);
+  await verifyTrusted(newZIP, refreshedTrustFile, currentDigest);
+
+  const modifiedEnvelope = JSON.parse(refreshed);
+  const modifiedPayload = { ...payloadOf(refreshed), issuer: "changed.example" };
+  modifiedEnvelope.payload = Buffer.from(JSON.stringify(modifiedPayload)).toString("base64");
+  const tamperedTrustFile = join(evidenceVerification.temp, "tampered-trust.json");
+  await writeFile(tamperedTrustFile, JSON.stringify(modifiedEnvelope));
+  await assert.rejects(verifyTrusted(newZIP, tamperedTrustFile), /trust bundle signature does not match/);
+
+  const expiredPayload = Buffer.from(JSON.stringify({ ...payloadOf(refreshed),
+    issued_at: new Date(Date.now() - 48 * 3600000).toISOString(),
+    expires_at: new Date(Date.now() - 24 * 3600000).toISOString(),
+  }));
+  const expiredEnvelope = { payload: expiredPayload.toString("base64"),
+    signature: sign(null, Buffer.concat([Buffer.from("Omnitrix auditor trust bundle v2\0"), expiredPayload]),
+      evidenceVerification.trustPrivateKey).toString("base64") };
+  const expiredTrustFile = join(evidenceVerification.temp, "expired-trust.json");
+  await writeFile(expiredTrustFile, JSON.stringify(expiredEnvelope));
+  await assert.rejects(verifyTrusted(newZIP, expiredTrustFile), /trust bundle is expired/);
+  console.log("Trust bundle verification passed offline: current accepted; tampered, expired and superseded rejected");
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);

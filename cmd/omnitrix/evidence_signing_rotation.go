@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/HarisaranS/Omnitrix/internal/evidencebundle"
@@ -32,6 +33,16 @@ func (s server) activateEvidenceSigner(ctx context.Context, previous, reason str
 	return pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('omnitrix.evidence:' || $1, 0))", signer.issuer); err != nil {
 			return err
+		}
+		if signer.trustKeyID != "" {
+			var used bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM omnitrix.evidence_signing_history
+				WHERE issuer=$1 AND key_id=$2)`, signer.issuer, signer.trustKeyID).Scan(&used); err != nil {
+				return err
+			}
+			if used {
+				return errors.New("a historical evidence signing key cannot sign auditor trust bundles")
+			}
 		}
 		var active string
 		err := tx.QueryRow(ctx, "SELECT key_id FROM omnitrix.evidence_signing_active WHERE issuer=$1", signer.issuer).Scan(&active)
@@ -138,8 +149,8 @@ func (s *evidenceSigner) lockActive(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (s server) downloadEvidenceKeys(w http.ResponseWriter, r *http.Request, _ session) {
-	if s.evidenceSigner == nil {
-		problem(w, http.StatusServiceUnavailable, "Evidence signing is disabled.")
+	if s.evidenceSigner == nil || s.evidenceSigner.trustKey == nil {
+		problem(w, http.StatusServiceUnavailable, "Configure a dedicated trust bundle signing key.")
 		return
 	}
 	issuer := s.evidenceSigner.issuer
@@ -157,8 +168,15 @@ func (s server) downloadEvidenceKeys(w http.ResponseWriter, r *http.Request, _ s
 		dbError(w, err)
 		return
 	}
+	data, err := evidencebundle.SignKeyBundle(issuer, keys, s.evidenceSigner.trustKey, time.Now())
+	if err != nil {
+		dbError(w, err)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Omnitrix-Trust-Bundle-SHA256", evidencebundle.Digest(data))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", `attachment; filename="omnitrix-evidence-keys.json"`)
-	reply(w, http.StatusOK, evidencebundle.KeyBundle{Version: 1, Issuer: issuer, Keys: keys})
+	_, _ = w.Write(data)
 }
