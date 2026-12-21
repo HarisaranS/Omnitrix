@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
+import { testAlertGroups } from "./alert-groups.mjs";
 import { testAssets } from "./assets.mjs";
 import { testSetup } from "./setup.mjs";
 import { testConnectorLifecycle } from "./connector-lifecycle.mjs";
@@ -443,6 +444,7 @@ try {
   await firewallEvidence.getByText("0", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Open firewall event", exact: true }).click();
   await page.getByRole("heading", { name: "firewall-browser-event", exact: true }).waitFor();
+  await testAlertGroups({ page, tenant, otherTenant, secret, url, token });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

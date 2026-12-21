@@ -136,6 +136,7 @@ def main():
         AND NOT has_table_privilege('omnitrix_app','omnitrix.audit','SELECT')
         AND has_column_privilege('omnitrix_app','omnitrix.audit','evidence_id','SELECT')
         AND NOT has_column_privilege('omnitrix_app','omnitrix.audit','details','SELECT')
+        AND has_column_privilege('omnitrix_app','omnitrix.alerts','triage_case_id','UPDATE')
         AND NOT has_table_privilege('omnitrix_archive','omnitrix.events','SELECT')
     """)
     identity_empty = query(target, """

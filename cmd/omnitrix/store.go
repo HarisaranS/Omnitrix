@@ -430,6 +430,9 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 }
 
 type alertRow struct {
+	GroupKey    string    `json:"group_key,omitempty"`
+	GroupActor  string    `json:"group_actor,omitempty"`
+	GroupSource string    `json:"group_source,omitempty"`
 	ID          string    `json:"id"`
 	Title       string    `json:"title"`
 	Severity    string    `json:"severity"`

@@ -12,6 +12,9 @@ type Alert = {
   created_at: string;
   rule_id: string;
   rule_version: number;
+  group_key?: string;
+  group_actor?: string;
+  group_source?: string;
 };
 type EventRecord = {
   id: string;
@@ -254,7 +257,8 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
         ) : (
           <Queue key={section} base={base} section={section} refresh={refresh}
             selected={selection?.section === section ? selection.id : undefined}
-            onSelect={section === "cases" ? (id) => setSelection({ section: "cases", id }) : maySeeAlert ? showAlert : undefined} />
+            onSelect={section === "cases" ? (id) => setSelection({ section: "cases", id }) : maySeeAlert ? showAlert : undefined}
+            openGroupedCase={section === "alerts" && mayWriteCase && maySeeAlert && membership.scopes.includes("cases:read") ? showCase : undefined} />
         )}
         {selection && (
           <section className="panel detail" aria-label="Investigation details">
@@ -1694,34 +1698,86 @@ function usePage<T>(path: string, refresh: number) {
   return { current, error: error || moreError, loading, loadMore };
 }
 
-function Queue({ base, section, refresh, selected, onSelect }: {
+function Queue({ base, section, refresh, selected, onSelect, openGroupedCase }: {
   base: string; section: "alerts" | "cases"; refresh: number; selected?: string; onSelect?: (id: string) => void;
+  openGroupedCase?: (id: string) => void;
 }) {
   const { current, error, loading, loadMore } = usePage<Alert | Case>(base + "/" + section, refresh);
+  const [grouped, setGrouped] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [groupError, setGroupError] = useState("");
+  const groups = new Map<string, (Alert | Case)[]>();
+  for (const item of current?.items ?? []) {
+    const key = grouped && "group_key" in item && item.group_key ? item.group_key : item.id;
+    const existing = groups.get(key);
+    if (existing) existing.push(item);
+    else groups.set(key, [item]);
+  }
+  async function groupCase(alerts: Alert[]) {
+    const [first, ...rest] = alerts;
+    if (!first) return;
+    setBusy(true);
+    setGroupError("");
+    try {
+      const item = await api<Case>(base + "/alerts/" + first.id + "/case", {
+        method: "POST", body: JSON.stringify({ alert_ids: rest.map(({ id }) => id) }),
+      });
+      openGroupedCase?.(item.id);
+    } catch (failure) {
+      setGroupError(message(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function queueRow(item: Alert | Case) {
+    return <button className="queue-row" aria-pressed={selected === item.id} disabled={!onSelect} onClick={() => onSelect?.(item.id)}>
+      <span className="queue-copy">
+        <strong>{item.title}</strong>
+        <span>{"status" in item ? statusLabels[item.status] + (item.priority_review ? " · Priority review" : "") : item.case_id ? "Linked to case" : "Unassigned"}</span>
+      </span>
+      <span className="queue-meta">
+        <Severity level={item.severity} />
+        {"sla_status" in item && item.sla_status === "overdue" && <span>SLA overdue</span>}
+        {"assigned_to" in item && item.assigned_to && <span>{item.assigned_to}</span>}
+        <time>{"updated_at" in item ? formatDate(item.updated_at) : formatDate(item.created_at)}</time>
+      </span>
+    </button>;
+  }
 
   if (!current) return <div className="panel notice"><p role={error ? "alert" : "status"}>{error || "Loading queue…"}</p></div>;
 
   return (
     <section className="panel queue" aria-label={section === "alerts" ? "Alert queue" : "Case queue"}>
-      {error && <p className="notice" role="alert">{error}</p>}
+      {(error || groupError) && <p className="notice" role="alert">{groupError || error}</p>}
+      {section === "alerts" && current.items.length > 0 && <label className="triage-toggle">
+        <input type="checkbox" checked={grouped} onChange={(event) => setGrouped(event.target.checked)} /> Group related alerts
+      </label>}
       {current.items.length === 0 ? <p className="notice">{section === "alerts" ? "No alerts yet." : "No cases yet."}</p> : (
         <ul>
-          {current.items.map((item) => (
-            <li key={item.id}>
-              <button className="queue-row" aria-pressed={selected === item.id} disabled={!onSelect} onClick={() => onSelect?.(item.id)}>
-                <span className="queue-copy">
-                  <strong>{item.title}</strong>
-                  <span>{"status" in item ? statusLabels[item.status] + (item.priority_review ? " · Priority review" : "") : item.case_id ? "Linked to case" : "Unassigned"}</span>
-                </span>
-                <span className="queue-meta">
-                  <Severity level={item.severity} />
-                  {"sla_status" in item && item.sla_status === "overdue" && <span>SLA overdue</span>}
-                  {"assigned_to" in item && item.assigned_to && <span>{item.assigned_to}</span>}
-                  <time>{"updated_at" in item ? formatDate(item.updated_at) : formatDate(item.created_at)}</time>
-                </span>
-              </button>
-            </li>
-          ))}
+          {[...groups.entries()].map(([key, items]) => {
+            const lead = items[0];
+            if (!lead) return null;
+            if (items.length === 1 || "status" in lead) return <li key={key}>{queueRow(lead)}</li>;
+            const alerts = items.filter((item): item is Alert => !("status" in item));
+            const cases = new Set(alerts.flatMap(({ case_id }) => case_id ? [case_id] : []));
+            const canLink = cases.size < 2 && alerts.some((item) => !item.case_id);
+            const existing = alerts.find((item) => item.case_id);
+            const unassigned = alerts.filter((item) => !item.case_id);
+            const toLink = existing ? [existing, ...unassigned.slice(0, 49)] : unassigned.slice(0, 50);
+            return <li key={key}>
+              {queueRow(lead)}
+              <details className="triage-group">
+                <summary>{alerts.length} related alerts · {lead.group_actor || lead.group_source || "Same event"}</summary>
+                <ul aria-label="Related alerts">{alerts.slice(1).map((item) => <li key={item.id}>{queueRow(item)}</li>)}</ul>
+                {cases.size > 1 && <p>These alerts are linked to different cases.</p>}
+                {openGroupedCase && canLink && <button type="button" disabled={busy}
+                  onClick={() => void groupCase(toLink)}>{cases.size ? "Link alerts to case" : "Open case for group"}{unassigned.length + Number(!!existing) > 50 && " (up to 50)"}</button>}
+                {openGroupedCase && !canLink && cases.size === 1 && existing?.case_id &&
+                  <button type="button" onClick={() => openGroupedCase(existing.case_id!)}>View group case</button>}
+              </details>
+            </li>;
+          })}
         </ul>
       )}
       {current.next && <div className="notice"><button disabled={loading} onClick={loadMore}>{loading ? "Loading…" : "Load more"}</button></div>}
@@ -2028,7 +2084,7 @@ type CaseActivityEntry = {
 };
 
 const caseActivityLabels: Record<string, string> = {
-  "case.opened": "Case opened", "case.updated": "Disposition updated", "case.sla_escalated": "SLA escalated",
+  "case.opened": "Case opened", "case.updated": "Disposition updated", "case.alert_group_linked": "Alert group linked", "case.sla_escalated": "SLA escalated",
   note: "Analyst note", disposition_note: "Disposition note", alert_linked: "Alert linked", event_linked: "Evidence linked",
   assignment_added: "Case assigned", assignment_cleared: "Assignment cleared", handoff: "Analyst handoff",
   "response.requested": "Playbook requested", "response.approved": "Playbook approved",

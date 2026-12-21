@@ -360,22 +360,35 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 	result := page[alertRow]{Items: []alertRow{}}
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT a.id::text, a.title, a.severity, c.id::text, a.created_at, a.rule_id::text, a.rule_version
-			FROM omnitrix.alerts a LEFT JOIN omnitrix.cases c ON (a.tenant, a.id) = (c.tenant, c.alert_id)
-			WHERE a.tenant = $1 AND ($2 = '' OR (a.created_at, a.id) <
-				(SELECT created_at, id FROM omnitrix.alerts WHERE tenant = $1 AND id = nullif($2, '')::uuid))
-			ORDER BY a.created_at DESC, a.id DESC LIMIT $3`, p.Tenant, after, pageSize+1)
+		rows, err := tx.Query(ctx, `WITH queued AS (
+				SELECT * FROM omnitrix.alerts WHERE tenant=$1 AND ($2='' OR (created_at,id) <
+					(SELECT created_at,id FROM omnitrix.alerts WHERE tenant=$1 AND id=nullif($2,'')::uuid))
+				ORDER BY created_at DESC,id DESC LIMIT $3
+			)
+			SELECT a.id::text, a.title, a.severity, coalesce(c.id,a.triage_case_id)::text, a.created_at, a.rule_id::text, a.rule_version,
+				e.id::text,e.source,coalesce(e.normalized->>'actor',''),(e.normalized->>'class_uid')::bigint,e.received_at
+			FROM queued a JOIN omnitrix.events e ON (e.tenant,e.id)=(a.tenant,a.event_id)
+			LEFT JOIN omnitrix.cases c ON (a.tenant,a.id)=(c.tenant,c.alert_id)
+			ORDER BY a.created_at DESC,a.id DESC`, p.Tenant, after, pageSize+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var item alertRow
-			if err := rows.Scan(&item.ID, &item.Title, &item.Severity, &item.CaseID, &item.CreatedAt, &item.RuleID, &item.RuleVersion); err != nil {
+			var eventID, source, actor string
+			var class int
+			var received time.Time
+			if err := rows.Scan(&item.ID, &item.Title, &item.Severity, &item.CaseID, &item.CreatedAt, &item.RuleID, &item.RuleVersion,
+				&eventID, &source, &actor, &class, &received); err != nil {
 				return err
 			}
 			if !p.permits(casesRead) {
 				item.CaseID = nil
+			}
+			if p.permits(eventsRead) {
+				item.GroupKey = triageGroup(eventID, source, actor, class, received)
+				item.GroupActor, item.GroupSource = actor, source
 			}
 			result.Items = append(result.Items, item)
 		}
@@ -397,7 +410,7 @@ func (s server) alert(w http.ResponseWriter, r *http.Request, p session) {
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		var raw []byte
-		err := tx.QueryRow(ctx, `SELECT a.id::text, a.title, a.severity, c.id::text, a.created_at, a.rule_id::text, a.rule_version,
+		err := tx.QueryRow(ctx, `SELECT a.id::text, a.title, a.severity, coalesce(c.id,a.triage_case_id)::text, a.created_at, a.rule_id::text, a.rule_version,
 			e.id::text, e.source, e.source_event_id, e.received_at, e.normalized, e.raw
 			FROM omnitrix.alerts a
 			JOIN omnitrix.events e ON (a.tenant, a.event_id) = (e.tenant, e.id)
@@ -482,37 +495,6 @@ func (s server) caseDetail(w http.ResponseWriter, r *http.Request, p session) {
 		return
 	}
 	reply(w, http.StatusOK, item)
-}
-
-func (s server) openCase(w http.ResponseWriter, r *http.Request, p session) {
-	var input struct{}
-	if !readJSON(w, r, 256, &input) {
-		return
-	}
-	var item caseRow
-	status := http.StatusOK
-	alertID := r.PathValue("id")
-	ctx := r.Context()
-	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO omnitrix.cases (tenant, alert_id, sla_deadline)
-			SELECT tenant, id, statement_timestamp() + make_interval(mins => ($3::jsonb->>severity)::int)
-			FROM omnitrix.alerts WHERE tenant = $1 AND id = $2
-			ON CONFLICT (tenant, alert_id) DO NOTHING`, p.Tenant, alertID, s.config.caseMinutes(p.Tenant))
-		if err != nil {
-			return err
-		}
-		item, err = scanCase(tx.QueryRow(ctx, caseSelect+" WHERE c.tenant = $1 AND c.alert_id = $2", p.Tenant, alertID))
-		if err != nil || tag.RowsAffected() == 0 {
-			return err
-		}
-		status = http.StatusCreated
-		return audit(ctx, tx, p.Tenant, p.actor(), "case.opened", item.ID, map[string]any{"alert_id": alertID, "sla_deadline": item.SLADeadline})
-	})
-	if err != nil {
-		dbError(w, err)
-		return
-	}
-	reply(w, status, item)
 }
 
 var errRevision = errors.New("case revision changed")

@@ -66,7 +66,7 @@ const activityQuery = `WITH target AS (
 	LEFT JOIN omnitrix.alerts a ON a.tenant=$1 AND a.id=c.alert_id AND ($3 OR $4) AND log.action='case.opened'
 	LEFT JOIN omnitrix.case_deliveries d ON d.tenant=$1 AND d.case_id=c.id AND d.kind='jira'
 		AND log.action='integration.jira_delivered' AND $5
-	WHERE log.action IN ('case.opened','case.updated','case.sla_escalated')
+	WHERE log.action IN ('case.opened','case.updated','case.sla_escalated','case.alert_group_linked')
 		OR ($5 AND log.action IN ('integration.slack_queued','integration.slack_retrying','integration.slack_delivered',
 			'integration.slack_failed','integration.jira_queued','integration.jira_retrying','integration.jira_delivered','integration.jira_failed','integration.jira_status_imported','integration.jira_status_exported','integration.jira_status_reconciled',
 			'integration.jira_comment_retrying','integration.jira_comment_delivered','integration.jira_comment_failed',

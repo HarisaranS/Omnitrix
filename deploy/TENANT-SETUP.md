@@ -37,6 +37,12 @@ Open **First retained event** to inspect the underlying data. If that event matc
 
 From a connector alert, open the source event or expand **Entity timeline** to review related activity. Select **Open case**, add a disposition and analyst notes, and save. Confirmed and benign dispositions require a note. Review **Activity timeline** for the saved disposition and use **Permanent case link** to reopen the investigation.
 
+## Triage related alerts
+
+Apply [migration 025](../db/025_alert_triage_groups.sql) before upgrading. The **Alerts** queue groups loaded alerts that share an exact source, actor and event class within a 30-minute UTC receipt bucket. When the event has no actor, only alerts from that same stored event are grouped. Expand **related alerts** to investigate individual members, or clear **Group related alerts** to use the flat queue.
+
+**Open case for group** creates one case using the highest-severity selected alert as its opening alert. **Link alerts to case** attaches unassigned group members to the group's existing case. Each action handles up to 50 loaded alerts. Groups already assigned to different cases require individual review. The case **Activity timeline** records the grouping and links to its evidence.
+
 ## Ingestion quotas and event retention
 
 Apply [migration 022](../db/022_tenant_data_policy.sql). In **Setup → Data policy**, a workspace administrator can view today's UTC usage and choose daily event and byte limits. A zero limit disables that quota. The meter starts after the upgrade and counts each newly accepted collector event once, including successful quarantine replays. Bytes represent the stored raw payload plus the normalized JSON text, excluding request framing and database overhead. Duplicates, rejected records, and the synthetic setup test do not count. If a batch of new records would exceed either limit, its new records and metering changes are rolled back. Intake returns HTTP 429 with a `Retry-After` indicating the next UTC reset. Increasing the quota can allow retries sooner.

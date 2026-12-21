@@ -169,7 +169,7 @@ func (s server) assetDetail(w http.ResponseWriter, r *http.Request, p session) {
 			AND (nullif($3,'') IS NULL OR event_id>nullif($3,'')::uuid) ORDER BY event_id LIMIT $4
 		)
 		SELECT e.id::text,e.source,e.source_event_id,
-			coalesce((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',a.id,'title',a.title,'case_id',c.id))
+			coalesce((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',a.id,'title',a.title,'case_id',coalesce(c.id,a.triage_case_id)))
 				ORDER BY a.created_at DESC,a.id DESC)
 				FROM omnitrix.alerts a LEFT JOIN omnitrix.cases c ON (c.tenant,c.alert_id)=(a.tenant,a.id)
 				WHERE (a.tenant,a.event_id)=(e.tenant,e.id)), '[]'::jsonb)

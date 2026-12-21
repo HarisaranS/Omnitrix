@@ -172,3 +172,8 @@ textarea { width: 100%; resize: vertical; }
 .asset-inventory .entity-events { overflow-wrap: anywhere; }
 .asset-inventory button[aria-pressed="true"] { border-color: var(--accent); }
 @media (max-width: 700px) { .asset-inventory { grid-template-columns: minmax(0, 1fr); } }
+
+.triage-toggle { display: block; padding: .75rem 1rem; border-bottom: 1px solid var(--line); }
+.triage-group { margin: 0 .75rem .65rem; overflow-wrap: anywhere; }
+.triage-group > button, .triage-group > p { margin: .65rem; }
+.triage-group .queue-row { padding-inline: .75rem; }
