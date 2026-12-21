@@ -142,6 +142,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/threat-intel", s.authorize(s.listIndicators, operationsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/threat-intel", s.authorize(s.importIndicators, operationsRead, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/dashboard", s.authorize(s.dashboard, operationsRead))
+	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/dashboard/layout", s.authorize(s.saveDashboardLayout, operationsRead, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations", s.authorize(s.operations, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/health-history", s.authorize(s.connectorHistory, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/failed-records", s.authorize(s.failedRecords, operationsRead))

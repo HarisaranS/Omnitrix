@@ -52,6 +52,8 @@ type dashboardTechnique struct {
 }
 
 type dashboardResult struct {
+	Layout              dashboardLayout         `json:"layout"`
+	Range               string                  `json:"range"`
 	AttackMatrix        attackMatrix            `json:"attack_matrix"`
 	AttackCoverage      []dashboardTechnique    `json:"attack_coverage"`
 	AttackCatalogSize   int                     `json:"attack_catalog_size"`
@@ -111,21 +113,31 @@ FROM period w CROSS JOIN LATERAL generate_series(w.start_at,w.current_bucket,w.s
 LEFT JOIN ingest i ON i.bucket=b LEFT JOIN detect d ON d.bucket=b ORDER BY b`
 
 func (s server) dashboard(w http.ResponseWriter, r *http.Request, p session) {
-	bucketHours, buckets := 1, 24
-	switch r.URL.Query().Get("range") {
-	case "", "24h":
-	case "7d":
-		bucketHours, buckets = 24, 7
-	default:
+	requestedRange := r.URL.Query().Get("range")
+	if requestedRange != "" && requestedRange != "24h" && requestedRange != "7d" {
 		problem(w, http.StatusBadRequest, "Choose a 24-hour or 7-day dashboard.")
 		return
 	}
-	result := dashboardResult{BucketHours: bucketHours, SampleLimit: dashboardRowLimit, Buckets: []dashboardBucket{}, AttackCatalogSize: len(attackCatalog), AttackMatrix: enterpriseAttack}
+	result := dashboardResult{SampleLimit: dashboardRowLimit, Buckets: []dashboardBucket{}, AttackCatalogSize: len(attackCatalog), AttackMatrix: enterpriseAttack}
 	ctx := r.Context()
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='5s'"); err != nil {
 			return err
 		}
+		var err error
+		result.Layout, err = readDashboardLayout(ctx, tx, p.Tenant)
+		if err != nil {
+			return err
+		}
+		result.Range = requestedRange
+		if result.Range == "" {
+			result.Range = result.Layout.DefaultRange
+		}
+		bucketHours, buckets := 1, 24
+		if result.Range == "7d" {
+			bucketHours, buckets = 24, 7
+		}
+		result.BucketHours = bucketHours
 		rows, err := tx.Query(ctx, dashboardSQL, p.Tenant, bucketHours, buckets, dashboardRowLimit, dashboardRuleLimit)
 		if err != nil {
 			return err

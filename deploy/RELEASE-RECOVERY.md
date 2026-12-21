@@ -4,6 +4,10 @@
 
 Open **Dashboards** as a direct tenant analyst. Ingestion shows live and replayed receipts. Detection shows alert volume by severity and mean delay from durable receipt to alert creation. The detail table also shows mean source-event-to-receipt lag for live traffic. These measures describe the Omnitrix pipeline and use hourly or daily UTC buckets. The current bucket is partial. Each view scans up to the newest 25,000 receipts and 25,000 alerts in the selected window and marks incomplete series. Use **Operations** for current queue depth, source freshness, and missing-data alerts.
 
+Apply [migration 041](../db/041_dashboard_layouts.sql) to persist workspace layouts. In **Dashboards**, workspace administrators with dashboard access can select **Customize dashboard** to show or hide widgets, move them, set their width, and choose a default period. **Save layout** publishes those settings to the current workspace. **Restore default layout** saves the original widget arrangement and period. The period menu on the dashboard applies to the current view. Narrow screens display widgets in one column while preserving the saved order.
+
+A layout save records `setup.dashboard_layout_changed` in the workspace audit trail. If another administrator saved first, reload their saved layout before editing again. Backups and restores include the layout table with forced workspace row isolation.
+
 ## Scheduled backups
 
 Install [the backup service](omnitrix-backup.service) and [timer](omnitrix-backup.timer) on a trusted backup host. Install a PostgreSQL client with a supported server major version and GnuPG. Place `postgres_release.py` and `restore_drill.py` together under `/opt/omnitrix/deploy`. Provision an `omnitrix-backup` system user, an encrypted off-host storage destination mounted at the backup directory, and a filesystem-private GnuPG keyring with the recipient's public key. Keep the recovery private key on the separately secured restore host.
@@ -17,7 +21,7 @@ Set these values in `/etc/omnitrix/backup.env`.
 | `OMNITRIX_BACKUP_DIR` | Absolute private directory on the backup volume, such as `/var/lib/omnitrix-backup/sets` |
 | `OMNITRIX_GPG_HOME` | Absolute private directory containing the imported public key |
 | `OMNITRIX_BACKUP_RECIPIENT` | Full fingerprint verified out of band |
-| `OMNITRIX_BACKUP_SCHEMA_VERSION` | Actual applied migration number, currently 40 |
+| `OMNITRIX_BACKUP_SCHEMA_VERSION` | Actual applied migration number, currently 41 |
 
 The backup database role needs read access to every Omnitrix table and sequences, including forced row-level-security tables. Use a dedicated backup identity with the required row-security bypass and no application write role. The dump streams directly into GnuPG and is published only after both commands succeed. A checksum and schema manifest accompany the encrypted archive. The dump retains schema and grants and excludes ephemeral OIDC sessions and flows. Back up deployment configuration, secret references, and collector checkpoints through the deployment's recovery process. PostgreSQL role definitions are cluster-wide and must be provisioned on a new restore cluster before restoring. [PostgreSQL SQL dump documentation](https://www.postgresql.org/docs/current/backup-dump.html)
 

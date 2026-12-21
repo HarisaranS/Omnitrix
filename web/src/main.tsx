@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 import { AuditHandoff } from "./audit-handoff";
@@ -245,7 +245,7 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
         {section === "compliance" ? <CompliancePanel base={base} /> : section === "dashboard" ? (
-          <Dashboards base={base} refresh={refresh} />
+          <Dashboards base={base} refresh={refresh} canCustomize={membership.scopes.includes("tenant:setup")} />
         ) : section === "assets" ? (
           <AssetInventory base={base} membership={membership} />
         ) : section === "setup" ? (
@@ -1714,7 +1714,17 @@ type AttackMappedRule = {
   id: string; title: string; version: number; severity: string; origin: "repository" | "workspace"; source?: string;
 };
 
+const dashboardWidgetLabels = {
+  ingestion: "Ingestion", detection: "Detection", "rule-activity": "Rule activity",
+  "attack-coverage": "MITRE ATT&CK® coverage", "bucket-details": "Bucket counts and delays",
+};
+type DashboardRange = "24h" | "7d";
+type DashboardWidget = { id: keyof typeof dashboardWidgetLabels; width: "half" | "full"; visible: boolean };
+type DashboardLayout = { revision: number; default_range: DashboardRange; widgets: DashboardWidget[] };
+
 type DashboardData = {
+  layout: DashboardLayout;
+  range: DashboardRange;
   attack_matrix: {
     tactics: { id: string; name: string }[];
     techniques: { id: string; name: string; tactics: string[] }[];
@@ -1731,32 +1741,129 @@ type DashboardData = {
   rule_activity_limited: boolean;
 };
 
-function Dashboards({ base, refresh }: { base: string; refresh: number }) {
-  const [range, setRange] = useState("24h");
+function Dashboards({ base, refresh, canCustomize }: { base: string; refresh: number; canCustomize: boolean }) {
+  const [range, setRange] = useState<DashboardRange>();
+  const [reload, setReload] = useState(0);
+  const [draft, setDraft] = useState<DashboardLayout>();
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [saved, setSaved] = useState("");
+  const path = base + "/dashboard";
+  const { data, error, login, setData } = useRecord<DashboardData>(path + (range ? "?range=" + range : ""), refresh + reload);
+
+  function closeEditor() {
+    setDraft(undefined);
+    setSaveError("");
+  }
+  function changeWidget(index: number, change: Partial<Pick<DashboardWidget, "visible" | "width">>) {
+    setDraft((current) => current && ({
+      ...current, widgets: current.widgets.map((widget, at) => at === index ? { ...widget, ...change } : widget),
+    }));
+  }
+  function moveWidget(index: number, direction: -1 | 1) {
+    setDraft((current) => {
+      if (!current) return current;
+      const widgets = [...current.widgets];
+      const from = widgets[index];
+      const destination = widgets[index + direction];
+      if (!from || !destination) return current;
+      widgets[index] = destination;
+      widgets[index + direction] = from;
+      return { ...current, widgets };
+    });
+  }
+  async function save(reset: boolean) {
+    if (!draft || busy) return;
+    setBusy(true);
+    setSaveError("");
+    setSaved("");
+    try {
+      const { revision, ...layout } = draft;
+      const next = await api<DashboardLayout>(path + "/layout", {
+        method: "PUT", body: JSON.stringify(reset ? { revision, reset: true } : { revision, layout }),
+      });
+      setData((current) => current && ({ ...current, layout: next }));
+      setRange(undefined);
+      setReload((count) => count + 1);
+      closeEditor();
+      setSaved(reset ? "Default dashboard restored." : "Dashboard layout saved.");
+    } catch (failure) {
+      setSaveError(message(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <section className="panel notice">
-    <label>Dashboard period <select value={range} onChange={(event) => setRange(event.target.value)}>
-      <option value="24h">24 hourly buckets</option>
-      <option value="7d">7 daily buckets</option>
-    </select></label>
-    <DashboardResults key={range} path={base + "/dashboard?range=" + range} refresh={refresh} />
+    <div className="dashboard-toolbar">
+      <label>Dashboard period <select aria-label="Dashboard period" value={range ?? data?.range ?? ""} disabled={!data}
+        onChange={(event) => setRange(event.target.value as DashboardRange)}>
+        {!data && <option value="">Loading period…</option>}
+        <option value="24h">24 hourly buckets</option>
+        <option value="7d">7 daily buckets</option>
+      </select></label>
+      {canCustomize && data && !draft && <button type="button" onClick={() => {
+        setDraft(data.layout);
+        setSaved("");
+      }}>Customize dashboard</button>}
+    </div>
+    {saved && <p role="status">{saved}</p>}
+    {draft && <form className="dashboard-editor" aria-label="Customize dashboard" onSubmit={(event) => {
+      event.preventDefault();
+      void save(false);
+    }}>
+      <fieldset disabled={busy}>
+        <legend>Workspace layout</legend>
+        <p className="muted">Changes apply to everyone who can view this workspace dashboard.</p>
+        <label>Default dashboard period <select aria-label="Default dashboard period" value={draft.default_range}
+          onChange={(event) => setDraft({ ...draft, default_range: event.target.value as DashboardRange })}>
+          <option value="24h">24 hourly buckets</option>
+          <option value="7d">7 daily buckets</option>
+        </select></label>
+        <ol className="dashboard-widget-editor">
+          {draft.widgets.map((widget, index) => <li key={widget.id}>
+            <label><input type="checkbox" checked={widget.visible}
+              onChange={(event) => changeWidget(index, { visible: event.target.checked })} />
+              {dashboardWidgetLabels[widget.id]}</label>
+            <label className="dashboard-width">Width
+              <select aria-label={dashboardWidgetLabels[widget.id] + " width"} value={widget.width}
+                onChange={(event) => changeWidget(index, { width: event.target.value as DashboardWidget["width"] })}>
+                <option value="half">Half</option><option value="full">Full</option>
+              </select>
+            </label>
+            <div className="dashboard-move">
+              <button type="button" disabled={index === 0} aria-label={"Move " + dashboardWidgetLabels[widget.id] + " up"}
+                onClick={() => moveWidget(index, -1)}>↑</button>
+              <button type="button" disabled={index === draft.widgets.length - 1} aria-label={"Move " + dashboardWidgetLabels[widget.id] + " down"}
+                onClick={() => moveWidget(index, 1)}>↓</button>
+            </div>
+          </li>)}
+        </ol>
+        {!draft.widgets.some((widget) => widget.visible) && <p role="status">Keep at least one widget visible.</p>}
+        <div className="dashboard-toolbar">
+          <button className="primary" disabled={!draft.widgets.some((widget) => widget.visible)}>Save layout</button>
+          <button type="button" onClick={closeEditor}>Cancel</button>
+          <button type="button" onClick={() => void save(true)}>Restore default layout</button>
+        </div>
+      </fieldset>
+      {saveError && <div>
+        <p role="alert">{saveError}</p>
+        <button type="button" disabled={busy} onClick={() => { closeEditor(); setReload((count) => count + 1); }}>Reload saved layout</button>
+      </div>}
+    </form>}
+    {!data && <p role={error ? "alert" : "status"}>{error || "Loading dashboards…"}</p>}
+    {login && <a href={login}>Sign in again</a>}
+    {data && <DashboardResults data={data} widgets={draft?.widgets ?? data.layout.widgets} />}
   </section>;
 }
 
-function DashboardResults({ path, refresh }: { path: string; refresh: number }) {
-  const { data, error, login } = useRecord<DashboardData>(path, refresh);
-  if (!data) return <>
-    <p role={error ? "alert" : "status"}>{error || "Loading dashboards…"}</p>
-    {login && <a href={login}>Sign in again</a>}
-  </>;
+function DashboardResults({ data, widgets }: { data: DashboardData; widgets: DashboardWidget[] }) {
   const { buckets } = data;
   const total = (key: "ingested" | "replayed" | "alerts" | "critical" | "high") =>
     buckets.reduce((sum, bucket) => sum + bucket[key], 0);
   const count = new Intl.NumberFormat();
-  return <div className="dashboards">
-    <div className="dashboard-heading">
-      <p>As of {formatDate(data.as_of)} · UTC buckets · Current bucket is partial</p>
-    </div>
-    <section aria-labelledby="ingestion-dashboard">
+  const panels: Record<DashboardWidget["id"], () => ReactNode> = {
+    ingestion: () => <section aria-labelledby="ingestion-dashboard">
       <h2 id="ingestion-dashboard">Ingestion</h2>
       {data.ingestion_limited && <p role="status">Showing the newest {count.format(data.sample_limit)} records. Earlier values may be incomplete.</p>}
       <dl className="dashboard-totals">
@@ -1764,8 +1871,8 @@ function DashboardResults({ path, refresh }: { path: string; refresh: number }) 
         <div><dt>Replayed events</dt><dd>{count.format(total("replayed"))}</dd></div>
       </dl>
       <DashboardBars buckets={buckets} field="ingested" label="Live event volume" />
-    </section>
-    <section aria-labelledby="detection-dashboard">
+    </section>,
+    detection: () => <section aria-labelledby="detection-dashboard">
       <h2 id="detection-dashboard">Detection</h2>
       {data.detection_limited && <p role="status">Showing the newest {count.format(data.sample_limit)} alerts. Earlier values may be incomplete.</p>}
       <dl className="dashboard-totals">
@@ -1773,7 +1880,8 @@ function DashboardResults({ path, refresh }: { path: string; refresh: number }) 
         <div><dt>Critical and high</dt><dd>{count.format(total("critical") + total("high"))}</dd></div>
       </dl>
       <DashboardBars buckets={buckets} field="alerts" label="Alert volume" />
-      <details className="dashboard-detail">
+    </section>,
+    "rule-activity": () => <details className="dashboard-detail">
         <summary>Rule activity by source</summary>
         {data.rule_activity_limited && <p>Showing the 100 most active rule and source combinations.</p>}
         {data.rule_activity.length === 0 ? <p>No rules generated alerts in this period.</p> :
@@ -1787,10 +1895,9 @@ function DashboardResults({ path, refresh }: { path: string; refresh: number }) 
               </tr>)}</tbody>
             </table>
           </div>}
-      </details>
-    </section>
-    {data.attack_matrix && <AttackCoverage data={data} />}
-    <details className="dashboard-detail">
+    </details>,
+    "attack-coverage": () => <AttackCoverage data={data} />,
+    "bucket-details": () => <details className="dashboard-detail">
       <summary>Bucket counts and delays</summary>
       <p>Ingestion lag measures event time to receipt. Detection delay measures receipt to alert creation.</p>
       <div className="dashboard-scroll" tabIndex={0} role="region" aria-label="Dashboard table">
@@ -1809,7 +1916,16 @@ function DashboardResults({ path, refresh }: { path: string; refresh: number }) 
           </tr>)}</tbody>
         </table>
       </div>
-    </details>
+    </details>,
+  };
+  return <div className="dashboards" aria-label="Dashboard widgets">
+    <div className="dashboard-heading">
+      <p>As of {formatDate(data.as_of)} · UTC buckets · Current bucket is partial</p>
+    </div>
+    {widgets.filter((widget) => widget.visible).map((widget) => <div key={widget.id}
+      className={"dashboard-widget dashboard-widget-" + widget.width} data-widget={widget.id}>
+      {panels[widget.id]()}
+    </div>)}
   </div>;
 }
 
