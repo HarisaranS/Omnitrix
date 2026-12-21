@@ -237,6 +237,15 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   assert.notEqual(rotated.signing_key_id, previous.signing_key_id);
   await assert.rejects(verifyTrusted(newZIP, oldTrustFile), /absent from the trusted key bundle/);
   await assert.rejects(verifyTrusted(tampered, trustFile), /member SHA-256.*does not match/);
+  await evidenceVerification.revoke(previous.signing_key_id, rotated.signing_key_id);
+  const refreshedTrust = await fromReplacement(trustPath);
+  assert.equal(refreshedTrust.status, 200);
+  const refreshed = await refreshedTrust.json();
+  assert.deepEqual(refreshed.keys.map(({ id }) => id), [rotated.signing_key_id]);
+  const refreshedTrustFile = join(evidenceVerification.temp, "trusted-keys-after-revocation.json");
+  await writeFile(refreshedTrustFile, JSON.stringify(refreshed));
+  await assert.rejects(verifyTrusted(zipFile, refreshedTrustFile), /absent from the trusted key bundle/);
+  await verifyTrusted(newZIP, refreshedTrustFile);
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);
@@ -246,6 +255,8 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   assert(audit.some(({ label }) => label === "case.evidence_export_released"));
   const rotation = audit.find(({ label }) => label === "evidence.signing_key_rotated");
   assert(rotation);
+  assert.equal(audit.filter(({ label }) => label === "evidence.signing_key_revoked").length, 1);
+  console.log("Evidence revocation passed: the refreshed trust bundle rejected the revoked key offline and accepted the active key");
   console.log("Evidence signing rotation passed: old and new exports validated offline, stale replica blocked, and workspace audit recorded");
   console.log("Case tasks passed: assignment and handoff, completion and reopening, verified forensic upload and download, custody history, structured closure, retained evidence, and signed offline verification");
 }

@@ -134,9 +134,9 @@ try {
     return instance;
   }
   await waitForAPI(startAPI(listen, signingKeyFile), url);
+  const nextKey = join(temp, "next-signing.pem");
   evidenceVerification.rotate = async (previousKeyID) => {
     const replacement = generateKeyPairSync("ed25519");
-    const nextKey = join(temp, "next-signing.pem");
     await writeFile(nextKey, replacement.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
     const address = await listenAddress();
     const rejected = startAPI(address, nextKey);
@@ -148,6 +148,18 @@ try {
     const replacementURL = "http://" + address;
     await waitForAPI(rotated, replacementURL);
     return replacementURL;
+  };
+
+  evidenceVerification.revoke = async (retiredKeyID, activeKeyID) => {
+    const address = await listenAddress();
+    const settings = {
+      OMNITRIX_MODE: "server",
+      OMNITRIX_EVIDENCE_REVOCATION_REASON: "Scheduled revocation drill",
+    };
+    const rejected = startAPI(address, nextKey, { ...settings, OMNITRIX_EVIDENCE_REVOKE_KEY_ID: activeKeyID });
+    assert.equal((await once(rejected, "exit"))[0], 1, "The active key cannot be revoked");
+    const started = startAPI(address, nextKey, { ...settings, OMNITRIX_EVIDENCE_REVOKE_KEY_ID: retiredKeyID });
+    await waitForAPI(started, "http://" + address);
   };
 
   const now = Date.now();

@@ -53,7 +53,13 @@ For the production Compose profile, pass those settings through a site-specific 
 3. Drain any instances with the retired key and remove the rotation settings from the deployment configuration. Retired instances reject new evidence exports. For uninterrupted downloads during rollout, route export traffic to the replacement instances as they become ready. Upgrade all API nodes to this release before rotating so they all enforce the active-key check.
 4. Download **Download evidence verification keys** from a case's closure reports. Send the JSON file and the expected issuer through a trusted channel separately from evidence ZIPs. Refresh auditors' copies after each rotation. The archive's signature identifies which trusted key to use.
 
-PostgreSQL retains the issuer, previous and new fingerprints, activation time and reason in append-only `omnitrix.evidence_signing_history`. Workspace audit entries also record the rotation. Back up the registry alongside case data. Keys retired before deploying this feature can still be verified with their separately retained public PEM. Routine rotation preserves trust in the prior key. If a key may have been compromised, auditors must obtain separate guidance about which historical signatures they can rely on.
+PostgreSQL retains the issuer, previous and new fingerprints, activation time and reason in append-only `omnitrix.evidence_signing_history`. Workspace audit entries also record the rotation. Back up the registry alongside case data. Keys retired before deploying this feature can still be verified with their separately retained public PEM. Routine rotation preserves trust in the prior key.
+
+### Revoke a retired signing key
+
+Apply [migration 038](../db/038_evidence_signing_revocation.sql) and upgrade every API instance that serves trust bundles before revoking a key. If the affected key is active, rotate to a new key first so evidence exports remain available. Configure one or more API instances with `OMNITRIX_EVIDENCE_REVOKE_KEY_ID` set to the retired fingerprint and `OMNITRIX_EVIDENCE_REVOCATION_REASON` set to the reason or incident reference. Start those instances, confirm `evidence.signing_key_revoked` in the workspace audit history, and remove the one-time settings. Idempotent restarts preserve the first reason and timestamp. The deployment registry retains revocations in `omnitrix.evidence_signing_revocations`.
+
+Download and distribute a fresh trust bundle. It omits the revoked key, so the offline verifier rejects any export signed by it regardless of when it was created. Auditors must replace older copies and stop using standalone PEM files for revoked keys. Offline verification relies on the trust material supplied to it. If a database restore predates a revocation, reapply the revocation from the incident record before serving trust bundles.
 
 ```sh
 go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence

@@ -66,18 +66,62 @@ func (s server) activateEvidenceSigner(ctx context.Context, previous, reason str
 			ON CONFLICT (issuer) DO UPDATE SET key_id=excluded.key_id`, signer.issuer, signer.keyID); err != nil {
 			return err
 		}
-		for _, tenant := range s.config.Tenants {
-			if _, err := tx.Exec(ctx, "SELECT set_config('omnitrix.tenant', $1, true)", tenant); err != nil {
-				return err
-			}
-			if err := audit(ctx, tx, tenant, "deployment:signing-key", action, signer.keyID, map[string]string{
-				"issuer": signer.issuer, "previous_key_id": active, "signing_key_id": signer.keyID, "reason": reason,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.auditEvidenceKeyChange(ctx, tx, action, signer.keyID, map[string]string{
+			"issuer": signer.issuer, "previous_key_id": active, "signing_key_id": signer.keyID, "reason": reason,
+		})
 	})
+}
+
+func (s server) revokeEvidenceKey(ctx context.Context, keyID, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if keyID == "" && reason == "" {
+		return nil
+	}
+	digest, err := hex.DecodeString(keyID)
+	if s.evidenceSigner == nil || err != nil || len(digest) != 32 ||
+		keyID != strings.ToLower(keyID) || reason == "" || utf8.RuneCountInString(reason) > 500 {
+		return errors.New("evidence revocation requires a configured signer, a key fingerprint, and a reason of at most 500 characters")
+	}
+	issuer := s.evidenceSigner.issuer
+	return pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('omnitrix.evidence:' || $1, 0))", issuer); err != nil {
+			return err
+		}
+		if err := s.evidenceSigner.lockActive(ctx, tx); err != nil {
+			return err
+		}
+		if keyID == s.evidenceSigner.keyID {
+			return errors.New("rotate the active signing key before revoking it")
+		}
+		var known bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM omnitrix.evidence_signing_history
+			WHERE issuer=$1 AND key_id=$2)`, issuer, keyID).Scan(&known); err != nil {
+			return err
+		}
+		if !known {
+			return errors.New("evidence revocation key is unknown for the configured issuer")
+		}
+		result, err := tx.Exec(ctx, `INSERT INTO omnitrix.evidence_signing_revocations (issuer,key_id,reason)
+			VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, issuer, keyID, reason)
+		if err != nil || result.RowsAffected() == 0 {
+			return err
+		}
+		return s.auditEvidenceKeyChange(ctx, tx, "evidence.signing_key_revoked", keyID, map[string]string{
+			"issuer": issuer, "signing_key_id": keyID, "reason": reason,
+		})
+	})
+}
+
+func (s server) auditEvidenceKeyChange(ctx context.Context, tx pgx.Tx, action, keyID string, details map[string]string) error {
+	for _, tenant := range s.config.Tenants {
+		if _, err := tx.Exec(ctx, "SELECT set_config('omnitrix.tenant', $1, true)", tenant); err != nil {
+			return err
+		}
+		if err := audit(ctx, tx, tenant, "deployment:signing-key", action, keyID, details); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *evidenceSigner) lockActive(ctx context.Context, tx pgx.Tx) error {
@@ -100,7 +144,10 @@ func (s server) downloadEvidenceKeys(w http.ResponseWriter, r *http.Request, _ s
 	}
 	issuer := s.evidenceSigner.issuer
 	rows, err := s.db.pool.Query(r.Context(), `SELECT key_id,public_key FROM omnitrix.evidence_signing_history
-		WHERE issuer=$1 ORDER BY key_id`, issuer)
+		WHERE issuer=$1 AND NOT EXISTS (
+			SELECT FROM omnitrix.evidence_signing_revocations r
+			WHERE (r.issuer,r.key_id)=(evidence_signing_history.issuer,evidence_signing_history.key_id)
+		) ORDER BY key_id`, issuer)
 	if err != nil {
 		dbError(w, err)
 		return
