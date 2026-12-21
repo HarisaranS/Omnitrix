@@ -43,6 +43,12 @@ Apply [migration 025](../db/025_alert_triage_groups.sql) before upgrading. The *
 
 **Open case for group** creates one case using the highest-severity selected alert as its opening alert. **Link alerts to case** attaches unassigned group members to the group's existing case. Each action handles up to 50 loaded alerts. Groups already assigned to different cases require individual review. The case **Activity timeline** records the grouping and links to its evidence.
 
+## Pivot through an investigation
+
+Expand **Investigation graph** on a retained event, alert, or case. Select a connected node to inspect its relationships. Use **Open event evidence** to inspect the raw log, or open an alert or case from its graph node. Configured entity nodes tie observed source-specific identities and Defender device IDs to verified aliases. Device names alone do not link observations.
+
+The graph combines the starting event, nearby events within 15 minutes on either side, alerts and their assigned cases, and evidence explicitly linked to the starting case. It marks truncated results and applies the same record permissions as the rest of the console.
+
 ## Ingestion quotas and event retention
 
 Apply [migration 022](../db/022_tenant_data_policy.sql). In **Setup → Data policy**, a workspace administrator can view today's UTC usage and choose daily event and byte limits. A zero limit disables that quota. The meter starts after the upgrade and counts each newly accepted collector event once, including successful quarantine replays. Bytes represent the stored raw payload plus the normalized JSON text, excluding request framing and database overhead. Duplicates, rejected records, and the synthetic setup test do not count. If a batch of new records would exceed either limit, its new records and metering changes are rolled back. Intake returns HTTP 429 with a `Retry-After` indicating the next UTC reset. Increasing the quota can allow retries sooner.

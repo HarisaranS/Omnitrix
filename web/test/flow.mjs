@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
+import { testInvestigationGraph } from "./investigation-graph.mjs";
 import { testAlertGroups } from "./alert-groups.mjs";
 import { testAssets } from "./assets.mjs";
 import { testSetup } from "./setup.mjs";
@@ -387,6 +388,7 @@ try {
   const timelineLinks = await unified.getByRole("link").allTextContents();
   assert.deepEqual(timelineLinks, ["Defender browser fixture", "Defender browser fixture", "signin.amazonaws.com ConsoleLogin", "Entra sign-in"]);
   await unified.getByText(/endpoint-latest · endpoint-01/).waitFor();
+  await testInvestigationGraph({ page, url, tenant, otherTenant, secret, entraActor });
   const cloudLink = unified.getByRole("link", { name: "signin.amazonaws.com ConsoleLogin", exact: true });
   const cloudID = new URL(await cloudLink.getAttribute("href"), url).searchParams.get("id");
   const headers = { "X-Omnitrix-Proxy-Secret": secret, "X-Omnitrix-Subject": "browser-analyst" };

@@ -80,6 +80,14 @@ export async function testAlertGroups({ page, tenant, otherTenant, secret, url, 
     assert.equal((await response.json()).case_id, caseID);
   }
 
+  const graphResponse = await api(tenant, "/cases/" + caseID + "/graph");
+  assert.equal(graphResponse.status, 200);
+  const graph = await graphResponse.json();
+  for (const { id } of alerts) {
+    assert(graph.edges.some(({ from, to, label }) => from === "alert:" + id && to === "case:" + caseID &&
+      (label === "Opened case" || label === "Grouped into case")));
+  }
+
   await page.getByText("Activity timeline", { exact: true }).click();
   const activity = page.getByRole("region", { name: "Case activity timeline" });
   await activity.getByText("Alert group linked", { exact: true }).waitFor();

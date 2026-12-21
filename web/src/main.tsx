@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
@@ -1911,6 +1911,7 @@ function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
       {data.event.endpoint && <EndpointSnapshots path={path} tenant={tenant} refresh={refresh} />}
+      <InvestigationGraph path={path + "/graph"} tenant={tenant} refresh={refresh} />
       <EntityTimeline path={path + "/investigation"} tenant={tenant} refresh={refresh} showEvent={showEvent} />
       {actionError && <p role="alert">{actionError}</p>}
       {data.case_id ? <button className="primary" onClick={() => showCase(data.case_id!)}>View case</button> :
@@ -2006,6 +2007,88 @@ function EventSearchResults({ path, selected, onSelect }: {
 }
 
 
+type GraphKind = "entity" | "identity" | "device" | "event" | "alert" | "case";
+type GraphNode = { key: string; kind: GraphKind; label: string; context?: string; record_id?: string };
+type GraphData = {
+  root: string;
+  nodes: GraphNode[];
+  edges: { from: string; to: string; label: string }[];
+  window_minutes: number;
+  truncated: boolean;
+};
+const graphKinds: Record<GraphKind, string> = {
+  entity: "Entity", identity: "Identity", device: "Device", event: "Event", alert: "Alert", case: "Case",
+};
+
+function InvestigationGraph({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Investigation graph</summary>
+    {open && <GraphNeighborhood path={path} tenant={tenant} refresh={refresh} />}
+  </details>;
+}
+
+function GraphNeighborhood({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
+  const { data, error } = useRecord<GraphData>(path, refresh);
+  const [trail, setTrail] = useState<string[]>([]);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const restoreFocus = useRef(false);
+  const nodes = new Map(data?.nodes.map((node) => [node.key, node]));
+  const selected = nodes.get(trail.at(-1) ?? "") ?? nodes.get(data?.root ?? "");
+  useEffect(() => {
+    if (restoreFocus.current) {
+      heading.current?.focus();
+      restoreFocus.current = false;
+    }
+  }, [trail]);
+
+  if (!data || !selected) return <p role={error ? "alert" : "status"}>{error || "Loading investigation graph…"}</p>;
+
+  const neighbors = new Map<string, { node: GraphNode; relationships: string[] }>();
+  for (const edge of data.edges) {
+    const key = edge.from === selected.key ? edge.to : edge.to === selected.key ? edge.from : undefined;
+    const node = key ? nodes.get(key) : undefined;
+    if (!node) continue;
+    const existing = neighbors.get(node.key);
+    if (existing) existing.relationships.push(edge.label);
+    else neighbors.set(node.key, { node, relationships: [edge.label] });
+  }
+  function pivot(next: string[]) {
+    restoreFocus.current = true;
+    setTrail(next);
+  }
+  const kind = selected.kind;
+
+  return <section className="investigation-graph" aria-label="Investigation graph">
+    <p className="muted">Correlated events within ±{data.window_minutes} minutes of the starting event, with linked case evidence.</p>
+    {data.truncated && <p role="status">This graph shows a limited set of evidence. Open a record to investigate it in more detail.</p>}
+    <div className="graph-controls">
+      {trail.length > 0 && <button type="button" onClick={() => pivot(trail.slice(0, -1))}>Back one pivot</button>}
+      {trail.length > 1 && <button type="button" onClick={() => pivot([])}>Return to starting record</button>}
+    </div>
+    <div className="graph-neighborhood">
+      <div className="graph-focus" data-kind={kind}>
+        <span>{graphKinds[kind]}</span>
+        <h3 tabIndex={-1} ref={heading}>{selected.label}</h3>
+        {selected.context && <p>{selected.context}</p>}
+        {selected.record_id && (kind === "event" || kind === "alert" || kind === "case") &&
+          <a href={evidenceURL(tenant, kind, selected.record_id)}>Open {kind} evidence</a>}
+      </div>
+      {neighbors.size > 0 ? <ul className="graph-branches" aria-label="Connected records">
+        {[...neighbors.values()].map(({ node, relationships }) => <li key={node.key}>
+          <span className="graph-edge-label">{relationships.join(" · ")}</span>
+          <button type="button" data-kind={node.kind} aria-label={graphKinds[node.kind] + " " + node.label}
+            onClick={() => pivot([...trail, node.key])}>
+            <span>{graphKinds[node.kind]}</span>
+            <strong>{node.label}</strong>
+            {node.context && <small>{node.context}</small>}
+          </button>
+        </li>)}
+      </ul> : <p>No connected records in this graph.</p>}
+    </div>
+  </section>;
+}
+
 function EntityTimeline({ path, tenant, refresh, showEvent }: {
   path: string; tenant: string; refresh: number; showEvent: (id: string) => void;
 }) {
@@ -2067,6 +2150,7 @@ function EventDetail({ path, tenant, showAlert }: { path: string; tenant: string
       {data.event.firewall && <FirewallTraffic evidence={data.event.firewall} />}
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
+      {!data.archived_at && <InvestigationGraph path={path + "/graph"} tenant={tenant} refresh={0} />}
       {alertID && showAlert && <button onClick={() => showAlert(alertID)}>View alert</button>}
     </div>
   );
@@ -2227,6 +2311,7 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
         canCreate={membership.scopes.includes("cases:jira")} />}
       {showEvent && data.has_endpoint_evidence && <EndpointSnapshots path={base + "/alerts/" + data.alert_id}
         tenant={membership.tenant} refresh={refresh} />}
+      {showEvent && <InvestigationGraph path={path + "/graph"} tenant={membership.tenant} refresh={refresh} />}
       {showEvent && <EntityTimeline path={"tenants/" + encodeURIComponent(membership.tenant) + "/alerts/" + data.alert_id + "/investigation"}
         tenant={membership.tenant} refresh={refresh} showEvent={showEvent} />}
       {showEvent && <CopilotPanel path={path + "/copilot"} revision={data.revision} writable={writable} showEvent={showEvent} />}
