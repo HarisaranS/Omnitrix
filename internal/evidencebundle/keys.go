@@ -14,8 +14,9 @@ import (
 const MaxTrustedKeys = 4096
 const KeyBundleLifetime = 24 * time.Hour
 const keyBundleContext = "Omnitrix auditor trust bundle v2\x00"
+const trustRevocationContext = "Omnitrix trust key revocation list v2\x00"
 
-type signedKeyBundle struct {
+type signedTrustInput struct {
 	Payload   []byte `json:"payload"`
 	Signature []byte `json:"signature"`
 }
@@ -38,19 +39,46 @@ type KeyBundle struct {
 // SignKeyBundle signs the exact payload bytes with the deployment trust key.
 func SignKeyBundle(issuer string, keys []TrustedKey, signer ed25519.PrivateKey, now time.Time) ([]byte, error) {
 	issued := now.UTC().Truncate(time.Hour)
-	payload, err := json.Marshal(KeyBundle{Version: 2, Issuer: issuer, Keys: keys,
-		IssuedAt: issued, ExpiresAt: issued.Add(KeyBundleLifetime)})
+	return signTrustInput(keyBundleContext, KeyBundle{Version: 2, Issuer: issuer, Keys: keys,
+		IssuedAt: issued, ExpiresAt: issued.Add(KeyBundleLifetime)}, signer)
+}
+
+type trustRevocations struct {
+	Version   int       `json:"version"`
+	Issuer    string    `json:"issuer"`
+	IssuedAt  time.Time `json:"issued_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	KeyIDs    []string  `json:"revoked_key_ids"`
+}
+
+func SignTrustRevocations(issuer string, keys []string, signer ed25519.PrivateKey, now time.Time) ([]byte, error) {
+	issued := now.UTC().Truncate(time.Hour)
+	if keys == nil {
+		keys = []string{}
+	}
+	return signTrustInput(trustRevocationContext, trustRevocations{Version: 2, Issuer: issuer, KeyIDs: keys,
+		IssuedAt: issued, ExpiresAt: issued.Add(KeyBundleLifetime)}, signer)
+}
+
+func signTrustInput(domain string, document any, signer ed25519.PrivateKey) ([]byte, error) {
+	payload, err := json.Marshal(document)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(signedKeyBundle{Payload: payload,
-		Signature: ed25519.Sign(signer, append([]byte(keyBundleContext), payload...))})
+	return json.Marshal(signedTrustInput{Payload: payload,
+		Signature: ed25519.Sign(signer, append([]byte(domain), payload...))})
 }
 
-type TrustRevocations struct {
-	Version int      `json:"version"`
-	Issuer  string   `json:"issuer"`
-	KeyIDs  []string `json:"revoked_key_ids"`
+func signedPayload(data []byte, domain string, signer ed25519.PublicKey) ([]byte, bool) {
+	var signed signedTrustInput
+	valid := json.Unmarshal(data, &signed) == nil && len(signed.Payload) > 0 && len(signer) == ed25519.PublicKeySize &&
+		ed25519.Verify(signer, append([]byte(domain), signed.Payload...), signed.Signature)
+	return signed.Payload, valid
+}
+
+func validTrustWindow(issued, expiry, now time.Time) bool {
+	return expiry.After(issued) && expiry.Sub(issued) <= KeyBundleLifetime &&
+		!now.Before(issued) && now.Before(expiry)
 }
 
 func readTrustInput(path string) ([]byte, error) {
@@ -77,16 +105,30 @@ func readTrustInput(path string) ([]byte, error) {
 	return data, nil
 }
 
-func CheckTrustRevocations(path, issuer string, root ed25519.PublicKey) error {
+func checkTrustRevocations(path, issuer string, root, listSigner ed25519.PublicKey, currentDigest string, now time.Time) error {
 	data, err := readTrustInput(path)
 	if err != nil {
 		return err
 	}
-	var list TrustRevocations
-	if json.Unmarshal(data, &list) != nil || list.Version != 1 || issuer == "" || list.Issuer != issuer || list.KeyIDs == nil {
-		return errors.New("invalid trust revocation list or unexpected issuer")
+	payload, valid := signedPayload(data, trustRevocationContext, listSigner)
+	if !valid {
+		return errors.New("trust revocation list signature does not match the trusted signing key")
 	}
-	id, err := KeyID(root)
+	var list trustRevocations
+	if json.Unmarshal(payload, &list) != nil || list.Version != 2 || issuer == "" || list.Issuer != issuer || list.KeyIDs == nil {
+		return errors.New("invalid signed trust revocation list or unexpected issuer")
+	}
+	if !validTrustWindow(list.IssuedAt, list.ExpiresAt, now) {
+		return errors.New("trust revocation list is expired or outside its validity period")
+	}
+	if Digest(data) != currentDigest {
+		return errors.New("trust revocation list does not match the current fingerprint; it may have been superseded")
+	}
+	rootID, err := KeyID(root)
+	if err != nil {
+		return err
+	}
+	signerID, err := KeyID(listSigner)
 	if err != nil {
 		return err
 	}
@@ -95,7 +137,10 @@ func CheckTrustRevocations(path, issuer string, root ed25519.PublicKey) error {
 		if err != nil || len(raw) != 32 || revoked != strings.ToLower(revoked) {
 			return errors.New("invalid fingerprint in trust revocation list")
 		}
-		if id == revoked {
+		if signerID == revoked {
+			return errors.New("trust revocation list signing key is revoked")
+		}
+		if rootID == revoked {
 			return errors.New("trust-bundle signing key is revoked")
 		}
 	}
@@ -107,18 +152,16 @@ func readKeyBundle(path, issuer string, root ed25519.PublicKey, currentDigest st
 	if err != nil {
 		return nil, err
 	}
-	var signed signedKeyBundle
-	if json.Unmarshal(data, &signed) != nil || len(signed.Payload) == 0 || len(root) != ed25519.PublicKeySize ||
-		!ed25519.Verify(root, append([]byte(keyBundleContext), signed.Payload...), signed.Signature) {
+	payload, valid := signedPayload(data, keyBundleContext, root)
+	if !valid {
 		return nil, errors.New("trust bundle signature does not match the trusted bundle signing key")
 	}
 	var bundle KeyBundle
-	if json.Unmarshal(signed.Payload, &bundle) != nil || bundle.Version != 2 ||
+	if json.Unmarshal(payload, &bundle) != nil || bundle.Version != 2 ||
 		issuer == "" || bundle.Issuer != issuer || len(bundle.Keys) == 0 || len(bundle.Keys) > MaxTrustedKeys {
 		return nil, errors.New("invalid signed trust bundle or unexpected issuer")
 	}
-	if !bundle.ExpiresAt.After(bundle.IssuedAt) || bundle.ExpiresAt.Sub(bundle.IssuedAt) > KeyBundleLifetime ||
-		now.Before(bundle.IssuedAt) || !now.Before(bundle.ExpiresAt) {
+	if !validTrustWindow(bundle.IssuedAt, bundle.ExpiresAt, now) {
 		return nil, errors.New("trust bundle is expired or outside its validity period")
 	}
 	if Digest(data) != currentDigest {
@@ -139,13 +182,24 @@ func readKeyBundle(path, issuer string, root ed25519.PublicKey, currentDigest st
 	return keys, nil
 }
 
-func VerifyWithKeyBundle(path, keyPath, issuer string, root ed25519.PublicKey, currentDigest, revocations string) (Manifest, error) {
-	if err := CheckTrustRevocations(revocations, issuer, root); err != nil {
+type TrustBundleVerification struct {
+	Issuer            string
+	BundlePath        string
+	BundleDigest      string
+	BundleSigner      ed25519.PublicKey
+	RevocationsPath   string
+	RevocationsDigest string
+	RevocationsSigner ed25519.PublicKey
+}
+
+func VerifyWithKeyBundle(path string, trust TrustBundleVerification) (Manifest, error) {
+	now := time.Now()
+	if err := checkTrustRevocations(trust.RevocationsPath, trust.Issuer, trust.BundleSigner, trust.RevocationsSigner, trust.RevocationsDigest, now); err != nil {
 		return Manifest{}, err
 	}
-	keys, err := readKeyBundle(keyPath, issuer, root, currentDigest, time.Now())
+	keys, err := readKeyBundle(trust.BundlePath, trust.Issuer, trust.BundleSigner, trust.BundleDigest, now)
 	if err != nil {
 		return Manifest{}, err
 	}
-	return verify(path, issuer, func(id string) ed25519.PublicKey { return keys[id] })
+	return verify(path, trust.Issuer, func(id string) ed25519.PublicKey { return keys[id] })
 }

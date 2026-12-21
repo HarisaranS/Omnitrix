@@ -17,15 +17,18 @@ func main() {
 	bundleRoot := flag.String("bundle-signing-key", "", "independently trusted Ed25519 bundle signing public key (PEM)")
 	bundleDigest := flag.String("current-bundle-sha256", "", "current trust bundle SHA-256 from the trusted issuer")
 	revocations := flag.String("bundle-revocations", "", "current trust signing key revocation list from the trusted issuer (JSON)")
+	revocationDigest := flag.String("current-revocations-sha256", "", "current signed revocation list SHA-256 from the trusted issuer")
+	revocationRoot := flag.String("revocation-signing-key", "", "current trusted revocation signing public key (defaults to --bundle-signing-key)")
 	issuer := flag.String("issuer", "", "expected Omnitrix deployment issuer")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: omnitrix-verify-evidence (--public-key trusted.pem | --key-bundle trusted.json --bundle-signing-key root.pem --current-bundle-sha256 DIGEST --bundle-revocations revocations.json) --issuer deployment bundle.zip")
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: omnitrix-verify-evidence (--public-key trusted.pem | --key-bundle trusted.json --bundle-signing-key root.pem --current-bundle-sha256 DIGEST --bundle-revocations revocations.json --current-revocations-sha256 DIGEST) --issuer deployment bundle.zip")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	bundleConfigured := *bundleRoot != "" || *bundleDigest != "" || *revocations != ""
+	bundleConfigured := *bundleRoot != "" || *bundleDigest != "" || *revocations != "" || *revocationDigest != "" || *revocationRoot != ""
 	digest, digestErr := hex.DecodeString(*bundleDigest)
-	if (*bundlePath != "" && (*bundleRoot == "" || *revocations == "" || digestErr != nil || len(digest) != 32)) ||
+	listDigest, listDigestErr := hex.DecodeString(*revocationDigest)
+	if (*bundlePath != "" && (*bundleRoot == "" || *revocations == "" || digestErr != nil || len(digest) != 32 || listDigestErr != nil || len(listDigest) != 32)) ||
 		(*bundlePath == "" && bundleConfigured) || flag.NArg() != 1 || (*publicPath == "") == (*bundlePath == "") || *issuer == "" {
 		flag.Usage()
 		os.Exit(2)
@@ -37,7 +40,17 @@ func main() {
 		if readErr != nil {
 			fail(readErr)
 		}
-		manifest, err = evidencebundle.VerifyWithKeyBundle(flag.Arg(0), *bundlePath, *issuer, root, strings.ToLower(*bundleDigest), *revocations)
+		listSigner := root
+		if *revocationRoot != "" {
+			listSigner, readErr = evidencebundle.ReadPublicKey(*revocationRoot)
+			if readErr != nil {
+				fail(readErr)
+			}
+		}
+		manifest, err = evidencebundle.VerifyWithKeyBundle(flag.Arg(0), evidencebundle.TrustBundleVerification{
+			Issuer: *issuer, BundlePath: *bundlePath, BundleSigner: root, BundleDigest: strings.ToLower(*bundleDigest),
+			RevocationsPath: *revocations, RevocationsSigner: listSigner, RevocationsDigest: strings.ToLower(*revocationDigest),
+		})
 	} else {
 		key, readErr := evidencebundle.ReadPublicKey(*publicPath)
 		if readErr != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/HarisaranS/Omnitrix/internal/evidencebundle"
@@ -61,27 +62,38 @@ func (s server) revokeTrustSigner(ctx context.Context, keyID, reason string) err
 }
 
 func (s server) downloadTrustRevocations(w http.ResponseWriter, r *http.Request, _ session) {
-	if s.evidenceSigner == nil {
-		problem(w, http.StatusServiceUnavailable, "Evidence signing is disabled.")
+	signer := s.evidenceSigner
+	if signer == nil || signer.trustKey == nil {
+		problem(w, http.StatusServiceUnavailable, "Configure a dedicated trust bundle signing key.")
 		return
 	}
-	issuer := s.evidenceSigner.issuer
-	rows, err := s.db.pool.Query(r.Context(), `SELECT key_id FROM omnitrix.trust_signing_revocations
-		WHERE issuer=$1 ORDER BY key_id`, issuer)
+	var data []byte
+	err := s.withActiveTrustSigner(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT key_id FROM omnitrix.trust_signing_revocations
+			WHERE issuer=$1 ORDER BY key_id`, signer.issuer)
+		if err != nil {
+			return err
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		data, err = evidencebundle.SignTrustRevocations(signer.issuer, keys, signer.trustKey, time.Now())
+		return err
+	})
+	if errors.Is(err, errInactiveTrustKey) {
+		problem(w, http.StatusServiceUnavailable, "This replica has a retired trust-bundle signing key. Retry after the rollout.")
+		return
+	}
 	if err != nil {
 		dbError(w, err)
 		return
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		dbError(w, err)
-		return
-	}
-	if keys == nil {
-		keys = []string{}
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Omnitrix-Trust-Revocations-SHA256", evidencebundle.Digest(data))
+	w.Header().Set("X-Omnitrix-Trust-Signing-Key-ID", signer.trustKeyID)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", `attachment; filename="omnitrix-trust-revocations.json"`)
-	reply(w, http.StatusOK, evidencebundle.TrustRevocations{Version: 1, Issuer: issuer, KeyIDs: keys})
+	_, _ = w.Write(data)
 }

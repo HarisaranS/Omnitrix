@@ -74,3 +74,22 @@ func (s server) activateTrustSigner(ctx context.Context, previous, reason string
 		})
 	})
 }
+
+// Hold the issuer lock through signing and commit so rotation or revocation
+// cannot change the registry during issuance.
+func (s server) withActiveTrustSigner(ctx context.Context, issue func(context.Context, pgx.Tx) error) error {
+	signer := s.evidenceSigner
+	return pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended('omnitrix.evidence:' || $1, 0))", signer.issuer); err != nil {
+			return err
+		}
+		var active string
+		if err := tx.QueryRow(ctx, activeTrustKeyQuery, signer.issuer).Scan(&active); err != nil {
+			return err
+		}
+		if active != signer.trustKeyID {
+			return errInactiveTrustKey
+		}
+		return issue(ctx, tx)
+	})
+}

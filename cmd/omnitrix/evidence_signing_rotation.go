@@ -154,19 +154,7 @@ func (s server) downloadEvidenceKeys(w http.ResponseWriter, r *http.Request, _ s
 	signer := s.evidenceSigner
 	issuer := signer.issuer
 	var data []byte
-	err := pgx.BeginFunc(r.Context(), s.db.pool, func(tx pgx.Tx) error {
-		ctx := r.Context()
-		// Serialize issuance with both trust-key changes and evidence key revocation.
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended('omnitrix.evidence:' || $1, 0))", issuer); err != nil {
-			return err
-		}
-		var active string
-		if err := tx.QueryRow(ctx, activeTrustKeyQuery, issuer).Scan(&active); err != nil {
-			return err
-		}
-		if active != signer.trustKeyID {
-			return errInactiveTrustKey
-		}
+	err := s.withActiveTrustSigner(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT key_id,public_key FROM omnitrix.evidence_signing_history
 			WHERE issuer=$1 AND NOT EXISTS (
 				SELECT FROM omnitrix.evidence_signing_revocations r

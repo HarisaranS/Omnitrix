@@ -216,10 +216,14 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   assert.equal(initialRevocations.status, 200);
   const revocationFile = join(evidenceVerification.temp, "trust-revocations.json");
   await writeFile(revocationFile, Buffer.from(await initialRevocations.arrayBuffer()));
-  const verifyTrusted = async (file, trustFile, currentDigest, root = evidenceVerification.trustPublicKey, revocations = revocationFile) => run(evidenceVerification.binary,
+  const initialListDigest = initialRevocations.headers.get("X-Omnitrix-Trust-Revocations-SHA256");
+  assert.equal(initialListDigest, fingerprint(await readFile(revocationFile)));
+  const verifyTrusted = async (file, trustFile, currentDigest, root = evidenceVerification.trustPublicKey,
+    list = { file: revocationFile, digest: initialListDigest, signer: evidenceVerification.trustPublicKey }) => run(evidenceVerification.binary,
     ["--key-bundle", trustFile, "--bundle-signing-key", root,
       "--current-bundle-sha256", currentDigest ?? fingerprint(await readFile(trustFile)),
-      "--bundle-revocations", revocations, "--issuer", evidenceVerification.issuer, file]);
+      "--bundle-revocations", list.file, "--current-revocations-sha256", list.digest,
+      "--revocation-signing-key", list.signer, "--issuer", evidenceVerification.issuer, file]);
   const payloadOf = (data) => JSON.parse(Buffer.from(JSON.parse(data).payload, "base64"));
 
   await verifyTrusted(zipFile, oldTrustFile);
@@ -285,9 +289,11 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   const newRoot = await evidenceVerification.rotateTrust(priorTrustKeyID);
   assert.equal((await fromReplacement(trustPath)).status, 503, "A stale replica cannot issue trust bundles");
   assert.equal((await fromReplacement(casePath + "/evidence-export")).status, 200, "Evidence signing is independent");
-  const reissued = await fetch(newRoot.replacementURL + "/api/v1/tenants/" + tenant + trustPath, {
+  assert.equal((await api(revocationPath)).status, 503, "A stale replica cannot sign revocation lists");
+  const fromNewRoot = (path) => fetch(newRoot.replacementURL + "/api/v1/tenants/" + tenant + path, {
     headers: { "X-Omnitrix-Proxy-Secret": secret, "X-Omnitrix-Subject": "browser-analyst" },
   });
+  const reissued = await fromNewRoot(trustPath);
   assert.equal(reissued.status, 200);
   assert.equal(reissued.headers.get("X-Omnitrix-Trust-Signing-Key-ID"), newRoot.newKeyID);
   const reissuedFile = join(evidenceVerification.temp, "new-root-trust.json");
@@ -298,18 +304,54 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
     /trust bundle signature does not match/);
   await assert.rejects(verifyTrusted(newZIP, reissuedFile, reissuedDigest), /trust bundle signature does not match/);
   console.log("Trust key rotation passed: new auditor pin verifies the existing export and rejects the retired signing key");
+  async function downloadList(filename) {
+    const response = await fromNewRoot(revocationPath);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("X-Omnitrix-Trust-Signing-Key-ID"), newRoot.newKeyID);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const digest = response.headers.get("X-Omnitrix-Trust-Revocations-SHA256");
+    assert.equal(digest, fingerprint(bytes));
+    const file = join(evidenceVerification.temp, filename);
+    await writeFile(file, bytes);
+    return { file, digest, signer: newRoot.replacementPublic, bytes };
+  }
+  const priorList = await downloadList("trust-revocations-before-update.json");
+  await verifyTrusted(newZIP, reissuedFile, reissuedDigest, newRoot.replacementPublic, priorList);
   await evidenceVerification.revokeTrust(priorTrustKeyID, newRoot.newKeyID);
-  const refresh = await api(revocationPath);
-  assert.equal(refresh.status, 200);
-  const currentRevocations = Buffer.from(await refresh.arrayBuffer());
-  assert.deepEqual(JSON.parse(currentRevocations).revoked_key_ids, [priorTrustKeyID]);
-  const updatedList = join(evidenceVerification.temp, "trust-revocations-after-update.json");
-  await writeFile(updatedList, currentRevocations);
+  const currentList = await downloadList("trust-revocations-after-update.json");
+  assert.deepEqual(payloadOf(currentList.bytes).revoked_key_ids, [priorTrustKeyID]);
   await assert.rejects(
-    verifyTrusted(newZIP, refreshedTrustFile, currentDigest, evidenceVerification.trustPublicKey, updatedList),
+    verifyTrusted(newZIP, refreshedTrustFile, currentDigest, evidenceVerification.trustPublicKey, currentList),
     /trust-bundle signing key is revoked/);
-  await verifyTrusted(newZIP, reissuedFile, reissuedDigest, newRoot.replacementPublic, updatedList);
-  console.log("Trust key revocation passed: the updated offline list rejected the revoked key even when pinned and accepted the current key");
+  await verifyTrusted(newZIP, reissuedFile, reissuedDigest, newRoot.replacementPublic, currentList);
+  await assert.rejects(
+    verifyTrusted(newZIP, reissuedFile, reissuedDigest, newRoot.replacementPublic, { ...priorList, digest: currentList.digest }),
+    /trust revocation list.*superseded/);
+
+  const tamperedList = JSON.parse(currentList.bytes);
+  tamperedList.payload = Buffer.from(JSON.stringify({ ...payloadOf(currentList.bytes), revoked_key_ids: [] })).toString("base64");
+  const badListFile = join(evidenceVerification.temp, "tampered-revocations.json");
+  const badListBytes = JSON.stringify(tamperedList);
+  await writeFile(badListFile, badListBytes);
+  await assert.rejects(verifyTrusted(newZIP, reissuedFile, reissuedDigest, newRoot.replacementPublic,
+    { ...currentList, file: badListFile, digest: fingerprint(badListBytes) }), /trust revocation list signature/);
+
+  const now = Date.now();
+  const expiredListPayload = Buffer.from(JSON.stringify({ ...payloadOf(await readFile(revocationFile)),
+    issued_at: new Date(now - 48 * 3600000).toISOString(),
+    expires_at: new Date(now - 24 * 3600000).toISOString(),
+  }));
+  const expiredList = JSON.stringify({
+    payload: expiredListPayload.toString("base64"),
+    signature: sign(null, Buffer.concat([Buffer.from("Omnitrix trust key revocation list v2\0"), expiredListPayload]),
+      evidenceVerification.trustPrivateKey).toString("base64"),
+  });
+  const expiredListFile = join(evidenceVerification.temp, "expired-revocations.json");
+  await writeFile(expiredListFile, expiredList);
+  await assert.rejects(verifyTrusted(newZIP, refreshedTrustFile, currentDigest, evidenceVerification.trustPublicKey,
+    { file: expiredListFile, digest: fingerprint(expiredList), signer: evidenceVerification.trustPublicKey }),
+  /trust revocation list is expired/);
+  console.log("Signed revocation lists passed offline: current accepted; tampered, expired and superseded rejected");
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);

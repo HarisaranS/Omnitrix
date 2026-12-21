@@ -81,6 +81,7 @@ go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
   --bundle-signing-key trust-bundle-public.pem \
   --current-bundle-sha256 "$EXPECTED_TRUST_BUNDLE_SHA256" \
   --bundle-revocations omnitrix-trust-revocations.json \
+  --current-revocations-sha256 "$EXPECTED_TRUST_REVOCATIONS_SHA256" \
   --issuer soc.example.com omnitrix-case.zip
 ```
 
@@ -89,7 +90,7 @@ go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
 1. Apply [migration 039](../db/039_trust_signing_rotation.sql) and upgrade every bundle-serving API replica with the existing trust signing key mounted. The first upgraded instance registers that key in PostgreSQL. Keep the case evidence signing key in place during this rollout.
 2. Generate a new dedicated key pair. Obtain the active fingerprint from `X-Omnitrix-Trust-Signing-Key-ID` on an authenticated bundle download. Mount the new private key and set `OMNITRIX_EVIDENCE_TRUST_PREVIOUS_KEY_ID` to that fingerprint and `OMNITRIX_EVIDENCE_TRUST_ROTATION_REASON` to the change record or reason. Roll out the replacement instances with these settings.
 3. Confirm `evidence.trust_key_rotated` in the workspace audit history and verify the response header identifies the new key. Route bundle downloads to updated replicas, drain the stale ones, and remove the one-time settings. Stale upgraded replicas refuse bundle downloads, and startup rejects a retired key even when given the active fingerprint.
-4. Publish the new public PEM and the current signed bundle fingerprint through the trusted issuer channel. Auditors replace the pinned PEM and fingerprint together. With the new pin, the verifier rejects any bundle signed by the retired key. Existing evidence ZIPs remain verifiable when their evidence key is still trusted in the new bundle.
+4. Publish the new public PEM and the current fingerprints for the signed bundle and revocation list through the trusted issuer channel. Auditors replace the pinned PEM and both current fingerprints together. With the new pin, the verifier rejects any bundle signed by the retired key. Existing evidence ZIPs remain verifiable when their evidence key is still trusted in the new bundle.
 
 PostgreSQL retains the public key, previous fingerprint, reason, and activation time in append-only `omnitrix.trust_signing_history`. Back up this history with the evidence registry. After restoring an older database, reconcile the active trust key with the current deployment change record before serving bundles. Offline auditors must obtain the new pin through the trusted channel to enforce the rollover.
 
@@ -97,7 +98,9 @@ PostgreSQL retains the public key, previous fingerprint, reason, and activation 
 
 Apply [migration 040](../db/040_trust_signing_revocation.sql). Rotate the key first if it is active so bundle issuance stays available. Start an API replica with the active key and set `OMNITRIX_EVIDENCE_TRUST_REVOKE_KEY_ID` to the retired fingerprint and `OMNITRIX_EVIDENCE_TRUST_REVOCATION_REASON` to the reason or incident reference. Confirm `evidence.trust_key_revoked` in workspace audit history and remove the one-time settings. Repeated activation with the same revocation request preserves the first reason and timestamp.
 
-Use **Download trust key revocations** in a case's closure reports to retrieve the issuer's current list. Distribute it through the trusted issuer channel alongside the current pinned key and bundle fingerprint. Bundle verification requires this list even when it is empty. Auditors must refresh it before offline verification because an offline verifier can enforce only the revocations it has received. The list rejects revoked signing keys even if an auditor still has the old public key pinned. Keep the list independent of submitted evidence and trust bundle files.
+Use **Download trust key revocations** in a case's closure reports to retrieve the current signed list. The authenticated response supplies its SHA-256 in `X-Omnitrix-Trust-Revocations-SHA256` and identifies its signer in `X-Omnitrix-Trust-Signing-Key-ID`. Distribute the exact list bytes and publish its current fingerprint alongside the pinned public key and current bundle fingerprint through the trusted issuer channel. Publish a fresh list and fingerprint after trust-key rotation, revocation, or renewal.
+
+The list expires 24 hours after the start of its UTC issue hour. Bundle verification requires a signed, unexpired list with the current fingerprint even when the list is empty. Acquire the current fingerprints from the issuer before going offline. The verifier defaults to using the pinned bundle key for the list signature. When inspecting a bundle that used a previous pin, provide the independently trusted **current** public key with `--revocation-signing-key` so the current list governs whether that earlier signer is revoked. Unsigned lists from older releases must be replaced. Keep trusted fingerprints and pins separate from submitted evidence.
 
 Back up `omnitrix.trust_signing_revocations` with the trust signing history. Reapply recorded revocations if a restore predates them before distributing trust material.
 
