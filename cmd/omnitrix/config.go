@@ -303,7 +303,7 @@ func parseConfig(data []byte) (configuration, error) {
 			cfg.sources[tenant] = append(cfg.sources[tenant], policy)
 		}
 	}
-	if err := cfg.indexEntities(policies); err != nil {
+	if err := cfg.indexEntities(); err != nil {
 		return cfg, err
 	}
 	cfg.bySubject = make(map[string]map[string]string)

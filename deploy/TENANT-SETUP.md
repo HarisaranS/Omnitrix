@@ -31,7 +31,11 @@ In **Setup → Connectors**, choose Entra, CloudTrail, or Defender and follow it
 
 Run one scheduled poll, then select **Refresh connector verification**. The runner checks provider access by making the actual collection request with its configured credentials. A successful empty poll confirms the polling path, while **Waiting for first event** remains until Omnitrix durably accepts telemetry. A failed poll reports a bounded error category. Cross-check recurring failures and last successful collection in **Operations**. Omnitrix does not start jobs or retrieve provider credentials from the secret reference.
 
-Open **First retained event** to inspect the underlying data. If that event matched a rule, **Alert from first event** opens its alert once detection finishes. For an approved provider test event expected to match a rule, verify detection from the corresponding event even if the first retained event was ordinary activity. Both links reflect retained data and may change after retention removes older events. The pipeline test in Setup remains available as a separate synthetic check.
+Open **First retained event** to inspect the underlying data. If that event matched a rule, **Alert from first event** opens its alert once detection finishes. If ordinary activity arrives first, **Alert from recent events** opens the latest detected event among the source’s 100 most recently received events. Search **Events** for older evidence. Entity aliases in the deployment configuration can refer to managed collector source names. Use the exact registered source name. The pipeline test in Setup remains available as a separate synthetic check.
+
+## Investigate and close a case
+
+From a connector alert, open the source event or expand **Entity timeline** to review related activity. Select **Open case**, add a disposition and analyst notes, and save. Confirmed and benign dispositions require a note. Review **Activity timeline** for the saved disposition and use **Permanent case link** to reopen the investigation.
 
 ## Ingestion quotas and event retention
 

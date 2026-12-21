@@ -138,6 +138,11 @@ export async function testSetup({ page, reviewer, url, tenant, otherTenant, secr
   await alertLink.waitFor();
   const eventHref = await eventLink.getAttribute("href");
   const alertHref = await alertLink.getAttribute("href");
+  const testID = new URL(eventHref, url).searchParams.get("id");
+  const testResult = await request(setup + "?test=" + testID);
+  assert.equal((await testResult.json()).test.event_id, testID);
+  const wrongSource = await request(setup + "?test=" + replayID);
+  assert.equal((await wrongSource.json()).test, undefined);
   await page.goto(url + eventHref);
   await page.getByRole("heading", { name: /^setup-\d+$/ }).waitFor();
   await page.getByLabel("Actor or message").fill("Omnitrix onboarding test");

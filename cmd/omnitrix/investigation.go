@@ -28,7 +28,7 @@ type entityConfig struct {
 	Aliases []entityAlias `json:"aliases"`
 }
 
-func (cfg *configuration) indexEntities(sources map[string]map[string]int) error {
+func (cfg *configuration) indexEntities() error {
 	cfg.entities = make(map[string]map[entityAlias]entityConfig)
 	ids := make(map[string]map[string]bool)
 	tenants := make(map[string]bool, len(cfg.Tenants))
@@ -55,8 +55,8 @@ func (cfg *configuration) indexEntities(sources map[string]map[string]int) error
 				}
 				alias.ProviderTenant = strings.ToLower(alias.ProviderTenant)
 				entity.Aliases[i] = alias
-			} else if sources[entity.Tenant][alias.Source] == 0 || alias.ProviderTenant != "" || !validAliasValue(alias.Actor, 256) {
-				return errors.New("identity alias requires a configured source in the tenant and a valid actor")
+			} else if !identifier.MatchString(alias.Source) || alias.Source == setupTestSource || alias.ProviderTenant != "" || !validAliasValue(alias.Actor, 256) {
+				return errors.New("identity alias requires a valid collector source name and actor")
 			}
 			if _, exists := cfg.entities[entity.Tenant][alias]; exists {
 				return errors.New("entity alias already assigned in tenant")

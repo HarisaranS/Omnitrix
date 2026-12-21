@@ -61,6 +61,7 @@ type setupCollector struct {
 	FirstEventID   *string    `json:"first_event_id,omitempty"`
 	FirstEventAt   *time.Time `json:"first_event_at,omitempty"`
 	FirstAlertID   *string    `json:"first_event_alert_id,omitempty"`
+	RecentAlertID  *string    `json:"recent_alert_id,omitempty"`
 }
 
 type setupTest struct {
@@ -70,6 +71,11 @@ type setupTest struct {
 }
 
 func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session) {
+	testID := r.URL.Query().Get("test")
+	if testID != "" && !uuidPattern.MatchString(testID) {
+		problem(w, http.StatusBadRequest, "Invalid pipeline test ID.")
+		return
+	}
 	result := struct {
 		Team       []setupMember    `json:"team"`
 		Connectors []setupCollector `json:"connectors"`
@@ -128,14 +134,25 @@ func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session
 		}
 		rows, err = tx.Query(ctx, `SELECT s.ordinality, coalesce(h.state,''), coalesce(h.error_code,''), h.reported_at,
 			e.id::text,e.received_at,
-			(SELECT a.id::text FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=e.id ORDER BY a.created_at,a.id LIMIT 1)
+			(SELECT a.id::text FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=e.id ORDER BY a.created_at,a.id LIMIT 1), recent.alert_id
 			FROM unnest($2::text[]) WITH ORDINALITY s(source,ordinality)
 			LEFT JOIN omnitrix.collector_health h ON h.tenant=$1 AND h.source=s.source
 			LEFT JOIN LATERAL (
 				SELECT candidate.id,candidate.received_at FROM omnitrix.events candidate
 				WHERE candidate.tenant=$1 AND candidate.source=s.source
 				ORDER BY candidate.received_at,candidate.id LIMIT 1
-			) e ON true`, p.Tenant, names)
+			) e ON true
+			LEFT JOIN LATERAL (
+				SELECT detection.id::text AS alert_id FROM (
+					SELECT candidate.id,candidate.received_at FROM omnitrix.events candidate
+					WHERE candidate.tenant=$1 AND candidate.source=s.source
+					ORDER BY candidate.received_at DESC,candidate.id DESC LIMIT 100
+				) candidate JOIN LATERAL (
+					SELECT a.id FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=candidate.id
+					ORDER BY a.created_at DESC,a.id DESC LIMIT 1
+				) detection ON true
+				ORDER BY candidate.received_at DESC,candidate.id DESC LIMIT 1
+			) recent ON true`, p.Tenant, names)
 		if err != nil {
 			return err
 		}
@@ -143,13 +160,14 @@ func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session
 			var index int
 			var status setupCollector
 			if err := rows.Scan(&index, &status.PollState, &status.PollError, &status.PollAt,
-				&status.FirstEventID, &status.FirstEventAt, &status.FirstAlertID); err != nil {
+				&status.FirstEventID, &status.FirstEventAt, &status.FirstAlertID, &status.RecentAlertID); err != nil {
 				rows.Close()
 				return err
 			}
 			item := &result.Connectors[index-1]
 			item.PollState, item.PollError, item.PollAt = status.PollState, status.PollError, status.PollAt
 			item.FirstEventID, item.FirstEventAt, item.FirstAlertID = status.FirstEventID, status.FirstEventAt, status.FirstAlertID
+			item.RecentAlertID = status.RecentAlertID
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -158,7 +176,8 @@ func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session
 		err = tx.QueryRow(ctx, `SELECT e.id::text,
 			(SELECT a.id::text FROM omnitrix.alerts a WHERE a.tenant=e.tenant AND a.event_id=e.id ORDER BY a.created_at,a.id LIMIT 1),
 			e.processed_at IS NULL FROM omnitrix.events e WHERE e.tenant=$1 AND e.source=$2
-			ORDER BY e.received_at DESC,e.id DESC LIMIT 1`, p.Tenant, setupTestSource).Scan(&test.EventID, &test.AlertID, &test.Pending)
+			AND (nullif($3,'') IS NULL OR e.id=nullif($3,'')::uuid)
+			ORDER BY e.received_at DESC,e.id DESC LIMIT 1`, p.Tenant, setupTestSource, testID).Scan(&test.EventID, &test.AlertID, &test.Pending)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -372,5 +391,22 @@ func (s server) sendSetupTest(w http.ResponseWriter, r *http.Request, p session)
 		dbError(w, err)
 		return
 	}
-	reply(w, http.StatusAccepted, results[0])
+	if results[0].Status != "accepted" && results[0].Status != "duplicate" {
+		problem(w, http.StatusConflict, "The test event was not accepted ("+results[0].Status+"). Check ingestion in Operations.")
+		return
+	}
+	var eventID string
+	ctx := r.Context()
+	err = s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT id::text FROM omnitrix.events WHERE tenant=$1 AND source=$2 AND source_event_id=$3`,
+			p.Tenant, setupTestSource, id).Scan(&eventID)
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusAccepted, struct {
+		intakeResult
+		EventID string `json:"event_id"`
+	}{results[0], eventID})
 }

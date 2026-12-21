@@ -387,7 +387,7 @@ type SetupMember = { subject: string; role: string; managed: boolean };
 type SetupConnector = {
   source: string; provider: string; defender_tenant_id?: string; secret_ref?: string; stale_after_minutes: number; active: boolean; managed: boolean;
   poll_state?: ConnectorPollState; poll_error?: string; poll_at?: string;
-  first_event_id?: string; first_event_at?: string; first_event_alert_id?: string;
+  first_event_id?: string; first_event_at?: string; first_event_alert_id?: string; recent_alert_id?: string;
 };
 type ConnectorPollState = "healthy" | "retrying" | "error";
 type SetupState = {
@@ -398,19 +398,22 @@ type SetupState = {
 function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
   const [step, setStep] = useState<"team" | "connectors" | "verify" | "data">("team");
   const [refresh, setRefresh] = useState(0);
+  const [testID, setTestID] = useState("");
   const [waiting, setWaiting] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
   const path = base + "/setup";
-  const { data, error } = useRecord<SetupState>(path, refresh);
+  const { data, error } = useRecord<SetupState>(path + (testID ? "?test=" + encodeURIComponent(testID) : ""), refresh);
+  const test = testID && data?.test?.event_id !== testID ? undefined : data?.test;
   const changed = () => setRefresh((count) => count + 1);
   useEffect(() => {
-    if (step !== "verify" || (!waiting && !data?.test?.pending)) return;
+    if (step !== "verify" || !waiting) return;
     const timer = window.setInterval(() => setRefresh((count) => count + 1), 1500);
-    const timeout = window.setTimeout(() => setWaiting(false), 20000);
+    const timeout = window.setTimeout(() => { setWaiting(false); setTimedOut(true); }, 20000);
     return () => { window.clearInterval(timer); window.clearTimeout(timeout); };
-  }, [step, waiting, data?.test?.pending]);
+  }, [step, waiting, testID]);
   useEffect(() => {
-    if (data?.test && !data.test.pending) setWaiting(false);
-  }, [data]);
+    if (test && !test.pending) { setWaiting(false); setTimedOut(false); }
+  }, [test]);
   return <section className="panel notice">
     <nav className="sections" aria-label="Setup steps">
       <button aria-current={step === "team" ? "step" : undefined} onClick={() => setStep("team")}>Team roles</button>
@@ -430,7 +433,8 @@ function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
     </>}
     {data && step === "data" && <WorkspaceDataPolicy path={path + "/data-policy"} />}
     {data && step === "verify" &&
-      <SetupVerify path={path} tenant={tenant} test={data.test} waiting={waiting} queued={() => { setWaiting(true); changed(); }} />}
+      <SetupVerify path={path} tenant={tenant} test={test} waiting={waiting} timedOut={timedOut}
+        refresh={changed} queued={(id) => { setTestID(id); setTimedOut(false); setWaiting(true); changed(); }} />}
   </section>;
 }
 
@@ -577,6 +581,8 @@ function SetupConnectors({ path, tenant, connectors, changed }: {
           <a href={evidenceURL(tenant, "event", item.first_event_id)}>First retained event</a>
           {item.first_event_at && <time>{formatDate(item.first_event_at)}</time>}
           {item.first_event_alert_id && <a href={evidenceURL(tenant, "alert", item.first_event_alert_id)}>Alert from first event</a>}
+          {item.recent_alert_id && item.recent_alert_id !== item.first_event_alert_id &&
+            <a href={evidenceURL(tenant, "alert", item.recent_alert_id)}>Alert from recent events</a>}
         </div> : item.active && <span>Waiting for first event</span>}
         {item.managed && <div className="form-actions">
           <button disabled={busy} onClick={() => setEditing(item)}>Edit {item.source}</button>
@@ -588,8 +594,8 @@ function SetupConnectors({ path, tenant, connectors, changed }: {
   </>;
 }
 
-function SetupVerify({ path, tenant, test, waiting, queued }: {
-  path: string; tenant: string; test?: SetupState["test"]; waiting: boolean; queued: () => void;
+function SetupVerify({ path, tenant, test, waiting, timedOut, refresh, queued }: {
+  path: string; tenant: string; test?: SetupState["test"]; waiting: boolean; timedOut: boolean; refresh: () => void; queued: (id: string) => void;
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -598,7 +604,10 @@ function SetupVerify({ path, tenant, test, waiting, queued }: {
   }
   async function send() {
     setBusy(true); setError("");
-    try { await api(path + "/test", { method: "POST", body: "{}" }); queued(); }
+    try {
+      const result = await api<{ event_id: string }>(path + "/test", { method: "POST", body: "{}" });
+      queued(result.event_id);
+    }
     catch (err) { setError(message(err)); }
     finally { setBusy(false); }
   }
@@ -607,7 +616,9 @@ function SetupVerify({ path, tenant, test, waiting, queued }: {
     <p>Send a synthetic failed sign-in to verify durable intake, event search, and detection. Check real collector freshness in Operations after the runner sends data.</p>
     <button disabled={busy} onClick={() => void send()}>Send pipeline test</button>
     {error && <p role="alert">{error}</p>}
-    {(waiting || test?.pending) && <p role="status">Waiting for detection…</p>}
+    {!timedOut && (waiting || test?.pending) && <p role="status">Waiting for detection…</p>}
+    {timedOut && <p role="status">Detection has not finished. Check again or review the queue in Operations.</p>}
+    {(timedOut || test?.pending) && <button onClick={refresh}>Refresh test result</button>}
     {test && <p><a href={link("event", test.event_id)}>Open test event</a></p>}
     {test?.alert_id && <p><a href={link("alert", test.alert_id)}>Open test alert</a></p>}
     {test && !test.pending && !test.alert_id && <p>The test was processed without an alert. Check that the failed sign-in rule is installed.</p>}
@@ -1839,10 +1850,8 @@ function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
         <dt>Received</dt><dd>{formatDate(data.received_at)}</dd>
         <dt>Rule version</dt><dd>{data.rule_version}</dd>
       </dl>
-      {data.event.firewall && <>
-        <FirewallTraffic evidence={data.event.firewall} />
-        <button onClick={() => showEvent(data.event_id)}>Open firewall event</button>
-      </>}
+      {data.event.firewall && <FirewallTraffic evidence={data.event.firewall} />}
+      <button onClick={() => showEvent(data.event_id)}>{data.event.firewall ? "Open firewall event" : "Open source event"}</button>
       <details open><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
       {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
       {data.event.endpoint && <EndpointSnapshots path={path} tenant={tenant} refresh={refresh} />}
@@ -2148,6 +2157,7 @@ function CaseDetail({ path, base, refresh, writable, saved, showAlert, membershi
       <Severity level={data.severity} />
       <h2>{data.title}</h2>
       <p className="muted">Updated {formatDate(data.updated_at)}</p>
+      <p><a href={evidenceURL(membership.tenant, "case", data.id)}>Permanent case link</a></p>
       {showAlert && <button onClick={() => showAlert(data.alert_id)}>View alert evidence</button>}
       {data.priority_review && <p>Priority review active</p>}
       {data.disposition_held && <p>Disposition hold active</p>}

@@ -10,11 +10,10 @@ import { setTimeout } from "node:timers/promises";
 export const entraActor = "c436b1fe-74f8-443f-b3d6-b255dc38095c";
 export const awsActor = "arn:aws:iam::123456789012:user/analyst";
 
-export async function testCloudTrail({ binary, temp, url, token, page, tenant, otherTenant, analystHeaders }) {
+export async function testCloudTrail({ binary, temp, url, page, tenant, otherTenant, analystHeaders }) {
   const checkpoint = join(temp, "cloudtrail-checkpoint");
   const bin = join(temp, "bin");
   const tokenFile = join(temp,"cloudtrail-token");
-  await writeFile(tokenFile, token + "\n", { mode: 0o600 });
   const key = join(temp, "key.pem");
   const cert = join(temp, "certificate.pem");
   await mkdir(bin, { mode: 0o700 });
@@ -102,6 +101,29 @@ if (args[0] === "sts") {
 
   try {
     await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByLabel("Workspace", { exact: true }).selectOption(tenant);
+    await page.getByRole("button", { name: "Setup", exact: true }).click();
+    await page.getByRole("button", { name: "Continue to connectors", exact: true }).click();
+    await page.getByLabel("Source name", { exact: true }).fill("aws-cloudtrail");
+    await page.getByLabel("Connector type").selectOption("cloudtrail");
+    await page.getByLabel("Secret reference", { exact: true }).fill("secret://fixture/cloudtrail");
+    await page.getByRole("button", { name: "Register connector", exact: true }).click();
+    const token = await page.getByRole("textbox", { name: "Collector token", exact: true }).inputValue();
+    await writeFile(tokenFile, token + "\n", { mode: 0o600 });
+    await page.getByRole("button", { name: "Hide token", exact: true }).click();
+    const connector = page.getByRole("list", { name: "Workspace connectors" }).getByRole("listitem").filter({ hasText: "aws-cloudtrail" });
+    await connector.getByText("Waiting for first event", { exact: true }).waitFor();
+
+    // A benign first event should verify intake without hiding later detection.
+    const seed = await fetch(url + "/api/v1/ingest/events", { method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ records: [{ id: "cloudtrail-benign-first", event: {
+        schema_version: "1.3.0", time: Date.now(), class_uid: 3002, activity_id: 1, status_id: 1,
+      } }] }),
+    });
+    assert.equal(seed.status, 200);
+    const first = (await seed.json())[0];
+    assert.equal(first.status, "accepted");
     await page.getByRole("button", { name: "Operations", exact: true }).click();
     assert.equal(await poll("denied"), 1);
     await assert.rejects(readFile(checkpoint), { code: "ENOENT" });
@@ -140,11 +162,25 @@ if (args[0] === "sts") {
     await page.getByRole("heading", { name: id, exact: true }).waitFor();
     await page.getByText("Raw evidence", { exact: true }).click();
     assert.equal(await page.getByText(/fixture-sensitive-field/).count(), 0);
-    await page.getByRole("button", { name: "View alert" }).click();
-    await page.getByRole("button", { name: "Open case" }).click();
+    await page.getByRole("button", { name: "Setup", exact: true }).click();
+    await page.getByRole("button", { name: "Continue to connectors", exact: true }).click();
+    const retained = connector.getByRole("link", { name: "First retained event", exact: true });
+    const retainedID = new URL(await retained.getAttribute("href"), url).searchParams.get("id");
+    const retainedEvent = await fetch(url + "/api/v1/tenants/" + tenant + "/events/" + retainedID,
+      { headers: analystHeaders });
+    assert.equal(retainedEvent.status, 200);
+    assert.equal((await retainedEvent.json()).source_event_id, first.id);
+    assert.equal(await connector.getByRole("link", { name: "Alert from first event", exact: true }).count(), 0);
+    await connector.getByRole("link", { name: "Alert from recent events", exact: true }).click();
+    await page.getByRole("heading", { name: "Failed sign-in", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Open source event", exact: true }).click();
+    await page.getByRole("heading", { name: id, exact: true }).waitFor();
+    await page.getByRole("button", { name: "View alert", exact: true }).click();
+    await page.getByRole("button", { name: "Open case", exact: true }).click();
     await page.getByText("Case details", { exact: true }).waitFor();
     await page.getByRole("heading", { name: "Failed sign-in", exact: true }).waitFor();
     await page.getByRole("button", { name: "View alert evidence" }).waitFor();
+    const caseHref = await page.getByRole("link", { name: "Permanent case link", exact: true }).getAttribute("href");
 
     await page.getByText("Entity timeline", { exact: true }).click();
     const timeline = page.getByRole("list", { name: "Entity events, newest first" });
@@ -162,12 +198,25 @@ if (args[0] === "sts") {
     await page.getByRole("heading", { name: "entra-sign-in", exact: true }).waitFor();
     await page.getByText("Raw evidence", { exact: true }).click();
     await page.getByText(new RegExp(entraActor)).last().waitFor();
+    await page.goto(url + caseHref);
+    const note = "Confirmed after reviewing the CloudTrail event and related Entra sign-in.";
+    await page.getByLabel("Disposition", { exact: true }).selectOption("confirmed");
+    await page.getByLabel("Analyst notes", { exact: true }).fill(note);
+    await page.getByRole("button", { name: "Save disposition", exact: true }).click();
+    const saved = page.getByRole("button", { name: /Failed sign-in Confirmed/i });
+    await saved.waitFor();
+    await page.reload();
+    await page.getByText("Activity timeline", { exact: true }).click();
+    const activity = page.getByRole("region", { name: "Case activity timeline" });
+    await activity.getByText("Disposition updated", { exact: true }).waitFor();
+    assert.equal(await page.getByLabel("Disposition", { exact: true }).inputValue(), "confirmed");
+    assert.equal(await page.getByLabel("Analyst notes", { exact: true }).inputValue(), note);
 
     await page.getByLabel("Workspace").selectOption(otherTenant);
     await page.getByRole("button", { name: "Operations", exact: true }).click();
     await page.getByRole("heading", { name: "Ingestion sources" }).waitFor();
     assert.equal(await page.getByText("aws-cloudtrail", { exact: true }).count(), 0);
-    console.log("CloudTrail flow passed: denied poll, retry, pagination, replay, case creation, Entra correlation links and tenant isolation");
+    console.log("Single-workspace CloudTrail flow passed: guided registration, denied poll, retry and replay, search, detection after benign intake, investigation, and audited case disposition");
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "exit");

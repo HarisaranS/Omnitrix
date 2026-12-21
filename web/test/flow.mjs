@@ -25,7 +25,6 @@ const suffix = randomBytes(6).toString("hex");
 const tenant = "blue-" + suffix;
 const otherTenant = "green-" + suffix;
 const token = randomBytes(32).toString("hex");
-const cloudTrailToken = randomBytes(32).toString("hex");
 const entraToken = randomBytes(32).toString("hex");
 const otherBrowserToken = randomBytes(32).toString("hex");
 const otherEntraToken = randomBytes(32).toString("hex");
@@ -40,7 +39,6 @@ try {
     tenants: [tenant, otherTenant],
     collectors: [
       { tenant, source: "browser-fixture", sha256: createHash("sha256").update(token).digest("hex") },
-      { tenant, source: "aws-cloudtrail", sha256: createHash("sha256").update(cloudTrailToken).digest("hex") },
       { tenant, source: "entra", sha256: createHash("sha256").update(entraToken).digest("hex") },
       { tenant: otherTenant, source: "browser-fixture", sha256: createHash("sha256").update(otherBrowserToken).digest("hex") },
       { tenant: otherTenant, source: "entra", sha256: createHash("sha256").update(otherEntraToken).digest("hex") },
@@ -269,7 +267,7 @@ try {
     assert.equal(response.status, 200);
     assert((await response.json()).every((item) => item.status === "accepted"));
   }
-  await testCloudTrail({ binary: cloudTrailBinary, temp, url, token: cloudTrailToken, page, tenant, otherTenant, analystHeaders });
+  await testCloudTrail({ binary: cloudTrailBinary, temp, url, page, tenant, otherTenant, analystHeaders });
   await testAssets({ page, secret, url, tenant, otherTenant });
   await testDetections({ page, reviewer, secret, url, tenant, otherTenant, token, otherToken: otherBrowserToken });
   await testCaseCoordination({ page, reviewer, tenant, otherTenant, secret, url });

@@ -62,7 +62,7 @@ func TestPilotIdentityFlow(t *testing.T) {
 			sha256.Sum256([]byte(cloudToken)): {Tenant: tenant, Source: "cloudtrail"},
 		},
 	}
-	if err := cfg.indexEntities(map[string]map[string]int{tenant: {"entra": 60, "cloudtrail": 60}}); err != nil {
+	if err := cfg.indexEntities(); err != nil {
 		t.Fatal(err)
 	}
 	s := server{db: store{pool}, config: cfg, proxySecret: "unused-header-in-native-mode"}
