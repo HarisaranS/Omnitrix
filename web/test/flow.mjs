@@ -197,11 +197,14 @@ try {
   await activity.getByRole("link", { name: "Original event" }).waitFor();
   await activity.getByLabel("Activity note", { exact: true }).fill("Timeline observation from the analyst.");
   await activity.getByRole("button", { name: "Add note", exact: true }).click();
-  await activity.getByText("Timeline observation from the analyst.", { exact: true }).waitFor();
+  await activity.getByText("Note saved.", { exact: true }).waitFor();
+  await activity.getByRole("list", { name: "Case activity, newest first" })
+    .getByText("Timeline observation from the analyst.", { exact: true }).waitFor();
   await activity.getByLabel("Activity type").selectOption("event");
   await activity.getByLabel("Evidence link or UUID").fill(linkedEventURL);
   const [linkedResponse] = await Promise.all([
-    page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/timeline")),
+    page.waitForResponse((response) => response.request().method() === "POST" &&
+      new URL(response.url()).pathname.endsWith("/timeline") && response.request().postDataJSON()?.kind === "event"),
     activity.getByRole("button", { name: "Link evidence", exact: true }).click(),
   ]);
   assert.equal(linkedResponse.status(), 201, "The fixture should create a new case evidence link: " + await linkedResponse.text());

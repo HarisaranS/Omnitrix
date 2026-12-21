@@ -2399,16 +2399,16 @@ function ActivityComposer({ path, membership, saved }: {
     finally { setBusy(false); }
   }
   return <form className="notice" onSubmit={submit}>
-    {(canLinkEvents || canLinkAlerts) && <label>Activity type <select value={kind} onChange={(event) => {
+    {(canLinkEvents || canLinkAlerts) && <label>Activity type <select value={kind} disabled={busy} onChange={(event) => {
       setKind(event.target.value); setValue(""); setError(""); setStatus("");
     }}>
       <option value="note">Analyst note</option>
       {canLinkEvents && <option value="event">Link event</option>}
       {canLinkAlerts && <option value="alert">Link alert</option>}
     </select></label>}
-    {kind === "note" ? <label>Activity note<textarea value={value} onChange={(event) => setValue(event.target.value)}
+    {kind === "note" ? <label>Activity note<textarea value={value} disabled={busy} onChange={(event) => setValue(event.target.value)}
       required maxLength={4000} rows={3} /></label> :
-      <label>Evidence link or UUID<input value={value} onChange={(event) => setValue(event.target.value)}
+      <label>Evidence link or UUID<input value={value} disabled={busy} onChange={(event) => setValue(event.target.value)}
         required maxLength={512} /></label>}
     <button disabled={busy}>{kind === "note" ? "Add note" : "Link evidence"}</button>
     {error && <p role="alert">{error}</p>}
