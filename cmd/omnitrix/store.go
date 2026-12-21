@@ -326,6 +326,10 @@ func providerFinding(event normalizedEvent) (scope, id, severity string) {
 }
 
 func (s store) process(ctx context.Context, tenant string, rules []rule) (int, error) {
+	return s.processWithAliases(ctx, tenant, rules, nil)
+}
+
+func (s store) processWithAliases(ctx context.Context, tenant string, rules []rule, entities map[entityAlias]entityConfig) (int, error) {
 	var processed int
 	err := s.transaction(ctx, tenant, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id::text, source, normalized FROM omnitrix.events
@@ -382,16 +386,18 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 			if rule.sequence == nil {
 				continue
 			}
+			var aliases []sequenceAlias
+			groups := make(map[string]bool)
 			var changed []string
 			for _, event := range events {
-				if strings.TrimSpace(event.event.Actor) != "" && slices.ContainsFunc(rule.sequence.Steps, func(step sequenceStep) bool {
+				if slices.ContainsFunc(rule.sequence.Steps, func(step sequenceStep) bool {
 					return step.matches(event.source, event.event)
-				}) {
+				}) && rule.sequence.collectLiveAliases(event.source, event.event, entities, groups, &aliases) {
 					changed = append(changed, event.id)
 				}
 			}
 			if len(changed) > 0 {
-				query, args := rule.sequenceBatch(tenant, changed)
+				query, args := rule.sequenceBatch(tenant, changed, aliases)
 				batch.Queue(query, args...)
 			}
 		}

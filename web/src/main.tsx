@@ -843,8 +843,10 @@ function AssignmentHistory({ path, refresh }: { path: string; refresh: number })
 
 type DetectionStep = { class_uid: number; activity_id?: number; status_id?: number; source?: string; count: number };
 type DetectionExample = { id: string; source: string; source_event_id: string; time: number; evidence?: DetectionExample[] };
+const sequenceKeys = { actor: "Exact actor", identity: "Mapped identity", device: "Mapped device" };
+
 type DetectionDefinition = {
-  sequence?: { window_minutes: number; steps: DetectionStep[] };
+  sequence?: { correlation_key?: keyof typeof sequenceKeys; window_minutes: number; steps: DetectionStep[] };
   title: string; severity: string; class_uid: number; source?: string; activity_id?: number;
   status_id?: number; attack_techniques?: string[]; suppression_minutes: number; enabled: boolean;
 };
@@ -915,6 +917,7 @@ function DetectionForm({ path, original, saved }: {
       input.status_id = undefined;
       const optionalNumber = (name: string) => form.get(name) === "" ? undefined : Number(form.get(name));
       input.sequence = {
+        correlation_key: form.get("correlation_key") as keyof typeof sequenceKeys,
         window_minutes: Number(form.get("window_minutes")),
         steps: Array.from({ length: stepCount }, (_, index) => ({
           class_uid: Number(form.get("step_class_" + index)),
@@ -944,7 +947,10 @@ function DetectionForm({ path, original, saved }: {
       <option value="event">Single event</option><option value="sequence">Event sequence</option>
     </select></label>
     {sequence ? <fieldset>
-      <legend>Ordered steps for the same actor</legend>
+      <legend>Ordered steps</legend>
+      <label>Correlation key<select name="correlation_key" defaultValue={original?.sequence?.correlation_key ?? "actor"}>
+        {Object.entries(sequenceKeys).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select></label>
       <label>Window minutes<input name="window_minutes" type="number" min={1} max={1440}
         defaultValue={original?.sequence?.window_minutes ?? 10} required /></label>
       {Array.from({ length: stepCount }, (_, index) => {
@@ -1033,14 +1039,17 @@ function DetectionVersionPanel({ path, item, membership, saved }: {
   return <details open={item.state === "draft"}>
     <summary>Version {item.version} · {item.state}</summary>
     <p>{d.title} · {d.severity} · {d.enabled ? "Enabled on publication" : "Disabled on publication"}</p>
-    {d.sequence ? <div><p>{d.sequence.window_minutes}-minute window · Same actor</p><ol>
+    {d.sequence ? <div><p>{d.sequence.window_minutes}-minute window · {sequenceKeys[d.sequence.correlation_key ?? "actor"]}</p><ol>
       {d.sequence.steps.map((step, index) => <li key={index}>
         {step.count} × Class {step.class_uid} · Activity {step.activity_id ?? "any"} · Status {step.status_id ?? "any"} · Source {step.source || "any"}
       </li>)}
     </ol></div> : <p>Class {d.class_uid} · Activity {d.activity_id ?? "any"} · Status {d.status_id ?? "any"} · Source {d.source || "any"}</p>}
     {d.attack_techniques?.length ? <p>MITRE ATT&CK {d.attack_techniques.map((id) =>
       <span key={id}> <AttackTechniqueLink id={id} /></span>)}</p> : null}
-    <p>{d.suppression_minutes ? "One alert per source and actor in each " + d.suppression_minutes + "-minute interval" : "Suppression off"}</p>
+    <p>{d.suppression_minutes ? "One alert per " +
+      (d.sequence?.correlation_key === "identity" ? "mapped identity" :
+        d.sequence?.correlation_key === "device" ? "mapped device" : "source and actor") +
+      " in each " + d.suppression_minutes + "-minute interval" : "Suppression off"}</p>
     <p className="muted">Author {item.author}{item.reviewer ? " · Reviewer " + item.reviewer : ""}</p>
     <label>Historical lookback <select value={hours} onChange={(event) => setHours(Number(event.target.value))}>
       <option value={1}>1 hour</option><option value={24}>24 hours</option><option value={168}>7 days</option>

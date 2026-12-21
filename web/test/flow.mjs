@@ -10,6 +10,7 @@ import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
 import { testMISP } from "./misp.mjs";
 import { testSigninSequence } from "./signin-sequence.mjs";
+import { testSequenceAliases } from "./sequence-aliases.mjs";
 import { testManagedSequence } from "./managed-sequence.mjs";
 import { testThreatIntelligence } from "./threat-intel.mjs";
 import { testInvestigationGraph } from "./investigation-graph.mjs";
@@ -37,6 +38,7 @@ const entraToken = randomBytes(32).toString("hex");
 const otherBrowserToken = randomBytes(32).toString("hex");
 const otherEntraToken = randomBytes(32).toString("hex");
 const secret = randomBytes(32).toString("hex");
+const secondDefenderToken = randomBytes(32).toString("hex");
 const foreignDefenderToken = randomBytes(32).toString("hex");
 const providerTenant = "7ae06694-2d9f-4e85-9a77-56306ac1111d";
 const config = join(temp, "config.json");
@@ -50,6 +52,8 @@ try {
       { tenant, source: "entra", sha256: createHash("sha256").update(entraToken).digest("hex") },
       { tenant: otherTenant, source: "browser-fixture", sha256: createHash("sha256").update(otherBrowserToken).digest("hex") },
       { tenant: otherTenant, source: "entra", sha256: createHash("sha256").update(otherEntraToken).digest("hex") },
+      { tenant, source: "defender-secondary", defender_tenant_id: providerTenant,
+        sha256: createHash("sha256").update(secondDefenderToken).digest("hex") },
       { tenant: otherTenant, source: "defender-browser", defender_tenant_id: providerTenant,
         sha256: createHash("sha256").update(foreignDefenderToken).digest("hex") },
     ],
@@ -57,6 +61,18 @@ try {
       { source: "entra", actor: entraActor }, { source: "aws-cloudtrail", actor: awsActor },
       { source: "defender-browser", device_id: "endpoint-01", provider_tenant_id: providerTenant },
       { source: "defender-browser", device_id: "endpoint-02", provider_tenant_id: providerTenant },
+    ] }, { tenant, id: "sequence-identity", aliases: [
+      { source: "browser-fixture", actor: "sequence-local-user" },
+      { source: "entra", actor: "sequence-entra-user" },
+    ] }, { tenant, id: "sequence-device", aliases: [
+      { source: "defender-browser", device_id: "sequence-device-1", provider_tenant_id: providerTenant },
+      { source: "defender-browser", device_id: "sequence-device-duplicate", provider_tenant_id: providerTenant },
+      { source: "defender-secondary", device_id: "sequence-device-2", provider_tenant_id: providerTenant },
+      { source: "defender-secondary", device_id: "sequence-device-wrong-provider",
+        provider_tenant_id: "287cb288-c8d8-47e4-b4d9-15cd16471111" },
+    ] }, { tenant, id: "sequence-other-device", aliases: [
+      { source: "defender-browser", device_id: "sequence-device-foreign-key", provider_tenant_id: providerTenant },
+      { source: "defender-secondary", device_id: "sequence-device-foreign-key", provider_tenant_id: providerTenant },
     ] }],
     case_integrations: { case_origin: "https://soc.example.invalid", tenants: [{ tenant, jira: {
       site: "https://example.atlassian.net", cloud_id: "2a4485a8-02bf-44d7-b4ef-af330e9911c5",
@@ -466,6 +482,8 @@ try {
   await testMISP({ page, url, tenant, otherTenant, token, secret, temp, binary: mispBinary });
   await testSigninSequence({ page, url, tenant, token, secret, otherToken: otherBrowserToken });
   await testManagedSequence({ page, reviewer, url, tenant, otherTenant, token, entraToken, otherToken: otherBrowserToken, secret });
+  await testSequenceAliases({ page, reviewer, url, tenant, otherTenant, token, entraToken, secret,
+    otherToken: otherBrowserToken, defenderToken, secondDefenderToken, sendEndpoint, providerTenant });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

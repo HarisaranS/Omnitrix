@@ -114,20 +114,27 @@ func (s server) investigation(w http.ResponseWriter, r *http.Request, p session)
 	reply(w, http.StatusOK, result)
 }
 
-func (cfg configuration) correlationAliases(tenant string, seed eventRow) ([]entityAlias, []string) {
-	var seeds []entityAlias
-	if endpoint := seed.Event.Endpoint; endpoint != nil {
+func eventAliases(source string, event normalizedEvent) []entityAlias {
+	if endpoint := event.Endpoint; endpoint != nil {
+		var aliases []entityAlias
+		providerTenant := strings.ToLower(endpoint.TenantID)
 		for _, device := range endpoint.Devices {
 			if device.ID != "" {
-				seeds = append(seeds, entityAlias{Source: seed.Source, DeviceID: device.ID, ProviderTenant: strings.ToLower(endpoint.TenantID)})
+				aliases = append(aliases, entityAlias{Source: source, DeviceID: device.ID, ProviderTenant: providerTenant})
 			}
 		}
-	} else if strings.TrimSpace(seed.Event.Actor) != "" {
-		seeds = append(seeds, entityAlias{Source: seed.Source, Actor: seed.Event.Actor})
+		return aliases
 	}
+	if strings.TrimSpace(event.Actor) != "" {
+		return []entityAlias{{Source: source, Actor: event.Actor}}
+	}
+	return nil
+}
+
+func (cfg configuration) correlationAliases(tenant string, seed eventRow) ([]entityAlias, []string) {
 	aliases := map[entityAlias]bool{}
 	groups := map[string]bool{}
-	for _, key := range seeds {
+	for _, key := range eventAliases(seed.Source, seed.Event) {
 		aliases[key] = true
 		entity := cfg.entities[tenant][key]
 		if entity.ID == "" || groups[entity.ID] {

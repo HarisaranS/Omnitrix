@@ -42,7 +42,7 @@ func (s server) detectionWorker(ctx context.Context, rules []rule, offset int) {
 				return
 			}
 			taskCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			count, err := s.db.process(taskCtx, tenant, rules)
+			count, err := s.db.processWithAliases(taskCtx, tenant, rules, s.config.entities[tenant])
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				slog.Error("detection batch failed", "tenant", tenant, "type", errorType(err))

@@ -336,7 +336,7 @@ func (s server) dryRunDetection(w http.ResponseWriter, r *http.Request, p sessio
 		result.From = result.To.Add(-time.Duration(input.Hours) * time.Hour)
 		compiled := item.Definition.compile(id, version)
 		if compiled.sequence != nil {
-			if err := previewSequence(ctx, tx, p.Tenant, compiled.sequence, &result); err != nil {
+			if err := previewSequence(ctx, tx, p.Tenant, compiled.sequence, &result, compiled.sequence.aliases(s.config.entities[p.Tenant])); err != nil {
 				return err
 			}
 		} else {
