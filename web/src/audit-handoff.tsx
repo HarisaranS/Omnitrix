@@ -32,6 +32,67 @@ function parseReceipt(input: unknown): Receipt {
   throw new Error("The file does not match the Omnitrix verification receipt format.");
 }
 
+const verifierFile = "omnitrix-offline-verifier.html";
+const verifierURL = "/offline-verifier/" + verifierFile;
+
+function VerifierDownloads() {
+  const [open, setOpen] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [release, setRelease] = useState<{ checksum: string; signer: string }>();
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setRelease(undefined);
+    setError("");
+    async function loadRelease() {
+      try {
+        const response = await fetch(verifierURL + ".sha256", { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) throw new Error("The signed verifier is unavailable on this replica.");
+        const checksum = response.headers.get("X-Omnitrix-Verifier-SHA256") ?? "";
+        const signer = response.headers.get("X-Omnitrix-Trust-Signing-Key-ID") ?? "";
+        if (!fingerprintPattern.test(checksum) || !fingerprintPattern.test(signer)) {
+          throw new Error("The verifier release metadata is invalid.");
+        }
+        if (!controller.signal.aborted) setRelease({ checksum, signer });
+      } catch (failure) {
+        if (!controller.signal.aborted) {
+          setError(failure instanceof TypeError ? "Could not load the signed verifier. Check your connection." :
+            failure instanceof Error ? failure.message : "Could not load the signed verifier.");
+        }
+      }
+    }
+    void loadRelease();
+    return () => controller.abort();
+  }, [open, attempt]);
+
+  return <details className="audit-standalone" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Download and verify the offline verifier</summary>
+    <div className="audit-verifier-release">
+      {open && !release && !error && <p role="status">Loading signed verifier details…</p>}
+      {error && <div>
+        <p role="alert">{error}</p>
+        <button type="button" onClick={() => setAttempt((count) => count + 1)}>Retry verifier details</button>
+      </div>}
+      {release && <dl className="audit-fields">
+        <div><dt>Verifier SHA-256</dt><dd><code>{release.checksum}</code></dd></div>
+        <div><dt>Trust signing key ID</dt><dd><code>{release.signer}</code></dd></div>
+      </dl>}
+      <div className="audit-links">
+        <a href={verifierURL} download>Download offline verifier</a>
+        <a href={verifierURL + ".sha256"} download>Download verifier SHA-256</a>
+        <a href={verifierURL + ".sha256.sig"} download>Download verifier signature</a>
+      </div>
+      <p className="muted">Save all three files together. Use the current trust signing public key from the trusted issuer channel. Open the HTML after both checks pass.</p>
+      <pre aria-label="Check verifier authenticity"><code>{[
+        "openssl pkeyutl -verify -rawin -pubin -inkey trust-bundle-public.pem",
+        "  -in omnitrix-offline-verifier.html.sha256 -sigfile omnitrix-offline-verifier.html.sha256.sig",
+      ].join(" \\\n") + " &&\nsha256sum --check omnitrix-offline-verifier.html.sha256"}</code></pre>
+    </div>
+  </details>;
+}
+
 export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: string }) {
   const workspaceAPI = "/api/v1/tenants/" + encodeURIComponent(tenant);
   const packageURL = workspaceAPI + "/auditor-package";
@@ -163,8 +224,8 @@ export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: s
       <h4>Offline verification</h4>
       <div className="audit-command">
         <a className="audit-action" href="/verify.html" target="_blank" rel="noopener noreferrer">Open offline verifier</a>
-        <a className="audit-action" href="/offline-verifier/omnitrix-offline-verifier.html" download>Download offline verifier</a>
       </div>
+      <VerifierDownloads />
       <p className="muted">{download
         ? "Share the current fingerprint and trust signing public key with the auditor through your trusted issuer channel."
         : "Download the auditor package to prepare a verification command for this case."}</p>

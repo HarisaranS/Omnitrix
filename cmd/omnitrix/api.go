@@ -26,6 +26,7 @@ type server struct {
 	integrationHTTP *http.Client
 	archive         *eventArchive
 	evidenceSigner  *evidenceSigner
+	verifier        *verifierDistribution
 }
 
 type session struct {
@@ -174,11 +175,10 @@ func (s server) routes(static http.Handler) http.Handler {
 	})
 	mux.Handle("GET /{$}", static)
 	mux.Handle("GET /verify.html", static)
-	mux.HandleFunc("GET /offline-verifier/omnitrix-offline-verifier.html", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Disposition", `attachment; filename="omnitrix-offline-verifier.html"`)
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
-		static.ServeHTTP(w, r)
-	})
+	const verifierPath = "/offline-verifier/" + verifierFilename
+	mux.HandleFunc("GET "+verifierPath, s.verifierDownload(verifierFilename, "text/html; charset=utf-8", func(v *verifierDistribution) []byte { return v.page }))
+	mux.HandleFunc("GET "+verifierPath+".sha256", s.verifierDownload(verifierFilename+".sha256", "text/plain; charset=utf-8", func(v *verifierDistribution) []byte { return v.checksum }))
+	mux.HandleFunc("GET "+verifierPath+".sha256.sig", s.verifierDownload(verifierFilename+".sha256.sig", "application/octet-stream", func(v *verifierDistribution) []byte { return v.signature }))
 	mux.HandleFunc("GET /offline-verifier/worker.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'")
 		static.ServeHTTP(w, r)

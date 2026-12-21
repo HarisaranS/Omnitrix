@@ -104,7 +104,18 @@ For a machine-readable receipt, add `--receipt` to the auditor package command a
 
 ### Verify in a browser
 
-In **Audit handoff**, select **Download offline verifier** and share the saved HTML with the auditor. Open the file directly in a browser. The download embeds the page and its WebAssembly runtime, so it starts without a connection or a prior visit to Omnitrix. Wait for **Ready for offline verification**. Select the case evidence ZIP, auditor package, and separately trusted public key PEM. Enter the expected issuer and the current package SHA-256 from the trusted issuer channel.
+In **Audit handoff**, expand **Download and verify the offline verifier**. Save the HTML, SHA-256 checksum, and detached signature in the same directory. The checksum is signed with the active trust signing key and covers the exact downloaded HTML. Obtain the current public PEM through your trusted issuer channel. Run both checks from that directory before opening the file:
+
+```sh
+openssl pkeyutl -verify -rawin -pubin -inkey trust-bundle-public.pem \
+  -in omnitrix-offline-verifier.html.sha256 \
+  -sigfile omnitrix-offline-verifier.html.sha256.sig &&
+sha256sum --check --strict omnitrix-offline-verifier.html.sha256
+```
+
+Open the HTML after both checks pass. The download embeds its WebAssembly runtime, so it starts without a connection or a prior visit to Omnitrix. Wait for **Ready for offline verification**. Select the case evidence ZIP, auditor package, and separately trusted public key PEM. Enter the expected issuer and the current package SHA-256 from the trusted issuer channel.
+
+The download requires a configured deployment trust signing key. During a rolling upgrade or trust key rotation, obtain all three files from the same active release. A hash or signature mismatch requires a fresh download and a check of the currently pinned public key.
 
 Select **Verify case evidence**, then **Download JSON receipt**. The browser runs the same evidence verifier as the command line and keeps the inputs in memory. It makes no network requests during verification and never extracts the ZIP. The browser needs WebAssembly and Web Worker support. **Open offline verifier** remains available for use in the console. Load that hosted page and wait for the ready status before disconnecting.
 

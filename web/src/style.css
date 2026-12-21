@@ -229,3 +229,7 @@ textarea { width: 100%; resize: vertical; }
 .audit-result { display: inline-block; border-radius: 5px; padding: .2rem .45rem; font-size: .8rem; font-weight: 650; }
 .audit-result-verified { color: #a4f0d9; background: #163a3c; }
 .audit-result-failed { color: #ffc5ce; background: #482739; }
+
+.audit-verifier-release { padding: 0 .8rem .8rem; }
+.audit-verifier-release .audit-links { padding: 0; }
+.audit-verifier-release pre { margin-top: .6rem; }

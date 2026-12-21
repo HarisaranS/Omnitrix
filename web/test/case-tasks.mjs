@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomUUID, sign } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -235,11 +235,36 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   const verifyPackage = (file, packageFile, digest, pinnedKey, ...options) => run(evidenceVerification.binary,
     ["--auditor-package", packageFile, "--bundle-signing-key", pinnedKey,
       "--current-package-sha256", digest, "--issuer", evidenceVerification.issuer, ...options, file]);
+  const handoff = page.getByRole("region", { name: "Audit handoff", exact: true });
+  const verifierName = "omnitrix-offline-verifier.html";
+  const verifierLinks = [
+    ["Download offline verifier", verifierName],
+    ["Download verifier SHA-256", verifierName + ".sha256"],
+    ["Download verifier signature", verifierName + ".sha256.sig"],
+  ];
+  const releaseDir = join(evidenceVerification.temp, "signed-verifier");
+  await mkdir(releaseDir);
+  await handoff.getByText("Download and verify the offline verifier", { exact: true }).click();
+  for (const [label, filename] of verifierLinks) {
+    const downloaded = page.waitForEvent("download");
+    await handoff.getByRole("link", { name: label, exact: true }).click();
+    const file = await downloaded;
+    assert.equal(file.suggestedFilename(), filename);
+    await file.saveAs(join(releaseDir, filename));
+  }
+  const verifyReleaseSignature = (publicKey) => run("openssl", [
+    "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", publicKey,
+    "-in", verifierName + ".sha256", "-sigfile", verifierName + ".sha256.sig",
+  ], { cwd: releaseDir });
+  const verifyReleaseChecksum = () => run("sha256sum", ["--check", "--strict", verifierName + ".sha256"], { cwd: releaseDir });
+  await verifyReleaseSignature(evidenceVerification.trustPublicKey);
+  await verifyReleaseChecksum();
+  const firstReleaseSHA = fingerprint(await readFile(join(releaseDir, verifierName)));
+  await handoff.getByText(firstReleaseSHA, { exact: true }).waitFor();
   const initialPackagePath = await firstPackage.path();
   const downloadedFingerprint = fingerprint(await readFile(initialPackagePath));
   const initialReceipt = (await verifyPackage(zipFile, initialPackagePath,
     downloadedFingerprint, evidenceVerification.trustPublicKey, "--receipt")).stdout;
-  const handoff = page.getByRole("region", { name: "Audit handoff", exact: true });
   const receiptInput = handoff.getByLabel("Choose verification receipt", { exact: true });
   const verificationCommand = handoff.locator('pre[aria-label="Offline verification command"]');
   await verificationCommand.getByText(new RegExp("--current-package-sha256 " + downloadedFingerprint)).waitFor();
@@ -482,12 +507,34 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
     await offline.close();
   }
   console.log("Browser offline verifier passed: no network, valid ZIP and matching CLI receipt, tampered ZIP, and stale trust package");
-  const verifierDownload = page.waitForEvent("download");
-  await handoff.getByRole("link", { name: "Download offline verifier", exact: true }).click();
-  const downloadedVerifier = await verifierDownload;
-  assert.equal(downloadedVerifier.suggestedFilename(), "omnitrix-offline-verifier.html");
-  const downloadedPath = join(evidenceVerification.temp, downloadedVerifier.suggestedFilename());
-  await downloadedVerifier.saveAs(downloadedPath);
+  const verifierEndpoint = "/offline-verifier/" + verifierName;
+  assert.equal((await fetch(url + verifierEndpoint + ".sha256.sig")).status, 503,
+    "A replica using a retired trust signing key cannot distribute the old signature");
+  for (const [, filename] of verifierLinks) {
+    const response = await fetch(newRoot.replacementURL + "/offline-verifier/" + filename);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("X-Omnitrix-Trust-Signing-Key-ID"), newRoot.newKeyID);
+    await writeFile(join(releaseDir, filename), Buffer.from(await response.arrayBuffer()));
+  }
+  await verifyReleaseSignature(newRoot.replacementPublic);
+  const signatureRejected = (err) => err.code === 1 && /Signature Verification Failure/i.test(err.stdout + err.stderr);
+  await assert.rejects(verifyReleaseSignature(evidenceVerification.trustPublicKey), signatureRejected);
+  await verifyReleaseChecksum();
+  const downloadedPath = join(releaseDir, verifierName);
+  const releaseHTML = await readFile(downloadedPath);
+  await writeFile(downloadedPath, Buffer.concat([releaseHTML, Buffer.from("\n")]));
+  await assert.rejects(verifyReleaseChecksum(), (err) => err.code === 1 && /FAILED/.test(err.stdout));
+  await writeFile(downloadedPath, releaseHTML);
+  const checksumPath = join(releaseDir, verifierName + ".sha256");
+  const releaseChecksum = await readFile(checksumPath);
+  const changedChecksum = Buffer.from(releaseChecksum);
+  changedChecksum[0] = changedChecksum[0] === 48 ? 49 : 48;
+  await writeFile(checksumPath, changedChecksum);
+  await assert.rejects(verifyReleaseSignature(newRoot.replacementPublic), signatureRejected);
+  await writeFile(checksumPath, releaseChecksum);
+  await verifyReleaseSignature(newRoot.replacementPublic);
+  await verifyReleaseChecksum();
+  console.log("Verifier authenticity passed: signed download accepted, modified HTML and modified checksum rejected");
 
   const disconnected = await browserContext.browser().newContext({ offline: true });
   try {

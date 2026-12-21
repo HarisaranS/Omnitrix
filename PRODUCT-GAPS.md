@@ -55,6 +55,18 @@ The workspace notes `product.txt` and `soc-as-a-service.txt` prioritize a comple
 | Response and reporting | Review a defensive playbook, apply it with approval, verify rollback, and open event, case, and audit links from compliance exports. | Pilot validation of authorized provider response actions, export review by operators and auditors, and scheduling. |
 | Operational recovery | Restore case and task data into an isolated local database and verify the persisted records. | Pilot recovery targets, external audit retention, and load measurements against the chosen deployment topology. |
 
+## Console coverage and frontend completion
+
+The workspace navigation is capability-scoped. The review below maps console surfaces to shipped backend workflows and identifies what still needs product or backend work before a frontend can support the full blueprint.
+
+| Surface | Current console workflow | Remaining work |
+| --- | --- | --- |
+| Alerts, cases, events, and assets | Group alerts, search and pivot to evidence, explore entity timelines and the investigation graph, assign cases and tasks, file closure reports, and inspect custody | Validate high-volume queue navigation and keyboard-only investigation with analysts. Automatic asset discovery and enrichment require backend support. |
+| Rules and threat intelligence | Edit and dry-run rule versions, publish through review, inspect MITRE ATT&CK tactic and rule coverage, import indicators, and monitor MISP | Broader correlation conditions and behavior baselines need backend capabilities before the console can manage them. |
+| Dashboard, operations, and setup | Inspect ingestion and detection, onboard collectors and team members, inspect health and lag, and replay failed records | Saved dashboard layouts require a durable preference model. Customer-operated connector deployment requires orchestration support. |
+| Case response and reporting | Review predefined playbooks, submit approvals and rollbacks, link Slack and Jira activity, and generate linked SOC 2 and ISO 27001 reports | Playbook authoring, report scheduling, and additional frameworks require supported backend models and APIs. |
+| Auditor handoff | Download the signed case export and trust material, verify the downloadable verifier before opening, run it offline, and save or preview the verification receipt | Validate the handoff with independent auditors and the deployment’s trusted key distribution process. |
+
 ## Release verification
 
 For a small deployment, validate setup, routine analyst work, and backup recovery on the supported single-environment topology. For a large deployment, additionally measure ingestion throughput, search latency, backpressure, recovery time and recovery point with concurrent tenants and independent failure domains. Verify tenant isolation, restricted provider access, evidence provenance, and least-privilege access for both sizes. Live Entra, OIDC, and S3 retention require the corresponding pilot environment.

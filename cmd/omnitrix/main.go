@@ -198,6 +198,10 @@ func run() error {
 		return err
 	}
 	s := server{repositoryRules: rules, db: store{pool}, config: cfg, proxySecret: proxySecret, evidenceSigner: signing, integrationHTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect}}
+	s.verifier, err = loadVerifierDistribution(web, signing)
+	if err != nil {
+		return fmt.Errorf("offline verifier distribution: %w", err)
+	}
 	if dir := os.Getenv("OMNITRIX_EVENT_ARCHIVE_DIR"); dir != "" {
 		root, err := os.OpenRoot(dir)
 		if err != nil {
