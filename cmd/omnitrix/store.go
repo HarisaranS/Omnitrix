@@ -376,8 +376,25 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 				return cmp.Or(cmp.Compare(a.source, b.source), cmp.Compare(left, right), cmp.Compare(leftID, rightID))
 			})
 		}
-		active := slices.Concat(rules, managed)
 		batch := &pgx.Batch{}
+		active := slices.Concat(rules, managed)
+		for _, rule := range active {
+			if rule.sequence == nil {
+				continue
+			}
+			var changed []string
+			for _, event := range events {
+				if strings.TrimSpace(event.event.Actor) != "" && slices.ContainsFunc(rule.sequence.Steps, func(step sequenceStep) bool {
+					return step.matches(event.source, event.event)
+				}) {
+					changed = append(changed, event.id)
+				}
+			}
+			if len(changed) > 0 {
+				query, args := rule.sequenceBatch(tenant, changed)
+				batch.Queue(query, args...)
+			}
+		}
 		ids := make([]string, 0, len(events))
 		var alertEvents, alertRules, alertTitles, alertSeverities []string
 		var alertVersions []int32
@@ -391,7 +408,7 @@ func (s store) process(ctx context.Context, tenant string, rules []rule) (int, e
 				signins = append(signins, event.id)
 			}
 			for _, rule := range active {
-				if (rule.eventSource != "" && rule.eventSource != event.source) || !rule.matches(event.event) {
+				if rule.sequence != nil || (rule.eventSource != "" && rule.eventSource != event.source) || !rule.matches(event.event) {
 					continue
 				}
 				if rule.Source.Category == "endpoint_alert" || rule.Source.Category == "sentinel_incident" || rule.Source.Category == "sentinel_alert" || rule.Source.Category == "falcon_alert" || rule.Source.Category == "sentinelone_threat" || rule.Source.Category == "sentinelone_cloud_alert" || rule.Source.Category == "cortex_xdr_issue" || rule.Source.Category == "cortex_xsoar_incident" || rule.Source.Category == "splunk_soar_container" || rule.Source.Category == "qradar_soar_incident" || rule.Source.Category == "servicenow_sir_incident" || rule.Source.Category == "vision_one_alert" || rule.Source.Category == "vision_one_oat" || rule.Source.Category == "qradar_offense" {
@@ -456,6 +473,7 @@ type alertRow struct {
 }
 
 type alertDetail struct {
+	SigninSequence bool            `json:"signin_sequence,omitempty"`
 	SequenceEvents []sequenceEvent `json:"sequence_events,omitempty"`
 	IOCMatches     []iocMatch      `json:"ioc_matches,omitempty"`
 	alertRow

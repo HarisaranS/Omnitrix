@@ -22,3 +22,11 @@ Set the interval to 1–1,440 minutes to allow one alert for each exact source a
 Apply [migration 028](../db/028_signin_sequence.sql) outside an enclosing transaction before starting the upgraded workers. The built-in rule raises a high-severity alert when five failed OCSF logons precede a successful logon for the same exact actor and collector in a workspace. It uses event time and a ten-minute lookback. A prior success resets the sequence, and failures with the same timestamp as the triggering success are excluded.
 
 A late failure can complete a sequence while its matching events remain in the active store. The worker creates one alert per triggering success and preserves the five failures that caused it to fire. Later arrivals leave existing evidence links intact. The alert shows all six events, and the case activity timeline links to the evidence. Retention preserves events linked to the alert.
+
+## Managed event sequences
+
+Apply [migration 029](../db/029_managed_sequences.sql) outside an enclosing transaction before starting upgraded workers. In **Rules**, choose **Event sequence**. Configure two to five ordered steps, a window of 1–1,440 minutes, and an OCSF class per step. Each step can filter by activity, status, and collector. Earlier steps require 1–20 events each. The final step matches one triggering event.
+
+Steps correlate the same exact normalized actor within the workspace, including across collectors. A collector must emit the same actor value to participate in the same sequence. Event timestamps must increase between steps, and the full sequence must fit inside the configured window. The evaluator works backward from the trigger and selects the latest qualifying events at each step. Sequences may overlap. Late arrivals can complete a sequence while the evidence is still retained. Each version raises at most one alert per triggering event, subject to its configured suppression policy. Alerts and case timelines preserve the selected evidence.
+
+Historical dry runs apply the same step matching to the newest 10,000 events received in the selected lookback. They report matches before suppression and show the triggering event and earlier evidence for up to 20 examples. A different reviewer must approve the tested version before it runs on incoming data. Publishing does not launch a historical backfill.

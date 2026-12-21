@@ -1,0 +1,140 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type sequenceStep struct {
+	ClassUID int    `json:"class_uid"`
+	Activity *int   `json:"activity_id,omitempty"`
+	Status   *int   `json:"status_id,omitempty"`
+	Source   string `json:"source,omitempty"`
+	Count    int    `json:"count"`
+}
+
+type managedSequence struct {
+	Minutes int            `json:"window_minutes"`
+	Steps   []sequenceStep `json:"steps"`
+}
+
+func (s managedSequence) valid() bool {
+	if s.Minutes < 1 || s.Minutes > 1440 || len(s.Steps) < 2 || len(s.Steps) > 5 || s.Steps[len(s.Steps)-1].Count != 1 {
+		return false
+	}
+	for _, step := range s.Steps {
+		if step.ClassUID < 1 || step.ClassUID > 2147483647 || step.Count < 1 || step.Count > 20 ||
+			(step.Source != "" && !identifier.MatchString(step.Source)) {
+			return false
+		}
+		for _, value := range []*int{step.Activity, step.Status} {
+			if value != nil && (*value < 0 || *value > 2147483647) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s sequenceStep) matches(source string, e normalizedEvent) bool {
+	return s.ClassUID == e.ClassUID && (s.Source == "" || s.Source == source) &&
+		(s.Activity == nil || e.ActivityID != nil && *s.Activity == *e.ActivityID) &&
+		(s.Status == nil || e.StatusID != nil && *s.Status == *e.StatusID)
+}
+
+// Managed rules correlate exact actors across sources in one workspace. Each step
+// consumes the latest qualifying events strictly before the following step.
+func (s managedSequence) query(cte, terminals string, args []any) (string, []any) {
+	param := func(value any) string {
+		args = append(args, value)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	predicate := func(alias string, step sequenceStep) string {
+		conditions := []string{alias + ".class_uid=" + param(fmt.Sprint(step.ClassUID))}
+		if step.Activity != nil {
+			conditions = append(conditions, alias+".activity="+param(fmt.Sprint(*step.Activity)))
+		}
+		if step.Status != nil {
+			conditions = append(conditions, alias+".status="+param(fmt.Sprint(*step.Status)))
+		}
+		if step.Source != "" {
+			conditions = append(conditions, alias+".source="+param(step.Source))
+		}
+		return strings.Join(conditions, " AND ")
+	}
+	window := param(int64(s.Minutes) * 60000)
+	var sql strings.Builder
+	sql.WriteString(cte)
+	before := "t.at"
+	var evidence []string
+	var joins strings.Builder
+	for i := len(s.Steps) - 2; i >= 0; i-- {
+		step := s.Steps[i]
+		alias := fmt.Sprintf("step%d", i)
+		evidence = append(evidence, alias+".ids")
+		fmt.Fprintf(&joins, ` JOIN LATERAL (
+			SELECT min(at) AS first_at,array_agg(id ORDER BY at,id) AS ids
+			FROM (SELECT e.id,e.at FROM candidates e WHERE e.actor=t.actor
+				AND e.at >= t.at-%s::bigint AND e.at < %s AND %s ORDER BY e.at DESC,e.id DESC LIMIT %d) selected
+			HAVING count(*)=%d
+		) %s ON true`, window, before, predicate("e", step), step.Count, step.Count, alias)
+		before = alias + ".first_at"
+	}
+	terminal := predicate("t", s.Steps[len(s.Steps)-1])
+	fmt.Fprintf(&sql, `, matches AS (
+		SELECT t.id,t.source,t.source_event_id,t.at,t.actor,%s AS evidence
+		FROM (%s AND %s) t %s
+	)`, strings.Join(evidence, " || "), terminals, terminal, joins.String())
+	return sql.String(), args
+}
+
+const sequenceColumns = `id,source,source_event_id,(normalized->>'time')::bigint AS at,
+	normalized->>'actor' AS actor,normalized->>'class_uid' AS class_uid,
+	normalized->>'activity_id' AS activity,normalized->>'status_id' AS status`
+
+func (r rule) sequenceBatch(tenant string, changed []string) (string, []any) {
+	cte := `WITH candidates AS NOT MATERIALIZED (SELECT ` + sequenceColumns + `
+		FROM omnitrix.events WHERE tenant=$1 AND coalesce(normalized->>'actor','')<>''), changed AS MATERIALIZED (
+		SELECT actor,at FROM candidates WHERE id=ANY($2::uuid[])
+	)`
+	query, args := r.sequence.query(cte, `SELECT DISTINCT t.* FROM changed c JOIN candidates t ON t.actor=c.actor
+		WHERE t.at >= c.at AND t.at <= c.at+$8::bigint AND NOT EXISTS (
+			SELECT FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=t.id AND a.rule_id=$3 AND a.rule_version=$4
+		)`, []any{tenant, changed, r.ID, r.Version, r.Title, r.Level, r.suppressionMinutes, int64(r.sequence.Minutes) * 60000})
+	return query + `, opened AS (
+		INSERT INTO omnitrix.alerts (tenant,event_id,rule_id,rule_version,title,severity,suppression_source,suppression_actor,suppression_bucket)
+		SELECT $1,id,$3,$4,$5,$6,CASE WHEN $7::int>0 THEN source END,CASE WHEN $7>0 THEN actor END,
+			floor(extract(epoch FROM transaction_timestamp()) / nullif($7::int * 60,0))::bigint
+		FROM matches WHERE id=ANY($2::uuid[]) OR evidence && $2::uuid[]
+		ORDER BY source,actor,at,id ON CONFLICT DO NOTHING RETURNING id,event_id
+	)
+	INSERT INTO omnitrix.alert_sequence_events (tenant,alert_id,event_id)
+	SELECT $1,o.id,unnest(m.evidence) FROM opened o JOIN matches m ON m.id=o.event_id`, args
+}
+
+func previewSequence(ctx context.Context, tx pgx.Tx, tenant string, sequence *managedSequence, result *dryRunResult) error {
+	query, args := sequence.query(`WITH sample AS MATERIALIZED (
+		SELECT received_at,id FROM omnitrix.events
+		WHERE tenant=$1 AND received_at >= $2 AND received_at < $3 ORDER BY received_at DESC,id DESC LIMIT $4+1
+	), cutoff AS (
+		SELECT received_at,id FROM (SELECT * FROM sample ORDER BY received_at DESC,id DESC LIMIT $4) bounded
+		ORDER BY received_at,id LIMIT 1
+	), candidates AS NOT MATERIALIZED (
+		SELECT `+sequenceColumns+` FROM omnitrix.events e
+		WHERE tenant=$1 AND received_at >= $2 AND received_at < $3 AND coalesce(normalized->>'actor','')<>''
+			AND (e.received_at,e.id) >= (SELECT received_at,id FROM cutoff)
+	)`, `SELECT t.* FROM candidates t WHERE true`, []any{tenant, result.From, result.To, dryRunLimit})
+	return tx.QueryRow(ctx, query+`, examples AS (
+		SELECT * FROM matches ORDER BY at DESC,id LIMIT 20
+	)
+	SELECT least((SELECT count(*) FROM sample),$4::int), (SELECT count(*) FROM sample)>$4,
+		(SELECT count(*) FROM matches), coalesce((SELECT jsonb_agg(jsonb_build_object(
+			'id',m.id,'source',m.source,'source_event_id',m.source_event_id,'time',m.at,
+			'evidence',(SELECT jsonb_agg(jsonb_build_object('id',e.id,'source',e.source,
+				'source_event_id',e.source_event_id,'time',e.at) ORDER BY e.at,e.id)
+				FROM candidates e WHERE e.id=ANY(m.evidence))) ORDER BY m.at DESC,m.id)
+			FROM examples m),'[]'::jsonb)`, args...).Scan(&result.Scanned, &result.Truncated, &result.Matched, &result.Examples)
+}

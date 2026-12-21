@@ -21,22 +21,26 @@ const (
 var errDetectionConflict = errors.New("detection state conflict")
 
 type detectionDefinition struct {
-	Title              string   `json:"title"`
-	Severity           string   `json:"severity"`
-	ClassUID           int      `json:"class_uid"`
-	ActivityID         *int     `json:"activity_id,omitempty"`
-	StatusID           *int     `json:"status_id,omitempty"`
-	Source             string   `json:"source,omitempty"`
-	SuppressionMinutes int      `json:"suppression_minutes"`
-	AttackTechniques   []string `json:"attack_techniques,omitempty"`
-	Enabled            bool     `json:"enabled"`
+	Sequence           *managedSequence `json:"sequence,omitempty"`
+	Title              string           `json:"title"`
+	Severity           string           `json:"severity"`
+	ClassUID           int              `json:"class_uid"`
+	ActivityID         *int             `json:"activity_id,omitempty"`
+	StatusID           *int             `json:"status_id,omitempty"`
+	Source             string           `json:"source,omitempty"`
+	SuppressionMinutes int              `json:"suppression_minutes"`
+	AttackTechniques   []string         `json:"attack_techniques,omitempty"`
+	Enabled            bool             `json:"enabled"`
 }
 
 func (d detectionDefinition) valid() bool {
 	if strings.TrimSpace(d.Title) == "" || len(d.Title) > 200 || strings.ContainsFunc(d.Title, unicode.IsControl) ||
-		(d.ClassUID != 3002 && d.ClassUID != 6003) ||
+		(d.Sequence == nil && d.ClassUID != 3002 && d.ClassUID != 6003) ||
 		(d.Source != "" && !identifier.MatchString(d.Source)) ||
 		d.SuppressionMinutes < 0 || d.SuppressionMinutes > 1440 {
+		return false
+	}
+	if d.Sequence != nil && (!d.Sequence.valid() || d.ClassUID != 0 || d.ActivityID != nil || d.StatusID != nil || d.Source != "") {
 		return false
 	}
 	for _, value := range []*int{d.ActivityID, d.StatusID} {
@@ -54,7 +58,7 @@ func (d detectionDefinition) valid() bool {
 
 func (d detectionDefinition) compile(id string, version int) rule {
 	compiled := rule{ID: id, Version: version, Title: d.Title, Level: d.Severity,
-		AttackTechniques: d.AttackTechniques, managed: true, eventSource: d.Source, suppressionMinutes: d.SuppressionMinutes}
+		AttackTechniques: d.AttackTechniques, managed: true, sequence: d.Sequence, eventSource: d.Source, suppressionMinutes: d.SuppressionMinutes}
 	class := selectionValue(d.ClassUID)
 	compiled.Detection.Selection = map[string]*selectionValue{"class_uid": &class}
 	if d.ActivityID != nil {
@@ -175,7 +179,7 @@ func (s server) createDetection(w http.ResponseWriter, r *http.Request, p sessio
 		return
 	}
 	if !input.valid() {
-		problem(w, http.StatusBadRequest, "Invalid rule title, severity, selection, source or suppression interval.")
+		problem(w, http.StatusBadRequest, "Invalid rule definition. Sequences require 2–5 steps, a 1–1,440 minute window, and a final count of 1.")
 		return
 	}
 	ctx, id := r.Context(), r.PathValue("id")
@@ -296,10 +300,11 @@ type dryRunResult struct {
 }
 
 type dryRunEvent struct {
-	ID       string `json:"id"`
-	Source   string `json:"source"`
-	SourceID string `json:"source_event_id"`
-	Time     int64  `json:"time"`
+	Evidence []dryRunEvent `json:"evidence,omitempty"`
+	ID       string        `json:"id"`
+	Source   string        `json:"source"`
+	SourceID string        `json:"source_event_id"`
+	Time     int64         `json:"time"`
 }
 
 func (s server) dryRunDetection(w http.ResponseWriter, r *http.Request, p session) {
@@ -330,40 +335,46 @@ func (s server) dryRunDetection(w http.ResponseWriter, r *http.Request, p sessio
 		}
 		result.From = result.To.Add(-time.Duration(input.Hours) * time.Hour)
 		compiled := item.Definition.compile(id, version)
-		query := `SELECT id::text,source,source_event_id,(normalized->>'time')::bigint,
-			(normalized->>'class_uid')::bigint,(normalized->>'activity_id')::bigint,(normalized->>'status_id')::bigint
-			FROM omnitrix.events WHERE tenant=$1 AND received_at >= $2 AND received_at < $3`
-		args := []any{p.Tenant, result.From, result.To, dryRunLimit + 1}
-		if compiled.eventSource != "" {
-			query += " AND source=$5"
-			args = append(args, compiled.eventSource)
-		}
-		rows, err := tx.Query(ctx, query+" ORDER BY received_at DESC,id DESC LIMIT $4", args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			if result.Scanned == dryRunLimit {
-				result.Truncated = true
-				break
-			}
-			var match dryRunEvent
-			var event normalizedEvent
-			if err := rows.Scan(&match.ID, &match.Source, &match.SourceID, &match.Time, &event.ClassUID, &event.ActivityID, &event.StatusID); err != nil {
+		if compiled.sequence != nil {
+			if err := previewSequence(ctx, tx, p.Tenant, compiled.sequence, &result); err != nil {
 				return err
 			}
-			result.Scanned++
-			if compiled.matches(event) {
-				result.Matched++
-				if len(result.Examples) < 20 {
-					result.Examples = append(result.Examples, match)
+		} else {
+			query := `SELECT id::text,source,source_event_id,(normalized->>'time')::bigint,
+				(normalized->>'class_uid')::bigint,(normalized->>'activity_id')::bigint,(normalized->>'status_id')::bigint
+				FROM omnitrix.events WHERE tenant=$1 AND received_at >= $2 AND received_at < $3`
+			args := []any{p.Tenant, result.From, result.To, dryRunLimit + 1}
+			if compiled.eventSource != "" {
+				query += " AND source=$5"
+				args = append(args, compiled.eventSource)
+			}
+			rows, err := tx.Query(ctx, query+" ORDER BY received_at DESC,id DESC LIMIT $4", args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				if result.Scanned == dryRunLimit {
+					result.Truncated = true
+					break
+				}
+				var match dryRunEvent
+				var event normalizedEvent
+				if err := rows.Scan(&match.ID, &match.Source, &match.SourceID, &match.Time, &event.ClassUID, &event.ActivityID, &event.StatusID); err != nil {
+					return err
+				}
+				result.Scanned++
+				if compiled.matches(event) {
+					result.Matched++
+					if len(result.Examples) < 20 {
+						result.Examples = append(result.Examples, match)
+					}
 				}
 			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
 		}
 		if item.State == "draft" {
 			changed, err := tx.Exec(ctx, `UPDATE omnitrix.detection_versions SET tested_at=statement_timestamp(), last_dry_run=$4

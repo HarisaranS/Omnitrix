@@ -29,7 +29,7 @@ type EventRecord = {
 type IOCMatch = {
   kind: string; value: string; feed: string; confidence: number; fields: string[]; matched_at: string;
 };
-type Evidence = Alert & Omit<EventRecord, "id"> & { event_id: string; ioc_matches?: IOCMatch[]; sequence_events?: { id: string; source_event_id: string; time: number }[] };
+type Evidence = Alert & Omit<EventRecord, "id"> & { event_id: string; ioc_matches?: IOCMatch[]; signin_sequence?: boolean; sequence_events?: { id: string; source_event_id: string; time: number; source: string }[] };
 type Investigation = {
   actor?: string;
   entity_id?: string;
@@ -841,13 +841,16 @@ function AssignmentHistory({ path, refresh }: { path: string; refresh: number })
   </section>;
 }
 
+type DetectionStep = { class_uid: number; activity_id?: number; status_id?: number; source?: string; count: number };
+type DetectionExample = { id: string; source: string; source_event_id: string; time: number; evidence?: DetectionExample[] };
 type DetectionDefinition = {
+  sequence?: { window_minutes: number; steps: DetectionStep[] };
   title: string; severity: string; class_uid: number; source?: string; activity_id?: number;
   status_id?: number; attack_techniques?: string[]; suppression_minutes: number; enabled: boolean;
 };
 type DetectionRun = {
   from: string; to: string; scanned: number; matched: number; truncated: boolean;
-  examples: { id: string; source: string; source_event_id: string; time: number }[];
+  examples: DetectionExample[];
 };
 type DetectionVersion = {
   id: string; version: number; definition: DetectionDefinition; author: string; reviewer?: string;
@@ -890,6 +893,8 @@ function DetectionForm({ path, original, saved }: {
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sequence, setSequence] = useState(!!original?.sequence);
+  const [stepCount, setStepCount] = useState(original?.sequence?.steps.length ?? 2);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -903,6 +908,23 @@ function DetectionForm({ path, original, saved }: {
       activity_id: activity === "" ? undefined : Number(activity),
       status_id: status === "" ? undefined : Number(status),
     };
+    if (sequence) {
+      input.class_uid = 0;
+      input.source = undefined;
+      input.activity_id = undefined;
+      input.status_id = undefined;
+      const optionalNumber = (name: string) => form.get(name) === "" ? undefined : Number(form.get(name));
+      input.sequence = {
+        window_minutes: Number(form.get("window_minutes")),
+        steps: Array.from({ length: stepCount }, (_, index) => ({
+          class_uid: Number(form.get("step_class_" + index)),
+          activity_id: optionalNumber("step_activity_" + index),
+          status_id: optionalNumber("step_status_" + index),
+          source: String(form.get("step_source_" + index)),
+          count: index === stepCount - 1 ? 1 : Number(form.get("step_count_" + index)),
+        })),
+      };
+    }
     setBusy(true);
     setError("");
     try {
@@ -918,12 +940,36 @@ function DetectionForm({ path, original, saved }: {
     <label>Severity<select name="severity" defaultValue={original?.severity ?? "medium"}>
       {["low", "medium", "high", "critical"].map((level) => <option key={level}>{level}</option>)}
     </select></label>
+    <label>Rule type<select value={sequence ? "sequence" : "event"} onChange={(e) => setSequence(e.target.value === "sequence")}>
+      <option value="event">Single event</option><option value="sequence">Event sequence</option>
+    </select></label>
+    {sequence ? <fieldset>
+      <legend>Ordered steps for the same actor</legend>
+      <label>Window minutes<input name="window_minutes" type="number" min={1} max={1440}
+        defaultValue={original?.sequence?.window_minutes ?? 10} required /></label>
+      {Array.from({ length: stepCount }, (_, index) => {
+        const step = original?.sequence?.steps[index];
+        return <fieldset key={index}>
+          <legend>Step {index + 1}</legend>
+          <label>OCSF class ID<input name={"step_class_" + index} type="number" min={1} max={2147483647}
+            defaultValue={step?.class_uid ?? 3002} required /></label>
+          <label>Activity ID<input name={"step_activity_" + index} type="number" min={0} max={2147483647} defaultValue={step?.activity_id} /></label>
+          <label>Status ID<input name={"step_status_" + index} type="number" min={0} max={2147483647} defaultValue={step?.status_id} /></label>
+          <label>Exact source (optional)<input name={"step_source_" + index} defaultValue={step?.source} maxLength={128} /></label>
+          {index < stepCount - 1 && <label>Required events<input name={"step_count_" + index} type="number" min={1} max={20}
+            defaultValue={step?.count ?? 1} required /></label>}
+        </fieldset>;
+      })}
+      <button type="button" disabled={stepCount >= 5} onClick={() => setStepCount(stepCount + 1)}>Add step</button>
+      <button type="button" disabled={stepCount <= 2} onClick={() => setStepCount(stepCount - 1)}>Remove last step</button>
+    </fieldset> : <>
     <label>Event class<select name="class" defaultValue={original?.class_uid ?? 3002}>
       <option value={3002}>Authentication</option><option value={6003}>API activity</option>
     </select></label>
     <label>Activity ID<input name="activity" type="number" min={0} max={2147483647} defaultValue={original?.activity_id} /></label>
     <label>Status ID<input name="status" type="number" min={0} max={2147483647} defaultValue={original?.status_id} /></label>
     <label>Exact source (optional)<input name="source" maxLength={128} defaultValue={original?.source} /></label>
+    </>}
     <label>MITRE ATT&CK technique IDs
       <input name="attack" maxLength={256} placeholder="T1566, T1566.001"
         defaultValue={original?.attack_techniques?.join(", ")} />
@@ -987,7 +1033,11 @@ function DetectionVersionPanel({ path, item, membership, saved }: {
   return <details open={item.state === "draft"}>
     <summary>Version {item.version} · {item.state}</summary>
     <p>{d.title} · {d.severity} · {d.enabled ? "Enabled on publication" : "Disabled on publication"}</p>
-    <p>Class {d.class_uid} · Activity {d.activity_id ?? "any"} · Status {d.status_id ?? "any"} · Source {d.source || "any"}</p>
+    {d.sequence ? <div><p>{d.sequence.window_minutes}-minute window · Same actor</p><ol>
+      {d.sequence.steps.map((step, index) => <li key={index}>
+        {step.count} × Class {step.class_uid} · Activity {step.activity_id ?? "any"} · Status {step.status_id ?? "any"} · Source {step.source || "any"}
+      </li>)}
+    </ol></div> : <p>Class {d.class_uid} · Activity {d.activity_id ?? "any"} · Status {d.status_id ?? "any"} · Source {d.source || "any"}</p>}
     {d.attack_techniques?.length ? <p>MITRE ATT&CK {d.attack_techniques.map((id) =>
       <span key={id}> <AttackTechniqueLink id={id} /></span>)}</p> : null}
     <p>{d.suppression_minutes ? "One alert per source and actor in each " + d.suppression_minutes + "-minute interval" : "Suppression off"}</p>
@@ -1003,6 +1053,10 @@ function DetectionVersionPanel({ path, item, membership, saved }: {
         {result.examples.map((e) => <li key={e.id}>
           <a href={"/?" + new URLSearchParams({ evidence: "event", tenant: membership.tenant, id: e.id })}>{e.source_event_id}</a>
           {" · "}{e.source} · {formatDate(e.time)}
+          {!!e.evidence?.length && <ul aria-label="Matching earlier events">{e.evidence.map((match) => <li key={match.id}>
+            <a href={evidenceURL(membership.tenant, "event", match.id)}>{match.source_event_id}</a>
+            {" · "}{match.source} · {formatDate(match.time)}
+          </li>)}</ul>}
         </li>)}
       </ul>}
     </div>}
@@ -2037,15 +2091,15 @@ function AlertDetail({ path, tenant, refresh, writable, showCase, showEvent }: {
           <span>{match.fields.join(", ")} · {formatDate(match.matched_at)}</span>
         </li>)}</ul>
       </section>}
-      {!!data.sequence_events?.length && <section aria-label="Matching sign-in sequence">
-        <h3>Matching sign-in sequence</h3>
+      {!!data.sequence_events?.length && <section aria-label={data.signin_sequence ? "Matching sign-in sequence" : "Matching event sequence"}>
+        <h3>{data.signin_sequence ? "Matching sign-in sequence" : "Matching event sequence"}</h3>
         <ol className="entity-events">
           {data.sequence_events.map((item) => <li key={item.id}>
             <a href={evidenceURL(tenant, "event", item.id)}>{item.source_event_id}</a>
-            <span>Failed sign-in · {formatDate(item.time)}</span>
+            <span>{data.signin_sequence ? "Failed sign-in" : "Matching event"} · {item.source} · {formatDate(item.time)}</span>
           </li>)}
           <li><a href={evidenceURL(tenant, "event", data.event_id)}>{data.source_event_id}</a>
-            <span>Successful sign-in · {formatDate(data.event.time)}</span></li>
+            <span>{data.signin_sequence ? "Successful sign-in" : "Triggering event"} · {data.source} · {formatDate(data.event.time)}</span></li>
         </ol>
       </section>}
       <button onClick={() => showEvent(data.event_id)}>{data.event.firewall ? "Open firewall event" : "Open source event"}</button>
@@ -2310,7 +2364,7 @@ type CaseActivityEntry = {
 
 const caseActivityLabels: Record<string, string> = {
   "case.opened": "Case opened", "case.updated": "Disposition updated", "case.alert_group_linked": "Alert group linked", "case.sla_escalated": "SLA escalated",
-  sequence_evidence: "Matching failed sign-in", sequence_success: "Matching successful sign-in", note: "Analyst note", disposition_note: "Disposition note", alert_linked: "Alert linked", event_linked: "Evidence linked",
+  sequence_evidence: "Matching sequence event", sequence_success: "Triggering sequence event", note: "Analyst note", disposition_note: "Disposition note", alert_linked: "Alert linked", event_linked: "Evidence linked",
   assignment_added: "Case assigned", assignment_cleared: "Assignment cleared", handoff: "Analyst handoff",
   "response.requested": "Playbook requested", "response.approved": "Playbook approved",
   "response.executed": "Playbook executed", "response.rejected": "Playbook rejected",

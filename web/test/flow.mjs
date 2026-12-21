@@ -10,6 +10,7 @@ import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
 import { testMISP } from "./misp.mjs";
 import { testSigninSequence } from "./signin-sequence.mjs";
+import { testManagedSequence } from "./managed-sequence.mjs";
 import { testThreatIntelligence } from "./threat-intel.mjs";
 import { testInvestigationGraph } from "./investigation-graph.mjs";
 import { testAlertGroups } from "./alert-groups.mjs";
@@ -464,6 +465,7 @@ try {
     defenderToken, providerTenant });
   await testMISP({ page, url, tenant, otherTenant, token, secret, temp, binary: mispBinary });
   await testSigninSequence({ page, url, tenant, token, secret, otherToken: otherBrowserToken });
+  await testManagedSequence({ page, reviewer, url, tenant, otherTenant, token, entraToken, otherToken: otherBrowserToken, secret });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

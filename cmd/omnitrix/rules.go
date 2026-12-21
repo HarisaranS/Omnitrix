@@ -182,6 +182,7 @@ type rule struct {
 	managed            bool
 	eventSource        string
 	suppressionMinutes int
+	sequence           *managedSequence
 	Source             struct {
 		Category string `yaml:"category"`
 	} `yaml:"logsource"`
