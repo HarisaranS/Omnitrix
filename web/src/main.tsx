@@ -502,7 +502,7 @@ function AliasSuggestions({ path, tenant, refresh, applied }: {
     <summary>Review alias suggestions</summary>
     {open && <>
       <AliasSuggestionList path={path} tenant={tenant} refresh={refresh} applied={applied} />
-      <AliasSuggestionHistory key={refresh} path={path + "/history"} tenant={tenant} />
+      <AliasSuggestionHistory path={path + "/history"} tenant={tenant} refresh={refresh} reopened={applied} />
     </>}
   </details>;
 }
@@ -588,40 +588,79 @@ function AliasSuggestionReview({ path, suggestion, cancel, decided }: {
 }
 
 type AliasDecision = {
-  id: string; created_at: string; actor: string; decision: "approved" | "rejected";
-  evidence: [AliasObservation, AliasObservation]; reason?: string; entity_id?: string;
+  id: string; created_at: string; actor: string; decision: "approved" | "rejected" | "reopened";
+  evidence: [AliasObservation, AliasObservation]; reason?: string; entity_id?: string; rejection_id?: string; can_reopen: boolean;
 };
 
-function AliasSuggestionHistory({ path, tenant }: { path: string; tenant: string }) {
+const aliasDecisionLabels = { approved: "Approved", rejected: "Rejected", reopened: "Reopened" };
+
+function AliasSuggestionHistory({ path, tenant, refresh, reopened }: {
+  path: string; tenant: string; refresh: number; reopened: (status: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Alias decision history</summary>
-    {open && <AliasDecisionPage path={path} tenant={tenant} />}
+    {open && <AliasDecisionPage path={path} tenant={tenant} refresh={refresh} reopened={reopened} />}
   </details>;
 }
 
-function AliasDecisionPage({ path, tenant }: { path: string; tenant: string }) {
+function AliasDecisionPage({ path, tenant, refresh, reopened }: {
+  path: string; tenant: string; refresh: number; reopened: (status: string) => void;
+}) {
   const [cursor, setCursor] = useState("");
   const { data, error } = useRecord<{ items: AliasDecision[]; next?: string }>(
-    path + (cursor ? "?before=" + encodeURIComponent(cursor) : ""), 0);
+    path + (cursor ? "?before=" + encodeURIComponent(cursor) : ""), refresh);
   return <section aria-label="Alias decision history">
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading alias decisions…</p>}
     {data?.items.length === 0 && <p>No alias decisions recorded.</p>}
     {data?.items.length ? <ul className="entity-events" aria-label="Alias decisions">
       {data.items.map((item) => <li key={item.id}>
-        <strong>{item.decision === "approved" ? "Approved" : "Rejected"} · {
+        <strong>{aliasDecisionLabels[item.decision]} · {
           item.evidence[0].alias.actor ?? item.evidence[0].alias.device_id
         }</strong>
         <span>{item.actor} · {formatDate(item.created_at)}</span>
         {item.entity_id && <span>Entity {item.entity_id}</span>}
         {item.reason && <p>{item.reason}</p>}
         <AliasObservationLinks evidence={item.evidence} tenant={tenant} />
+        {item.can_reopen && <AliasReopenForm path={path + "/" + item.id + "/reopen"} reopened={() => {
+          setCursor("");
+          reopened("Alias suggestion reopened for review.");
+        }} />}
       </li>)}
     </ul> : null}
     {cursor && <button onClick={() => setCursor("")}>Newest decisions</button>}
     {data?.next && <button onClick={() => setCursor(data.next!)}>Older decisions</button>}
   </section>;
+}
+
+function AliasReopenForm({ path, reopened }: { path: string; reopened: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api(path, { method: "POST", body: JSON.stringify({ reason: reason.trim() }) });
+      setEditing(false);
+      reopened();
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!editing) return <button onClick={() => setEditing(true)}>Reopen alias suggestion</button>;
+  return <form className="notice search-form" onSubmit={submit}>
+    <label>Reopening reason<textarea value={reason} required maxLength={500}
+      onChange={(event) => setReason(event.target.value)} /></label>
+    <button disabled={busy || !reason.trim()}>Confirm reopening</button>
+    <button type="button" disabled={busy} onClick={() => { setEditing(false); setReason(""); setError(""); }}>Cancel reopening</button>
+    {error && <p role="alert">{error}</p>}
+  </form>;
 }
 
 function EntityAliasForm({ path, entity, changed, cancel }: {

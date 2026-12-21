@@ -59,16 +59,31 @@ func verifyAliasEvidence(ctx context.Context, tx pgx.Tx, tenant string, refs []a
 }
 
 type aliasSuggestionDecision struct {
-	ID        string              `json:"id"`
-	CreatedAt time.Time           `json:"created_at"`
-	Actor     string              `json:"actor"`
-	Decision  string              `json:"decision"`
-	Evidence  [2]aliasObservation `json:"evidence"`
-	Reason    *string             `json:"reason,omitempty"`
-	EntityID  *string             `json:"entity_id,omitempty"`
+	ID          string              `json:"id"`
+	CreatedAt   time.Time           `json:"created_at"`
+	Actor       string              `json:"actor"`
+	Decision    string              `json:"decision"`
+	Evidence    [2]aliasObservation `json:"evidence"`
+	Reason      *string             `json:"reason,omitempty"`
+	EntityID    *string             `json:"entity_id,omitempty"`
+	RejectionID *string             `json:"rejection_id,omitempty"`
+	CanReopen   bool                `json:"can_reopen"`
 }
 
-var errAliasRejected = errors.New("alias suggestion already rejected")
+var (
+	errAliasRejected = errors.New("alias suggestion already rejected")
+	errAliasReopened = errors.New("alias rejection already reopened")
+)
+
+const activeAliasRejection = `d.decision='rejected' AND NOT EXISTS (
+	SELECT FROM omnitrix.alias_suggestion_decisions reopened
+	WHERE reopened.tenant=d.tenant AND reopened.rejection_id=d.id AND reopened.decision='reopened'
+)`
+
+func validDecisionReason(reason string) bool {
+	return reason != "" && utf8.RuneCountInString(reason) <= 500 &&
+		!strings.ContainsFunc(reason, func(r rune) bool { return unicode.IsControl(r) && r != '\n' })
+}
 
 func writeAliasDecision(ctx context.Context, tx pgx.Tx, p session, decision string, pair aliasPair,
 	evidence [2]aliasObservation, reason, entityID *string) (string, error) {
@@ -81,15 +96,15 @@ func writeAliasDecision(ctx context.Context, tx pgx.Tx, p session, decision stri
 
 func aliasRejected(ctx context.Context, tx pgx.Tx, tenant string, pair aliasPair) (bool, error) {
 	var rejected bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM omnitrix.alias_suggestion_decisions
-		WHERE tenant=$1 AND decision='rejected' AND pair=$2)`, tenant, pair).Scan(&rejected)
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM omnitrix.alias_suggestion_decisions d
+		WHERE d.tenant=$1 AND d.pair=$2 AND `+activeAliasRejection+`)`, tenant, pair).Scan(&rejected)
 	return rejected, err
 }
 
 func readRejectedAliases(ctx context.Context, tx pgx.Tx, tenant string, aliases []entityAlias) (map[aliasPair]bool, error) {
 	rows, err := tx.Query(ctx, `WITH observed AS MATERIALIZED (SELECT value AS alias FROM jsonb_array_elements($2::jsonb))
 		SELECT d.pair FROM observed a JOIN omnitrix.alias_suggestion_decisions d ON d.pair->0=a.alias
-		JOIN observed b ON b.alias=d.pair->1 WHERE d.tenant=$1 AND d.decision='rejected' `, tenant, aliases)
+		JOIN observed b ON b.alias=d.pair->1 WHERE d.tenant=$1 AND `+activeAliasRejection, tenant, aliases)
 	if err != nil {
 		return nil, err
 	}
@@ -114,8 +129,7 @@ func (s server) rejectAliasSuggestion(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	input.Reason = strings.TrimSpace(input.Reason)
-	if !validAliasEvidence(input.Evidence) || input.Reason == "" || utf8.RuneCountInString(input.Reason) > 500 ||
-		strings.ContainsFunc(input.Reason, func(r rune) bool { return unicode.IsControl(r) && r != '\n' }) {
+	if !validAliasEvidence(input.Evidence) || !validDecisionReason(input.Reason) {
 		problem(w, http.StatusBadRequest, "Choose two matching observations and enter a reason of 1–500 characters.")
 		return
 	}
@@ -157,10 +171,62 @@ func (s server) rejectAliasSuggestion(w http.ResponseWriter, r *http.Request, p 
 	reply(w, http.StatusCreated, map[string]string{"id": decisionID})
 }
 
+func (s server) reopenAliasSuggestion(w http.ResponseWriter, r *http.Request, p session) {
+	var input struct {
+		Reason string `json:"reason"`
+	}
+	if !readJSON(w, r, 4096, &input) {
+		return
+	}
+	input.Reason = strings.TrimSpace(input.Reason)
+	if !validDecisionReason(input.Reason) {
+		problem(w, http.StatusBadRequest, "Enter a reopening reason of 1–500 characters.")
+		return
+	}
+	ctx := r.Context()
+	rejectionID := r.PathValue("id")
+	var decisionID string
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		if err := lockSetup(ctx, tx, p.Tenant); err != nil {
+			return err
+		}
+		var evidence [2]aliasObservation
+		var active bool
+		err := tx.QueryRow(ctx, `SELECT d.evidence, (`+activeAliasRejection+`)
+			FROM omnitrix.alias_suggestion_decisions d WHERE d.tenant=$1 AND d.id=$2 AND d.decision='rejected'`,
+			p.Tenant, rejectionID).Scan(&evidence, &active)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return errAliasReopened
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO omnitrix.alias_suggestion_decisions
+			(tenant,actor,decision,pair,evidence,reason,rejection_id)
+			SELECT tenant,$3,'reopened',pair,evidence,$4,id
+			FROM omnitrix.alias_suggestion_decisions WHERE tenant=$1 AND id=$2
+			RETURNING id::text`, p.Tenant, rejectionID, p.actor(), input.Reason).Scan(&decisionID)
+		if err != nil {
+			return err
+		}
+		return auditRead(ctx, tx, p, "entity.alias_suggestion_reopened", decisionID, map[string]any{
+			"rejection_id": rejectionID, "reason": input.Reason,
+			"event_ids": []string{evidence[0].EventID, evidence[1].EventID},
+		})
+	})
+	if err != nil {
+		aliasDecisionError(w, err)
+		return
+	}
+	reply(w, http.StatusCreated, map[string]string{"id": decisionID})
+}
+
 func aliasDecisionError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errAliasEvidence):
 		problem(w, http.StatusConflict, "The observations are unavailable or no longer support this suggestion. Refresh suggestions.")
+	case errors.Is(err, errAliasReopened):
+		problem(w, http.StatusConflict, "This rejection was already reopened. Refresh decision history.")
 	case errors.Is(err, errAliasRejected):
 		problem(w, http.StatusConflict, "This alias pair was already rejected.")
 	case errors.Is(err, errWorkspaceAliasConflict):
@@ -183,8 +249,8 @@ func (s server) listAliasSuggestionHistory(w http.ResponseWriter, r *http.Reques
 	}{Items: []aliasSuggestionDecision{}}
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id::text,created_at,actor,decision,evidence,reason,entity_id
-			FROM omnitrix.alias_suggestion_decisions WHERE tenant=$1
+		rows, err := tx.Query(ctx, `SELECT d.id::text,d.created_at,d.actor,d.decision,d.evidence,d.reason,d.entity_id,d.rejection_id::text,
+			(`+activeAliasRejection+`) FROM omnitrix.alias_suggestion_decisions d WHERE d.tenant=$1
 			AND ($2='' OR (created_at,id)<(SELECT created_at,id FROM omnitrix.alias_suggestion_decisions
 				WHERE tenant=$1 AND id=nullif($2,'')::uuid))
 			ORDER BY created_at DESC,id DESC LIMIT $3`, p.Tenant, before, pageSize+1)

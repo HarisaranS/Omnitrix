@@ -139,6 +139,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup/aliases", s.authorize(s.listWorkspaceAliases, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup/alias-suggestions", s.authorize(s.listAliasSuggestions, tenantSetup, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup/alias-suggestions/history", s.authorize(s.listAliasSuggestionHistory, tenantSetup, eventsRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/alias-suggestions/history/{id}/reopen", s.authorize(s.reopenAliasSuggestion, tenantSetup, eventsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/alias-suggestions/reject", s.authorize(s.rejectAliasSuggestion, tenantSetup, eventsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/alias-suggestions/approve", s.authorize(s.approveAliasSuggestion, tenantSetup, eventsRead))
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/setup/aliases/{entity}", s.authorize(s.changeWorkspaceAliases, tenantSetup))

@@ -204,18 +204,82 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
     await page.getByRole("region", { name: "Case activity timeline" }).getByRole("link", { name: earlier, exact: true }).click();
     await page.getByRole("heading", { name: earlier, exact: true }).waitFor();
   }
+  const originalRejection = decisions.find(({ evidence }) => evidence[0].alias.actor === rejectedActor);
+  const reopenPath = setup + "/history/" + originalRejection.id + "/reopen";
+  const reopeningReason = "New identity records confirm the two collectors share the same account.";
+  assert.equal((await api(reopenPath, { reason: "" })).status, 400);
+  assert.equal((await api(reopenPath, { reason: reopeningReason }, "browser-reviewer")).status, 403);
+  assert.equal((await api(reopenPath, { reason: reopeningReason }, "foreign-only", otherTenant)).status, 404);
+
+  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await page.getByRole("button", { name: "Entity aliases", exact: true }).click();
+  await page.getByText("Review alias suggestions", { exact: true }).click();
+  await page.getByText("Alias decision history", { exact: true }).click();
+  const rejectedRow = history.getByText("Rejected · " + rejectedActor, { exact: true }).locator("..");
+  await rejectedRow.getByRole("button", { name: "Reopen alias suggestion", exact: true }).click();
+  assert(await rejectedRow.getByRole("button", { name: "Confirm reopening", exact: true }).isDisabled());
+  await rejectedRow.getByLabel("Reopening reason").fill(reopeningReason);
+  await rejectedRow.getByRole("button", { name: "Confirm reopening", exact: true }).click();
+  await history.getByText(reopeningReason, { exact: true }).waitFor();
+  await rejectedRow.getByText(rejectionReasons[0][1], { exact: true }).waitFor();
+  assert.equal(await rejectedRow.getByRole("button", { name: "Reopen alias suggestion", exact: true }).count(), 0);
+  const reopenedSuggestion = page.getByRole("listitem", { name: "Suggestion for " + rejectedActor, exact: true });
+  await reopenedSuggestion.getByRole("link", { name: "reject-new-identity-trigger", exact: true }).waitFor();
+  assert.equal(await page.getByRole("listitem", { name: "Suggestion for " + rejectedDevice, exact: true }).count(), 0);
+  assert.equal((await api(reopenPath, { reason: reopeningReason })).status, 409);
+  const preview = await api(identityPath + "/dry-run", { hours: 1 });
+  assert.equal(preview.status, 200);
+  const beforeReapproval = await preview.json();
+  assert.deepEqual(beforeReapproval.examples.map(({ source_event_id }) => source_event_id).sort(),
+    ["suggest-identity-trigger", "suggest-live-identity-trigger"]);
+
+  await reopenedSuggestion.getByRole("button", { name: "Review suggestion", exact: true }).click();
+  await reopenedSuggestion.getByLabel("Entity ID").fill("reopened-identity");
+  await reopenedSuggestion.getByRole("button", { name: "Approve alias suggestion", exact: true }).click();
+  await page.getByText("Alias suggestion approved.", { exact: true }).waitFor();
+  await reopenedSuggestion.waitFor({ state: "hidden" });
+  const afterApproval = await api(identityPath + "/dry-run", { hours: 1 });
+  assert.equal(afterApproval.status, 200);
+  const afterReapproval = await afterApproval.json();
+  assert.equal(afterReapproval.matched, 4);
+  const reopenedMatch = afterReapproval.examples.find(({ source_event_id }) => source_event_id === "reject-new-identity-trigger");
+  assert.equal(reopenedMatch.evidence[0].source_event_id, "reject-new-identity-start");
+
+  await identity(identityA.token, "reopened-live-identity-start", 1300, 2, rejectedActor);
+  await identity(identityB.token, "reopened-live-identity-trigger", 1400, 1, rejectedActor);
+  await drain();
+  const alertList = await api("/alerts");
+  const newAlerts = (await alertList.json()).items.filter((alert) => alert.rule_id === identityRule &&
+    !alerts.some(({ id }) => id === alert.id));
+  assert.equal(newAlerts.length, 1);
+  await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "alert", id: newAlerts[0].id }));
+  await page.getByRole("region", { name: "Matching event sequence", exact: true })
+    .getByRole("link", { name: "reopened-live-identity-start", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Open case", exact: true }).click();
+  await page.getByText("Activity timeline", { exact: true }).click();
+  await page.getByRole("region", { name: "Case activity timeline", exact: true })
+    .getByRole("link", { name: "reopened-live-identity-start", exact: true }).click();
+  await page.getByRole("heading", { name: "reopened-live-identity-start", exact: true }).waitFor();
+
   const report = await api("/compliance/reports", { framework: "iso27001", days: 1 });
   assert.equal(report.status, 200);
-  const audited = (await report.json()).sections.flatMap((section) => section.evidence)
+  const audited = (await report.clone().json()).sections.flatMap((section) => section.evidence)
     .filter((item) => item.label === "entity.alias_suggestion_approved");
-  assert.equal(audited.length, 2);
+  assert.equal(audited.length, 3);
   const finalHistory = await api(setup + "/history");
   assert.equal(finalHistory.status, 200);
   const historyItems = (await finalHistory.json()).items;
-  assert.equal(historyItems.filter((item) => item.decision === "approved").length, 2);
+  assert.equal(historyItems.filter((item) => item.decision === "approved").length, 3);
   assert.equal(historyItems.filter((item) => item.decision === "rejected").length, 2);
+  const reopenedRows = historyItems.filter((item) => item.decision === "reopened");
+  assert.equal(reopenedRows.length, 1);
+  assert.equal(reopenedRows[0].rejection_id, originalRejection.id);
+  assert.equal(reopenedRows[0].actor, "user:browser-analyst");
+  assert.equal(reopenedRows[0].reason, reopeningReason);
+  assert((await report.clone().json()).sections.flatMap((section) => section.evidence)
+    .some((item) => item.label === "entity.alias_suggestion_reopened"));
   const rejectedAudits = (await (await api("/compliance/reports", { framework: "iso27001", days: 1 })).json())
     .sections.flatMap((section) => section.evidence).filter((item) => item.label === "entity.alias_suggestion_rejected");
   assert.equal(rejectedAudits.length, 2);
-  console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, durable rejection, audit history, approval, dry runs, alert and case links");
+  console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, durable rejection, audited reopening, approval-gated dry runs, alert and case links");
 }
