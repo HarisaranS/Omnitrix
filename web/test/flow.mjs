@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
+import { testMISP } from "./misp.mjs";
 import { testThreatIntelligence } from "./threat-intel.mjs";
 import { testInvestigationGraph } from "./investigation-graph.mjs";
 import { testAlertGroups } from "./alert-groups.mjs";
@@ -21,7 +22,9 @@ import { awsActor, entraActor, testCloudTrail } from "./cloudtrail.mjs";
 const database = process.env.OMNITRIX_TEST_DATABASE;
 const binary = process.env.OMNITRIX_BINARY;
 const cloudTrailBinary = process.env.OMNITRIX_CLOUDTRAIL_BINARY;
-assert(database && binary && cloudTrailBinary, "Set OMNITRIX_TEST_DATABASE, OMNITRIX_BINARY and OMNITRIX_CLOUDTRAIL_BINARY.");
+const mispBinary = process.env.OMNITRIX_MISP_BINARY;
+assert(database && binary && cloudTrailBinary && mispBinary,
+  "Set OMNITRIX_TEST_DATABASE, OMNITRIX_BINARY, OMNITRIX_CLOUDTRAIL_BINARY and OMNITRIX_MISP_BINARY.");
 
 const temp = await mkdtemp(join(tmpdir(), "omnitrix-browser-"));
 const suffix = randomBytes(6).toString("hex");
@@ -450,6 +453,7 @@ try {
   await testAlertGroups({ page, tenant, otherTenant, secret, url, token });
   await testThreatIntelligence({ page, url, tenant, otherTenant, secret, token, otherToken: otherBrowserToken,
     defenderToken, providerTenant });
+  await testMISP({ page, url, tenant, otherTenant, token, secret, temp, binary: mispBinary });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

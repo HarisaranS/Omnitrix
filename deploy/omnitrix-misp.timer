@@ -1,0 +1,11 @@
+[Unit]
+Description=Synchronize the Omnitrix MISP threat feed
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=15min
+RandomizedDelaySec=30s
+Unit=omnitrix-job@misp-connector.service
+
+[Install]
+WantedBy=timers.target

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/HarisaranS/Omnitrix/internal/defender"
+	"github.com/HarisaranS/Omnitrix/internal/threatintel"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -273,7 +274,7 @@ func (s server) saveSetupCollector(w http.ResponseWriter, r *http.Request, p ses
 	switch in.Action {
 	case "register", "update":
 		if !setupSecretRef.MatchString(in.Reference) || in.StaleMinutes < 1 || in.StaleMinutes > 10080 ||
-			(in.Action == "register" && in.Provider != "webhook" && in.Provider != "entra" && in.Provider != "cloudtrail" && in.Provider != "defender") {
+			(in.Action == "register" && in.Provider != "webhook" && in.Provider != "entra" && in.Provider != "cloudtrail" && in.Provider != "defender" && in.Provider != "misp") {
 			problem(w, http.StatusBadRequest, "Choose a connector type, a secret:// reference and a freshness threshold of 1 to 10080 minutes.")
 			return
 		}
@@ -285,6 +286,10 @@ func (s server) saveSetupCollector(w http.ResponseWriter, r *http.Request, p ses
 	if in.Action == "register" && ((in.Provider == "defender" && !defender.TenantID.MatchString(in.DefenderTenant)) ||
 		(in.Provider != "defender" && in.DefenderTenant != "")) {
 		problem(w, http.StatusBadRequest, "Defender collectors require a Microsoft Entra tenant ID.")
+		return
+	}
+	if in.Action == "register" && in.Provider == "misp" && len(in.Source) > 123 {
+		problem(w, http.StatusBadRequest, "MISP source names may contain up to 123 characters.")
 		return
 	}
 	var token string
@@ -334,6 +339,14 @@ func (s server) saveSetupCollector(w http.ResponseWriter, r *http.Request, p ses
 				return err
 			}
 		}
+		if in.Action == "revoke" {
+			if _, err := tx.Exec(ctx, `UPDATE omnitrix.threat_indicators SET active=false
+				WHERE tenant=$1 AND feed=$3 || $2 AND active AND EXISTS (
+					SELECT FROM omnitrix.setup_collectors WHERE tenant=$1 AND source=$2 AND provider='misp')`,
+				p.Tenant, in.Source, threatintel.MISPFeedPrefix); err != nil {
+				return err
+			}
+		}
 		return auditRead(ctx, tx, p, "setup.connector_"+in.Action, in.Source, map[string]string{})
 	})
 	if err != nil {
@@ -355,8 +368,8 @@ func (s server) managedCredential(ctx context.Context, token string) (collector,
 	sum := sha256.Sum256([]byte(token))
 	c := collector{Tenant: tenant}
 	err := s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, "SELECT source,stale_minutes,coalesce(defender_tenant_id,'') FROM omnitrix.setup_collectors WHERE tenant=$1 AND credential_digest=$2",
-			tenant, sum[:]).Scan(&c.Source, &c.StaleMinutes, &c.DefenderTenant)
+		return tx.QueryRow(ctx, "SELECT source,stale_minutes,coalesce(defender_tenant_id,''),provider FROM omnitrix.setup_collectors WHERE tenant=$1 AND credential_digest=$2",
+			tenant, sum[:]).Scan(&c.Source, &c.StaleMinutes, &c.DefenderTenant, &c.Provider)
 	})
 	// Deployment configuration takes precedence if the operator later provisions the same source.
 	if err == nil && slices.ContainsFunc(s.config.sources[tenant], func(src sourcePolicy) bool { return src.Source == c.Source }) {

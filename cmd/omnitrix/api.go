@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HarisaranS/Omnitrix/internal/threatintel"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -81,6 +82,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	})
 	mux.HandleFunc("POST /api/v1/ingest/events", s.ingest)
 	mux.HandleFunc("POST /api/v1/ingest/status", s.reportCollectorStatus)
+	mux.HandleFunc("POST "+threatintel.MISPSnapshotPath, s.syncMISPIndicators)
 	mux.HandleFunc("GET /api/v1/session", s.session)
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts", s.authorize(s.alerts, alertsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}", s.authorize(s.alert, alertsRead, eventsRead))
@@ -122,6 +124,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/cases/{id}/copilot/{summary}/feedback", s.authorize(s.submitFeedback, casesRead, alertsRead, eventsRead, casesWrite))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/compliance/reports", s.authorize(s.complianceReport, complianceRead, casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/compliance/audit/{id}", s.authorize(s.auditEvidence, complianceRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/threat-intel/feeds", s.authorize(s.mispFeedStatus, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/threat-intel", s.authorize(s.listIndicators, operationsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/threat-intel", s.authorize(s.importIndicators, operationsRead, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/dashboard", s.authorize(s.dashboard, operationsRead))
@@ -312,6 +315,10 @@ func (s server) collectorCredential(w http.ResponseWriter, r *http.Request) (col
 func (s server) ingest(w http.ResponseWriter, r *http.Request) {
 	credential, ok := s.collectorCredential(w, r)
 	if !ok {
+		return
+	}
+	if credential.Provider == "misp" {
+		problem(w, http.StatusForbidden, "This credential is limited to threat intelligence sync.")
 		return
 	}
 	var input struct {

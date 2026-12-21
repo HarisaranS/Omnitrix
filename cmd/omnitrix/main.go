@@ -76,9 +76,10 @@ func (s store) validateRole(ctx context.Context) error {
 	var evidenceReady bool
 	err = s.pool.QueryRow(ctx, `SELECT has_column_privilege(current_user,'omnitrix.audit','evidence_id','SELECT')
         AND NOT has_column_privilege(current_user,'omnitrix.audit','details','SELECT')
-        AND has_column_privilege(current_user,'omnitrix.alerts','triage_case_id','UPDATE')`).Scan(&evidenceReady)
+        AND has_column_privilege(current_user,'omnitrix.alerts','triage_case_id','UPDATE')
+        AND has_column_privilege(current_user,'omnitrix.setup_collectors','ioc_synced_at','UPDATE')`).Scan(&evidenceReady)
 	if err != nil || !evidenceReady {
-		return errors.New("audit projection or alert triage migration check failed")
+		return errors.New("audit projection or database migration check failed")
 	}
 	var durable bool
 	err = s.pool.QueryRow(ctx, `SELECT current_setting('fsync') = 'on' AND current_setting('synchronous_commit') <> 'off'`).Scan(&durable)

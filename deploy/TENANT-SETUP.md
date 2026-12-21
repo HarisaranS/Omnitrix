@@ -51,6 +51,8 @@ The graph combines the starting event, nearby events within 15 minutes on either
 
 ## Import and match threat indicators
 
+For scheduled native sync, register [a MISP feed](MISP.md).
+
 Apply [migration 026](../db/026_threat_intelligence.sql) before upgrading. In **Threat intel → Import indicator feed**, give the feed a stable name and upload or paste a JSON array. Each import accepts up to 500 entries.
 
 ```json

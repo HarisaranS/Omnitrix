@@ -36,6 +36,7 @@ var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type collector struct {
+	Provider             string `json:"-"`
 	Tenant               string `json:"tenant"`
 	Source               string `json:"source"`
 	Digest               string `json:"sha256"`

@@ -523,6 +523,7 @@ function SetupTeam({ path, team, changed }: { path: string; team: SetupMember[];
 }
 
 const providerSetup: Record<string, { binary: string; permission: string; guide: string }> = {
+  misp: { binary: "misp-connector", permission: "Use a read-only MISP API key and a curated tag for published IDS indicators.", guide: "MISP deployment guide (deploy/MISP.md)" },
   entra: { binary: "entra-connector", permission: "Grant the tenant-specific Entra application Microsoft Graph AuditLog.Read.All and administrator consent.", guide: "Entra deployment guide (deploy/PILOT.md)" },
   cloudtrail: { binary: "cloudtrail-connector", permission: "Use an AWS workload role in the configured account with cloudtrail:LookupEvents. Select the Region containing the management events.", guide: "CloudTrail deployment guide (deploy/CLOUDTRAIL.md)" },
   defender: { binary: "defender-connector", permission: "Grant the Microsoft tenant application Microsoft Graph SecurityAlert.Read.All and administrator consent.", guide: "Defender deployment guide (deploy/DEFENDER.md)" },
@@ -560,7 +561,7 @@ function SetupConnectors({ path, tenant, connectors, changed }: {
       {editing ? <p>Settings for {editing.source}</p> : <>
         <label>Source name<input name="source" required maxLength={128} /></label>
         <label>Connector type<select name="provider" value={providerChoice} onChange={(event) => setProviderChoice(event.target.value)}>
-          <option value="webhook">Generic webhook</option><option value="entra">Microsoft Entra</option><option value="cloudtrail">AWS CloudTrail</option><option value="defender">Microsoft Defender for Endpoint</option>
+          <option value="webhook">Generic webhook</option><option value="entra">Microsoft Entra</option><option value="cloudtrail">AWS CloudTrail</option><option value="defender">Microsoft Defender for Endpoint</option><option value="misp">MISP threat intelligence</option>
         </select></label>
         {providerChoice === "defender" && <label>Microsoft Entra tenant ID<input name="defender_tenant" required maxLength={36} /></label>}
       </>}
@@ -587,7 +588,7 @@ function SetupConnectors({ path, tenant, connectors, changed }: {
         {item.poll_state ? <span>Last provider poll · {connectorStates[item.poll_state]}{item.poll_at && " · " + formatDate(item.poll_at)}
           {item.poll_error && " · " + (connectorErrors[item.poll_error] ?? "Check the collector job")}
         </span> : item.active && providerSetup[item.provider] && <span>Waiting for provider poll</span>}
-        {item.first_event_id ? <div className="form-actions">
+        {item.provider === "misp" ? <span>Review indicator counts and sync freshness in Threat intel.</span> : item.first_event_id ? <div className="form-actions">
           <a href={evidenceURL(tenant, "event", item.first_event_id)}>First retained event</a>
           {item.first_event_at && <time>{formatDate(item.first_event_at)}</time>}
           {item.first_event_alert_id && <a href={evidenceURL(tenant, "alert", item.first_event_alert_id)}>Alert from first event</a>}
@@ -1013,6 +1014,39 @@ function DetectionVersionPanel({ path, item, membership, saved }: {
   </details>;
 }
 
+type MISPFeedHealth = {
+  source: string; active: boolean; stale: boolean; state?: ConnectorPollState; error_code?: string;
+  attempt?: number; reported_at?: string; last_synced_at?: string; last_sync_count?: number;
+};
+
+function MISPFeedList({ base, refresh, selectFeed }: { base: string; refresh: number; selectFeed: (feed: string) => void }) {
+  const [history, setHistory] = useState("");
+  const { data, error } = useRecord<{ items: MISPFeedHealth[] }>(base + "/threat-intel/feeds", refresh);
+  if (error) return <p role="alert">{error}</p>;
+  if (!data?.items.length) return null;
+  return <section aria-labelledby="misp-feeds-heading">
+    <h2 id="misp-feeds-heading">MISP feeds</h2>
+    <ul className="entity-events" aria-label="MISP feed status">
+      {data.items.map((item) => <li key={item.source}>
+        <strong>{item.source}</strong>
+        <span>{item.active ? (item.state ? connectorStates[item.state] : "Waiting for first sync") : "Credential revoked"}
+          {item.active && item.stale && " · Stale"}</span>
+        {item.active && item.error_code && <span>{connectorErrors[item.error_code] ?? "Connector error"}</span>}
+        {item.reported_at && <span>Last attempt {formatDate(item.reported_at)} · Attempt {item.attempt}</span>}
+        {item.last_synced_at && <span>Last successful sync {formatDate(item.last_synced_at)} · {item.last_sync_count} indicators</span>}
+        <div className="form-actions">
+          <button onClick={() => selectFeed("misp/" + item.source)}>View indicators for {item.source}</button>
+          <button aria-expanded={history === item.source} onClick={() => setHistory(history === item.source ? "" : item.source)}>
+            Health history for {item.source}
+          </button>
+        </div>
+        {history === item.source && <ConnectorHistory key={item.source}
+          path={base + "/operations/health-history?source=" + encodeURIComponent(item.source)} refresh={refresh} />}
+      </li>)}
+    </ul>
+  </section>;
+}
+
 type CatalogIndicator = Omit<IOCMatch, "fields" | "matched_at"> & { active: boolean; expires_at: string };
 
 function ThreatIntelligence({ base, refresh, canImport }: { base: string; refresh: number; canImport: boolean }) {
@@ -1051,6 +1085,7 @@ function ThreatIntelligence({ base, refresh, canImport }: { base: string; refres
   }
 
   return <section className="panel notice">
+    <MISPFeedList base={base} refresh={refresh} selectFeed={setFilter} />
     {canImport && <details>
       <summary>Import indicator feed</summary>
       <form className="notice search-form" onSubmit={importFeed}>
@@ -1446,6 +1481,11 @@ type OperationsStatus = {
 const sourceStatus = { waiting: "Waiting for events", recent: "Recent", stale: "Stale" };
 const connectorStates = { healthy: "Poll succeeded", retrying: "Retrying", error: "Poll failed" };
 const connectorErrors: Record<string, string> = {
+  misp_access: "MISP key or permissions need attention",
+  misp_throttled: "MISP rate limit reached",
+  misp_unavailable: "MISP is temporarily unavailable",
+  misp_response: "MISP returned an invalid or inconsistent page",
+  misp_limit: "MISP tag exceeds the snapshot limit",
   qradar_access: "IBM QRadar offense read permissions or credentials need attention",
   qradar_response: "IBM QRadar returned an unexpected offense response",
   qradar_unavailable: "IBM QRadar is temporarily unavailable",

@@ -25,6 +25,7 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/omnitrix ./cmd/omnitrix && \
     CGO_ENABLED=0 go build -trimpath -o /out/cortex-xdr-connector ./cmd/cortex-xdr-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/sentinelone-connector ./cmd/sentinelone-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/falcon-connector ./cmd/falcon-connector && \
+    CGO_ENABLED=0 go build -trimpath -o /out/misp-connector ./cmd/misp-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/sentinel-connector ./cmd/sentinel-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/siem-connector ./cmd/siem-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/okta-connector ./cmd/okta-connector && \

@@ -32,7 +32,7 @@ CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql \
-  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql -f db/021_endpoint_timeline.sql -f db/022_tenant_data_policy.sql -f db/023_event_archive.sql -f db/024_asset_inventory.sql -f db/025_alert_triage_groups.sql -f db/026_threat_intelligence.sql
+  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql -f db/021_endpoint_timeline.sql -f db/022_tenant_data_policy.sql -f db/023_event_archive.sql -f db/024_asset_inventory.sql -f db/025_alert_triage_groups.sql -f db/026_threat_intelligence.sql -f db/027_misp_sync.sql
 npm --prefix web ci
 npm --prefix web run build
 go build -trimpath -o omnitrix ./cmd/omnitrix
@@ -155,3 +155,5 @@ The bundled catalog contains the Enterprise matrix tactic order, technique IDs a
 Apply [migration 024](db/024_asset_inventory.sql) before upgrading. Workspace administrators can register and update assets with a hostname, optional IPv4 or IPv6 address, owner team or person, and criticality. Direct workspace members can view inventory.
 
 In **Assets**, open an asset and paste the **Event ID** from event details. Omnitrix follows the linked event to its alerts and cases in the same workspace. Links can be removed without deleting evidence, and event retention clears links to removed events. Asset edits and link changes are audited. Assets and their evidence links are curated by administrators.
+
+[Native MISP threat intelligence](deploy/MISP.md) synchronizes curated indicators and exposes feed health in the console.

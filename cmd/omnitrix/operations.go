@@ -108,7 +108,7 @@ func (s server) sourcePolicies(ctx context.Context, tx pgx.Tx, tenant string) ([
 	policies := slices.Clone(s.config.sources[tenant])
 	if len(s.config.setupAdmins[tenant]) > 0 {
 		rows, err := tx.Query(ctx, `SELECT source,stale_minutes FROM omnitrix.setup_collectors
-			WHERE tenant=$1 AND credential_digest IS NOT NULL`, tenant)
+			WHERE tenant=$1 AND credential_digest IS NOT NULL AND provider<>'misp'`, tenant)
 		if err != nil {
 			return nil, err
 		}

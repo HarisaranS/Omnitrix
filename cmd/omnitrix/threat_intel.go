@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/HarisaranS/Omnitrix/internal/threatintel"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -17,40 +17,6 @@ const (
 	iocBatchLimit = 500
 	iocListLimit  = 100
 )
-
-var indicatorLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-var indicatorHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-func canonicalIOC(kind, value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	switch kind {
-	case "ipv4", "ipv6":
-		addr, err := netip.ParseAddr(value)
-		if err != nil || addr.Zone() != "" || (kind == "ipv4" && !addr.Is4()) || (kind == "ipv6" && (!addr.Is6() || addr.Is4In6())) {
-			return ""
-		}
-		return addr.String()
-	case "domain":
-		value = strings.TrimSuffix(value, ".")
-		if len(value) > 253 || !strings.Contains(value, ".") {
-			return ""
-		}
-		if _, err := netip.ParseAddr(value); err == nil {
-			return ""
-		}
-		for _, label := range strings.Split(value, ".") {
-			if !indicatorLabel.MatchString(label) {
-				return ""
-			}
-		}
-		return value
-	case "sha256":
-		if indicatorHash.MatchString(value) {
-			return value
-		}
-	}
-	return ""
-}
 
 type indicatorInput struct {
 	Kind       string     `json:"kind"`
@@ -71,6 +37,13 @@ type indicatorRow struct {
 	LastSeen   time.Time `json:"last_seen"`
 }
 
+const upsertIndicatorsSQL = `INSERT INTO omnitrix.threat_indicators (tenant,kind,value,feed,confidence,active,expires_at)
+			SELECT $1,i.kind,i.value,$2,i.confidence,i.active,i.expires_at
+			FROM jsonb_to_recordset($3::jsonb) AS i(kind text,value text,confidence int,active bool,expires_at timestamptz)
+			ORDER BY i.kind COLLATE "C",i.value COLLATE "C"
+			ON CONFLICT (tenant,kind,value,feed) DO UPDATE SET confidence=excluded.confidence, active=excluded.active,
+				expires_at=excluded.expires_at,last_seen=statement_timestamp()`
+
 func (s server) importIndicators(w http.ResponseWriter, r *http.Request, p session) {
 	var input struct {
 		Feed       string           `json:"feed"`
@@ -88,7 +61,7 @@ func (s server) importIndicators(w http.ResponseWriter, r *http.Request, p sessi
 	seen := make(map[[2]string]bool, len(input.Indicators))
 	var withdrawn int
 	for i, item := range input.Indicators {
-		value := canonicalIOC(item.Kind, item.Value)
+		value := threatintel.Canonical(item.Kind, item.Value)
 		key := [2]string{item.Kind, value}
 		if value == "" || seen[key] || (item.Confidence != nil && (*item.Confidence < 0 || *item.Confidence > 100)) {
 			problem(w, http.StatusBadRequest, fmt.Sprintf("Indicator %d has an invalid value, confidence, or duplicate key.", i+1))
@@ -116,12 +89,7 @@ func (s server) importIndicators(w http.ResponseWriter, r *http.Request, p sessi
 	}
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO omnitrix.threat_indicators (tenant,kind,value,feed,confidence,active,expires_at)
-			SELECT $1,i.kind,i.value,$2,i.confidence,i.active,i.expires_at
-			FROM jsonb_to_recordset($3::jsonb) AS i(kind text,value text,confidence int,active bool,expires_at timestamptz)
-			ORDER BY i.kind COLLATE "C",i.value COLLATE "C"
-			ON CONFLICT (tenant,kind,value,feed) DO UPDATE SET confidence=excluded.confidence, active=excluded.active,
-				expires_at=excluded.expires_at,last_seen=statement_timestamp()`, p.Tenant, input.Feed, items)
+		_, err := tx.Exec(ctx, upsertIndicatorsSQL, p.Tenant, input.Feed, items)
 		if err != nil {
 			return err
 		}
@@ -136,7 +104,7 @@ func (s server) importIndicators(w http.ResponseWriter, r *http.Request, p sessi
 
 func (s server) listIndicators(w http.ResponseWriter, r *http.Request, p session) {
 	feed := r.URL.Query().Get("feed")
-	if feed != "" && !identifier.MatchString(feed) {
+	if feed != "" && !identifier.MatchString(strings.TrimPrefix(feed, threatintel.MISPFeedPrefix)) {
 		problem(w, http.StatusBadRequest, "Enter a valid feed name.")
 		return
 	}
@@ -176,7 +144,7 @@ type iocCandidate struct {
 
 func eventIOCs(items []iocCandidate, id string, event normalizedEvent) []iocCandidate {
 	add := func(kind, value, field string) {
-		if canonical := canonicalIOC(kind, value); canonical != "" {
+		if canonical := threatintel.Canonical(kind, value); canonical != "" {
 			items = append(items, iocCandidate{EventID: id, Kind: kind, Value: canonical, Field: field})
 		}
 	}
