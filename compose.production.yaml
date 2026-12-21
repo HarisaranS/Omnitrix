@@ -16,6 +16,7 @@ services:
       OMNITRIX_DETECTION_WORKERS: "${OMNITRIX_DETECTION_WORKERS:-2}"
     secrets: [app_config, database_url, oidc_secret]
     read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,mode=1777,size=192m"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:

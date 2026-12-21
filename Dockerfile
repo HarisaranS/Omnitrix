@@ -14,6 +14,7 @@ RUN go mod download && go mod verify
 COPY cmd ./cmd
 COPY internal ./internal
 RUN CGO_ENABLED=0 go build -trimpath -o /out/omnitrix ./cmd/omnitrix && \
+    CGO_ENABLED=0 go build -trimpath -o /out/omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence && \
     CGO_ENABLED=0 go build -trimpath -o /out/defender-connector ./cmd/defender-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/cloudtrail-connector ./cmd/cloudtrail-connector && \
     CGO_ENABLED=0 go build -trimpath -o /out/qradar-connector ./cmd/qradar-connector && \

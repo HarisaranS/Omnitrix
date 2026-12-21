@@ -3,10 +3,11 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 const run = promisify(execFile);
 
-export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseID, secret }) {
+export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseID, secret, evidenceVerification }) {
   const casePath = "/cases/" + caseID;
   const tasksPath = casePath + "/tasks";
   const title = "Validate the matching sign-in records";
@@ -180,6 +181,29 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
     const [checksum, entry] = line.split("  ");
     assert.equal(createHash("sha256").update(await readZIP(entry)).digest("hex"), checksum);
   }
+  const verify = (file, publicKey = evidenceVerification.publicKey, issuer = evidenceVerification.issuer) =>
+    run(evidenceVerification.binary, ["--public-key", publicKey, "--issuer", issuer, file]);
+  const verifiedManifest = JSON.parse((await verify(zipFile)).stdout);
+  assert.equal(verifiedManifest.issuer, evidenceVerification.issuer);
+  assert.equal(verifiedManifest.exported_by, "user:browser-analyst");
+  assert.equal(verifiedManifest.export_id, manifest.export_id);
+  assert.match(verifiedManifest.signing_key_id, /^[a-f0-9]{64}$/);
+  await assert.rejects(verify(zipFile, evidenceVerification.untrustedKey), /signature does not match/);
+  await assert.rejects(verify(zipFile, evidenceVerification.publicKey, "different.issuer"), /issuer/);
+
+  const tampered = join(evidenceVerification.temp, "tampered-evidence.zip");
+  const rewrite = `
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") as target:
+    for entry in source.infolist():
+        data = source.read(entry)
+        if entry.filename == "custody.json":
+            assert b"user:" in data
+            data = data.replace(b"user:", b"User:", 1)
+        target.writestr(entry, data)
+`;
+  await run("python3", ["-c", rewrite, zipFile, tampered]);
+  await assert.rejects(verify(tampered), /member SHA-256.*does not match/);
   const exportedCustody = (await (await api(artifactPath + "/custody")).json()).items;
   assert.equal(exportedCustody[0].action, "evidence.artifact_exported");
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
@@ -189,5 +213,5 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   assert(audit.some(({ label }) => label === "case.closure_report_saved"));
   assert(audit.some(({ label }) => label === "evidence.artifact_released"));
   assert(audit.some(({ label }) => label === "case.evidence_export_released"));
-  console.log("Case tasks passed: assignment and handoff, completion and reopening, verified forensic upload and download, custody history, structured closure and retained evidence");
+  console.log("Case tasks passed: assignment and handoff, completion and reopening, verified forensic upload and download, custody history, structured closure, retained evidence, and signed offline verification");
 }

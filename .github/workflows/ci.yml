@@ -113,6 +113,7 @@ jobs:
           npm --prefix web ci
           npm --prefix web run build
           go build -trimpath -o "$RUNNER_TEMP/omnitrix" ./cmd/omnitrix
+          go build -trimpath -o "$RUNNER_TEMP/omnitrix-verify-evidence" ./cmd/omnitrix-verify-evidence
           go build -trimpath -o "$RUNNER_TEMP/defender-connector" ./cmd/defender-connector
           go build -trimpath -o "$RUNNER_TEMP/cloudtrail-connector" ./cmd/cloudtrail-connector
           go build -trimpath -o "$RUNNER_TEMP/qradar-connector" ./cmd/qradar-connector
@@ -142,6 +143,7 @@ jobs:
       - name: Test analyst workflow in Chromium
         env:
           OMNITRIX_BINARY: ${{ runner.temp }}/omnitrix
+          OMNITRIX_EVIDENCE_VERIFIER_BINARY: ${{ runner.temp }}/omnitrix-verify-evidence
           OMNITRIX_MISP_BINARY: ${{ runner.temp }}/misp-connector
           OMNITRIX_CLOUDTRAIL_BINARY: ${{ runner.temp }}/cloudtrail-connector
         run: |

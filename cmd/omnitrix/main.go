@@ -140,7 +140,12 @@ func run() error {
 		return errors.New("set DATABASE_URL or DATABASE_URL_FILE")
 	}
 	var proxySecret, issuer, clientSecret, web string
+	var signing *evidenceSigner
 	if mode != "worker" {
+		signing, err = loadEvidenceSigner()
+		if err != nil {
+			return err
+		}
 		proxySecret, err = secretSetting("OMNITRIX_PROXY_SECRET")
 		if err != nil {
 			return err
@@ -192,7 +197,7 @@ func run() error {
 	if err := (store{pool}).validateRole(connectCtx); err != nil {
 		return err
 	}
-	s := server{repositoryRules: rules, db: store{pool}, config: cfg, proxySecret: proxySecret, integrationHTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect}}
+	s := server{repositoryRules: rules, db: store{pool}, config: cfg, proxySecret: proxySecret, evidenceSigner: signing, integrationHTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect}}
 	if dir := os.Getenv("OMNITRIX_EVENT_ARCHIVE_DIR"); dir != "" {
 		root, err := os.OpenRoot(dir)
 		if err != nil {

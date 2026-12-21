@@ -3,7 +3,7 @@ import { testCaseTasks } from "./case-tasks.mjs";
 import { setTimeout } from "node:timers/promises";
 
 export async function testAliasSuggestions({ page, url, tenant, otherTenant, otherToken,
-  secret, providerTenant, suggestionCollectors, sendEndpoint }) {
+  secret, providerTenant, suggestionCollectors, sendEndpoint, evidenceVerification }) {
   const setup = "/setup/alias-suggestions";
   const [identityA, identityB, deviceA, deviceB, identityC] = suggestionCollectors;
   const observedActor = "observed-alias@example.test";
@@ -385,6 +385,6 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   await page.getByText(/matched a detection sequence linked to this case/).waitFor();
   await page.getByRole("button", { name: "reopened-live-identity-start", exact: true }).waitFor();
 
-  await testCaseTasks({ page, api, url, tenant, otherTenant, caseID, secret });
+  await testCaseTasks({ page, api, url, tenant, otherTenant, caseID, secret, evidenceVerification });
   console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, durable rejection, audited reopening, impact preview gains and losses, approval-gated dry runs, rollback, and retained case evidence");
 }

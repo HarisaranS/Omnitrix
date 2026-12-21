@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -28,8 +28,9 @@ const database = process.env.OMNITRIX_TEST_DATABASE;
 const binary = process.env.OMNITRIX_BINARY;
 const cloudTrailBinary = process.env.OMNITRIX_CLOUDTRAIL_BINARY;
 const mispBinary = process.env.OMNITRIX_MISP_BINARY;
-assert(database && binary && cloudTrailBinary && mispBinary,
-  "Set OMNITRIX_TEST_DATABASE, OMNITRIX_BINARY, OMNITRIX_CLOUDTRAIL_BINARY and OMNITRIX_MISP_BINARY.");
+const verifierBinary = process.env.OMNITRIX_EVIDENCE_VERIFIER_BINARY;
+assert(database && binary && cloudTrailBinary && mispBinary && verifierBinary,
+  "Set OMNITRIX_TEST_DATABASE, OMNITRIX_BINARY, OMNITRIX_CLOUDTRAIL_BINARY, OMNITRIX_MISP_BINARY, and OMNITRIX_EVIDENCE_VERIFIER_BINARY.");
 
 const temp = await mkdtemp(join(tmpdir(), "omnitrix-browser-"));
 const suffix = randomBytes(6).toString("hex");
@@ -50,6 +51,14 @@ const config = join(temp, "config.json");
 
 let browser, app;
 try {
+  const signing = generateKeyPairSync("ed25519");
+  const signingKeyFile = join(temp, "evidence-signing.pem");
+  const publicKey = join(temp, "evidence-public.pem");
+  const untrustedKey = join(temp, "untrusted-public.pem");
+  await writeFile(signingKeyFile, signing.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  await writeFile(publicKey, signing.publicKey.export({ type: "spki", format: "pem" }));
+  await writeFile(untrustedKey, generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }));
+  const evidenceVerification = { issuer: "browser.omnitrix.test", publicKey, untrustedKey, binary: resolve(verifierBinary), temp };
   await writeFile(config, JSON.stringify({
     tenants: [tenant, otherTenant],
     collectors: [
@@ -100,7 +109,8 @@ try {
   app = spawn(resolve(binary), [], {
     cwd: resolve(".."),
     env: { ...process.env, DATABASE_URL: database, OMNITRIX_CONFIG: config,
-      OMNITRIX_LISTEN: listen, OMNITRIX_PROXY_SECRET: secret },
+      OMNITRIX_LISTEN: listen, OMNITRIX_PROXY_SECRET: secret,
+      OMNITRIX_EVIDENCE_ISSUER: evidenceVerification.issuer, OMNITRIX_EVIDENCE_SIGNING_KEY_FILE: signingKeyFile },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const readyBy = Date.now() + 10000;
@@ -488,7 +498,7 @@ try {
     otherToken: otherBrowserToken, defenderToken, secondDefenderToken, sendEndpoint, providerTenant });
   await verifyWorkspaceAliasEdits(workspaceAliases);
   await testAliasSuggestions({ page, url, tenant, otherTenant, otherToken: otherBrowserToken,
-    secret, providerTenant, suggestionCollectors, sendEndpoint });
+    secret, providerTenant, suggestionCollectors, sendEndpoint, evidenceVerification });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

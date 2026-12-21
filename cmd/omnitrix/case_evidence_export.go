@@ -3,17 +3,16 @@ package main
 import (
 	"archive/zip"
 	"context"
-	"crypto/sha256"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
-	"time"
+
+	"github.com/HarisaranS/Omnitrix/internal/evidencebundle"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -36,43 +35,57 @@ type exportCustodyEntry struct {
 	ArtifactID string `json:"artifact_id"`
 }
 
+type evidenceSigner struct {
+	issuer string
+	keyID  string
+	key    ed25519.PrivateKey
+}
+
+func loadEvidenceSigner() (*evidenceSigner, error) {
+	issuer := os.Getenv("OMNITRIX_EVIDENCE_ISSUER")
+	path := os.Getenv("OMNITRIX_EVIDENCE_SIGNING_KEY_FILE")
+	if issuer == "" && path == "" {
+		return nil, nil
+	}
+	if !identifier.MatchString(issuer) || path == "" {
+		return nil, errors.New("configure a valid OMNITRIX_EVIDENCE_ISSUER and OMNITRIX_EVIDENCE_SIGNING_KEY_FILE")
+	}
+	key, err := evidencebundle.ReadPrivateKey(path)
+	if err != nil {
+		return nil, errors.New("cannot load the Ed25519 evidence signing key from OMNITRIX_EVIDENCE_SIGNING_KEY_FILE")
+	}
+	keyID, err := evidencebundle.KeyID(key.Public().(ed25519.PublicKey))
+	if err != nil {
+		return nil, err
+	}
+	return &evidenceSigner{issuer: issuer, keyID: keyID, key: key}, nil
+}
+
 type evidenceExportManifest struct {
-	Version         int              `json:"version"`
-	ID              string           `json:"export_id"`
-	Tenant          string           `json:"workspace"`
-	CaseID          string           `json:"case_id"`
-	CaseStatus      string           `json:"case_status"`
-	Actor           string           `json:"exported_by"`
-	SnapshotAt      time.Time        `json:"snapshot_at"`
-	ClosurePath     string           `json:"closure_report"`
-	ClosureRevision int              `json:"closure_revision"`
-	CustodyPath     string           `json:"custody_history"`
-	ChecksumsPath   string           `json:"checksums"`
-	Artifacts       []exportArtifact `json:"artifacts"`
+	evidencebundle.Manifest
+	Artifacts []exportArtifact `json:"artifacts"`
 }
 
 func artifactExportPath(id string) string {
 	return "artifacts/" + id + ".bin"
 }
 
-func exportJSON(zipFile *zip.Writer, checksums *strings.Builder, name string, data any) error {
+func writeEvidenceEntry(zipFile *zip.Writer, name string, data []byte) error {
 	entry, err := zipFile.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
 	if err != nil {
 		return err
 	}
-	hash := sha256.New()
-	encoder := json.NewEncoder(io.MultiWriter(entry, hash))
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(data); err != nil {
-		return err
-	}
-	fmt.Fprintf(checksums, "%x  %s\n", hash.Sum(nil), name)
-	return nil
+	_, err = entry.Write(data)
+	return err
 }
 
 func (s server) exportCaseEvidence(w http.ResponseWriter, r *http.Request, p session) {
 	if r.Method != http.MethodGet || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		problem(w, http.StatusForbidden, "Open the evidence export from the workspace.")
+		return
+	}
+	if s.evidenceSigner == nil {
+		problem(w, http.StatusServiceUnavailable, "Signed evidence exports require a configured deployment signing key.")
 		return
 	}
 	select {
@@ -92,8 +105,11 @@ func (s server) exportCaseEvidence(w http.ResponseWriter, r *http.Request, p ses
 
 	ctx := r.Context()
 	manifest := evidenceExportManifest{
-		Version: 1, Tenant: p.Tenant, CaseID: r.PathValue("id"), Actor: p.actor(),
-		ClosurePath: "closure-report.json", CustodyPath: "custody.json", ChecksumsPath: "SHA256SUMS",
+		Manifest: evidencebundle.Manifest{
+			Version: evidencebundle.Version, Tenant: p.Tenant, CaseID: r.PathValue("id"), Actor: p.actor(),
+			Issuer: s.evidenceSigner.issuer, KeyID: s.evidenceSigner.keyID,
+			ClosurePath: evidencebundle.ClosurePath, CustodyPath: evidencebundle.CustodyPath, ChecksumsPath: evidencebundle.ChecksumsPath,
+		},
 		Artifacts: []exportArtifact{},
 	}
 	var integrityFailed bool
@@ -118,7 +134,6 @@ func (s server) exportCaseEvidence(w http.ResponseWriter, r *http.Request, p ses
 		}
 
 		zipFile := zip.NewWriter(file)
-		var checksums strings.Builder
 		for _, item := range artifacts {
 			var payload []byte
 			if err := tx.QueryRow(ctx, `SELECT payload FROM omnitrix.case_artifacts
@@ -134,14 +149,10 @@ func (s server) exportCaseEvidence(w http.ResponseWriter, r *http.Request, p ses
 				})
 			}
 			entryPath := artifactExportPath(item.ID)
-			entry, err := zipFile.CreateHeader(&zip.FileHeader{Name: entryPath, Method: zip.Store})
-			if err != nil {
+			if err := writeEvidenceEntry(zipFile, entryPath, payload); err != nil {
 				return err
 			}
-			if _, err := entry.Write(payload); err != nil {
-				return err
-			}
-			fmt.Fprintf(&checksums, "%s  %s\n", actual, entryPath)
+			manifest.Members = append(manifest.Members, evidencebundle.Member{Path: entryPath, SHA256: actual, Bytes: int64(len(payload))})
 			manifest.Artifacts = append(manifest.Artifacts, exportArtifact{caseArtifact: item, Path: entryPath})
 		}
 
@@ -149,19 +160,33 @@ func (s server) exportCaseEvidence(w http.ResponseWriter, r *http.Request, p ses
 			name string
 			data any
 		}{
-			{"manifest.json", manifest},
 			{manifest.ClosurePath, closure},
 			{manifest.CustodyPath, custody},
 		} {
-			if err := exportJSON(zipFile, &checksums, entry.name, entry.data); err != nil {
+			data, err := json.MarshalIndent(entry.data, "", "  ")
+			if err != nil {
 				return err
 			}
+			data = append(data, '\n')
+			if err := writeEvidenceEntry(zipFile, entry.name, data); err != nil {
+				return err
+			}
+			manifest.Members = append(manifest.Members, evidencebundle.Member{
+				Path: entry.name, SHA256: evidencebundle.Digest(data), Bytes: int64(len(data)),
+			})
 		}
-		checksumFile, err := zipFile.CreateHeader(&zip.FileHeader{Name: manifest.ChecksumsPath, Method: zip.Store})
+		signed, err := json.MarshalIndent(manifest, "", "  ")
 		if err != nil {
 			return err
 		}
-		if _, err := io.WriteString(checksumFile, checksums.String()); err != nil {
+		signed = append(signed, '\n')
+		if err := writeEvidenceEntry(zipFile, evidencebundle.ManifestPath, signed); err != nil {
+			return err
+		}
+		if err := writeEvidenceEntry(zipFile, evidencebundle.SignaturePath, ed25519.Sign(s.evidenceSigner.key, signed)); err != nil {
+			return err
+		}
+		if err := writeEvidenceEntry(zipFile, evidencebundle.ChecksumsPath, []byte(evidencebundle.Checksums(signed, manifest.Members))); err != nil {
 			return err
 		}
 		if err := zipFile.Close(); err != nil {
@@ -176,6 +201,7 @@ func (s server) exportCaseEvidence(w http.ResponseWriter, r *http.Request, p ses
 		}
 		return auditRead(ctx, tx, p, "case.evidence_export_released", manifest.CaseID, map[string]any{
 			"export_id": manifest.ID, "closure_revision": closure.Revision, "artifact_count": len(manifest.Artifacts),
+			"issuer": manifest.Issuer, "signing_key_id": manifest.KeyID, "manifest_sha256": evidencebundle.Digest(signed),
 		})
 	})
 	switch {

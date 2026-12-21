@@ -25,6 +25,7 @@ type server struct {
 	identity        *identityGateway
 	integrationHTTP *http.Client
 	archive         *eventArchive
+	evidenceSigner  *evidenceSigner
 }
 
 type session struct {

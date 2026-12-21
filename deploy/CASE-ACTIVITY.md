@@ -34,4 +34,23 @@ From **Closure reports**, select **Download case evidence ZIP**. The bundle cont
 
 The server checks every file against its stored SHA-256 before releasing any bytes, and records the export in case and artifact custody history. ZIPs are staged with owner-only permissions in the server temp directory and removed after the request. The enclosed history describes the snapshot before that release. A file that fails validation blocks the entire bundle and generates an integrity audit entry. Case, alert, and event read scopes are required. The export supports up to 10,000 custody entries and reports an error if history exceeds that limit.
 
-Verify extracted entries from the bundle directory with `sha256sum -c SHA256SUMS`. The checksum file covers the manifest, closure report, custody history, and payloads. It provides integrity checking for the extracted content. The server audit record identifies when the bundle was released.
+### Signing configuration and offline verification
+
+New exports use an Ed25519 signature over the exact `manifest.json` bytes. The manifest records the deployment issuer, a signing key fingerprint, the authenticated export actor, and the SHA-256 digest and byte count of every payload and report. The server records the issuer, key fingerprint and manifest digest with the export audit entry.
+
+Set `OMNITRIX_EVIDENCE_ISSUER` to a stable deployment identifier and `OMNITRIX_EVIDENCE_SIGNING_KEY_FILE` to an owner-only Ed25519 PKCS #8 PEM file readable by the API process. Mount the file read-only on each API node using the same issuer and key. Provision keys outside the repository and keep the private key on the issuing deployment. For a deployment that uses OpenSSL:
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -out evidence-signing.pem
+openssl pkey -in evidence-signing.pem -pubout -out evidence-public.pem
+```
+
+For the production Compose profile, pass those settings through a site-specific override and mount the private key into the API services. Workers do not need the key. Signed export availability requires both settings. Give auditors the public PEM and expected issuer over a trusted channel independent of the ZIP. Retain trusted public keys for earlier bundles when rotating keys.
+
+```sh
+go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
+./omnitrix-verify-evidence --public-key evidence-public.pem --issuer soc.example.com omnitrix-case.zip
+```
+
+The offline tool verifies the signature and every member without extracting files. Success prints authenticated manifest metadata. Failure exits nonzero for a signature, issuer, inventory, or checksum mismatch. It expects a version 2 signed export. Earlier unsigned exports require a new export for signed verification. `SHA256SUMS` also supports `sha256sum -c SHA256SUMS` after extraction. The signature attests to the issuing deployment and its recorded export actor.

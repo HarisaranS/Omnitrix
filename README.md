@@ -68,9 +68,14 @@ Use a disposable PostgreSQL database with the migration applied and `OMNITRIX_TE
 go test -race -count=1 ./...
 go build -trimpath -o omnitrix ./cmd/omnitrix
 go build -trimpath -o /tmp/omnitrix-cloudtrail ./cmd/cloudtrail-connector
+go build -trimpath -o /tmp/omnitrix-misp ./cmd/misp-connector
+go build -trimpath -o /tmp/omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
+npm --prefix web run build
 cd web
 npx playwright install chromium
-OMNITRIX_BINARY=../omnitrix OMNITRIX_CLOUDTRAIL_BINARY=/tmp/omnitrix-cloudtrail npm run test:e2e
+OMNITRIX_BINARY=../omnitrix OMNITRIX_CLOUDTRAIL_BINARY=/tmp/omnitrix-cloudtrail \
+  OMNITRIX_MISP_BINARY=/tmp/omnitrix-misp OMNITRIX_EVIDENCE_VERIFIER_BINARY=/tmp/omnitrix-verify-evidence \
+  npm run test:e2e
 ```
 
 The browser test supplies synthetic gateway headers and checks the built UI with the actual API and worker. The CloudTrail flow uses OpenSSL to generate a local HTTPS certificate and a fixture in place of AWS CLI. Set `OMNITRIX_CHROME` to use an installed Chromium executable.
