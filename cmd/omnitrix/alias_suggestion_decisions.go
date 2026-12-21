@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -68,11 +69,14 @@ type aliasSuggestionDecision struct {
 	EntityID    *string             `json:"entity_id,omitempty"`
 	RejectionID *string             `json:"rejection_id,omitempty"`
 	CanReopen   bool                `json:"can_reopen"`
+	ApprovalID  *string             `json:"approval_id,omitempty"`
+	CanRollback bool                `json:"can_rollback"`
 }
 
 var (
 	errAliasRejected = errors.New("alias suggestion already rejected")
 	errAliasReopened = errors.New("alias rejection already reopened")
+	errAliasRollback = errors.New("alias approval cannot be rolled back")
 )
 
 const activeAliasRejection = `d.decision='rejected' AND NOT EXISTS (
@@ -80,18 +84,13 @@ const activeAliasRejection = `d.decision='rejected' AND NOT EXISTS (
 	WHERE reopened.tenant=d.tenant AND reopened.rejection_id=d.id AND reopened.decision='reopened'
 )`
 
+const availableAliasRollback = `d.decision='approved' AND d.applied_revision IS NOT NULL AND e.revision=d.applied_revision
+	AND NOT EXISTS (SELECT FROM omnitrix.alias_suggestion_decisions rolled
+		WHERE rolled.tenant=d.tenant AND rolled.approval_id=d.id AND rolled.decision='rolled_back')`
+
 func validDecisionReason(reason string) bool {
 	return reason != "" && utf8.RuneCountInString(reason) <= 500 &&
 		!strings.ContainsFunc(reason, func(r rune) bool { return unicode.IsControl(r) && r != '\n' })
-}
-
-func writeAliasDecision(ctx context.Context, tx pgx.Tx, p session, decision string, pair aliasPair,
-	evidence [2]aliasObservation, reason, entityID *string) (string, error) {
-	var id string
-	err := tx.QueryRow(ctx, `INSERT INTO omnitrix.alias_suggestion_decisions (tenant,actor,decision,pair,evidence,reason,entity_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id::text`,
-		p.Tenant, p.actor(), decision, pair, evidence, reason, entityID).Scan(&id)
-	return id, err
 }
 
 func aliasRejected(ctx context.Context, tx pgx.Tx, tenant string, pair aliasPair) (bool, error) {
@@ -156,7 +155,9 @@ func (s server) rejectAliasSuggestion(w http.ResponseWriter, r *http.Request, p 
 		if _, ok := newSuggestionAssignments(s.config.entities[p.Tenant], items).target(pair[0], pair[1]); !ok {
 			return errWorkspaceAliasConflict
 		}
-		decisionID, err = writeAliasDecision(ctx, tx, p, "rejected", pair, evidence, &input.Reason, nil)
+		err = tx.QueryRow(ctx, `INSERT INTO omnitrix.alias_suggestion_decisions (tenant,actor,decision,pair,evidence,reason)
+			VALUES ($1,$2,'rejected',$3,$4,$5) RETURNING id::text`,
+			p.Tenant, p.actor(), pair, evidence, input.Reason).Scan(&decisionID)
 		if err != nil {
 			return err
 		}
@@ -221,10 +222,79 @@ func (s server) reopenAliasSuggestion(w http.ResponseWriter, r *http.Request, p 
 	reply(w, http.StatusCreated, map[string]string{"id": decisionID})
 }
 
+func (s server) rollbackAliasApproval(w http.ResponseWriter, r *http.Request, p session) {
+	var input struct {
+		Reason string `json:"reason"`
+	}
+	if !readJSON(w, r, 4096, &input) {
+		return
+	}
+	input.Reason = strings.TrimSpace(input.Reason)
+	if !validDecisionReason(input.Reason) {
+		problem(w, http.StatusBadRequest, "Enter a rollback reason of 1–500 characters.")
+		return
+	}
+	ctx := r.Context()
+	approvalID := r.PathValue("id")
+	var decisionID string
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		if err := lockSetup(ctx, tx, p.Tenant); err != nil {
+			return err
+		}
+		var entity workspaceEntity
+		var added []entityAlias
+		var available bool
+		err := tx.QueryRow(ctx, `SELECT d.entity_id,coalesce(e.revision::text,''),e.aliases,d.added_aliases,
+			coalesce((`+availableAliasRollback+`),false)
+			FROM omnitrix.alias_suggestion_decisions d
+			LEFT JOIN omnitrix.workspace_entities e ON (e.tenant,e.id)=(d.tenant,d.entity_id)
+			WHERE d.tenant=$1 AND d.id=$2 AND d.decision='approved'`, p.Tenant, approvalID).
+			Scan(&entity.ID, &entity.Revision, &entity.Aliases, &added, &available)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return errAliasRollback
+		}
+		previousRevision := entity.Revision
+		previousCount := len(entity.Aliases)
+		entity.Aliases = slices.DeleteFunc(entity.Aliases, func(alias entityAlias) bool { return slices.Contains(added, alias) })
+		if previousCount-len(entity.Aliases) != len(added) || len(entity.Aliases) == 1 {
+			return errAliasRollback
+		}
+		if err := s.saveWorkspaceEntity(ctx, tx, p, &entity, len(entity.Aliases) == 0); err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO omnitrix.alias_suggestion_decisions
+			(tenant,actor,decision,pair,evidence,reason,entity_id,approval_id)
+			SELECT tenant,$3,'rolled_back',pair,evidence,$4,entity_id,id
+			FROM omnitrix.alias_suggestion_decisions WHERE tenant=$1 AND id=$2
+			RETURNING id::text`, p.Tenant, approvalID, p.actor(), input.Reason).Scan(&decisionID)
+		if err != nil {
+			return err
+		}
+		details := map[string]any{
+			"approval_id": approvalID, "entity_id": entity.ID, "reason": input.Reason,
+			"previous_revision": previousRevision, "removed_alias_count": len(added),
+		}
+		if len(entity.Aliases) > 0 {
+			details["revision"] = entity.Revision
+		}
+		return auditRead(ctx, tx, p, "entity.alias_suggestion_rolled_back", decisionID, details)
+	})
+	if err != nil {
+		aliasDecisionError(w, err)
+		return
+	}
+	reply(w, http.StatusCreated, map[string]string{"id": decisionID})
+}
+
 func aliasDecisionError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errAliasEvidence):
 		problem(w, http.StatusConflict, "The observations are unavailable or no longer support this suggestion. Refresh suggestions.")
+	case errors.Is(err, errAliasRollback):
+		problem(w, http.StatusConflict, "This approval cannot be rolled back. The entity changed, the original change is unavailable, or the approval was already rolled back.")
 	case errors.Is(err, errAliasReopened):
 		problem(w, http.StatusConflict, "This rejection was already reopened. Refresh decision history.")
 	case errors.Is(err, errAliasRejected):
@@ -250,10 +320,12 @@ func (s server) listAliasSuggestionHistory(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT d.id::text,d.created_at,d.actor,d.decision,d.evidence,d.reason,d.entity_id,d.rejection_id::text,
-			(`+activeAliasRejection+`) FROM omnitrix.alias_suggestion_decisions d WHERE d.tenant=$1
-			AND ($2='' OR (created_at,id)<(SELECT created_at,id FROM omnitrix.alias_suggestion_decisions
+			(`+activeAliasRejection+`),d.approval_id::text,coalesce((`+availableAliasRollback+`),false)
+			FROM omnitrix.alias_suggestion_decisions d LEFT JOIN omnitrix.workspace_entities e
+			ON (e.tenant,e.id)=(d.tenant,d.entity_id) WHERE d.tenant=$1
+			AND ($2='' OR (d.created_at,d.id)<(SELECT created_at,id FROM omnitrix.alias_suggestion_decisions
 				WHERE tenant=$1 AND id=nullif($2,'')::uuid))
-			ORDER BY created_at DESC,id DESC LIMIT $3`, p.Tenant, before, pageSize+1)
+			ORDER BY d.created_at DESC,d.id DESC LIMIT $3`, p.Tenant, before, pageSize+1)
 		if err != nil {
 			return err
 		}

@@ -4,7 +4,7 @@ import { setTimeout } from "node:timers/promises";
 export async function testAliasSuggestions({ page, url, tenant, otherTenant, otherToken,
   secret, providerTenant, suggestionCollectors, sendEndpoint }) {
   const setup = "/setup/alias-suggestions";
-  const [identityA, identityB, deviceA, deviceB] = suggestionCollectors;
+  const [identityA, identityB, deviceA, deviceB, identityC] = suggestionCollectors;
   const observedActor = "observed-alias@example.test";
   const observedDevice = "observed-alias-device";
   const rejectedActor = "rejected-alias@example.test";
@@ -281,5 +281,76 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   const rejectedAudits = (await (await api("/compliance/reports", { framework: "iso27001", days: 1 })).json())
     .sections.flatMap((section) => section.evidence).filter((item) => item.label === "entity.alias_suggestion_rejected");
   assert.equal(rejectedAudits.length, 2);
-  console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, durable rejection, audited reopening, approval-gated dry runs, alert and case links");
+  const approval = historyItems.find((item) => item.decision === "approved" && item.entity_id === "reopened-identity");
+  const rollbackPath = setup + "/history/" + approval.id + "/rollback";
+  const rollbackReason = "The identity mapping was approved in error.";
+  assert.equal(approval.can_rollback, true);
+  assert.equal((await api(rollbackPath, { reason: " " })).status, 400);
+  assert.equal((await api(rollbackPath, { reason: rollbackReason }, "browser-reviewer")).status, 403);
+  assert.equal((await api(rollbackPath, { reason: rollbackReason }, "foreign-only", otherTenant)).status, 404);
+
+  const alertDetail = await api("/alerts/" + newAlerts[0].id);
+  assert.equal(alertDetail.status, 200);
+  const { case_id: caseID } = await alertDetail.json();
+  assert(caseID);
+
+  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await page.getByRole("button", { name: "Entity aliases", exact: true }).click();
+  await page.getByText("Review alias suggestions", { exact: true }).click();
+  await page.getByText("Alias decision history", { exact: true }).click();
+  const approvalRow = history.getByText("Approved · " + rejectedActor, { exact: true }).locator("..");
+  await approvalRow.getByRole("button", { name: "Roll back alias approval", exact: true }).click();
+  assert(await approvalRow.getByRole("button", { name: "Confirm rollback", exact: true }).isDisabled());
+  await approvalRow.getByLabel("Rollback reason", { exact: true }).fill(rollbackReason);
+  await approvalRow.getByRole("button", { name: "Confirm rollback", exact: true }).click();
+  await history.getByText(rollbackReason, { exact: true }).waitFor();
+  await approvalRow.getByRole("button", { name: "Roll back alias approval", exact: true }).waitFor({ state: "hidden" });
+  assert.equal((await api(rollbackPath, { reason: rollbackReason })).status, 409);
+
+  const rolledPreview = await api(identityPath + "/dry-run", { hours: 1 });
+  assert.equal(rolledPreview.status, 200);
+  const rolledRun = await rolledPreview.json();
+  assert.equal(rolledRun.matched, 2);
+  assert.deepEqual(rolledRun.examples.map(({ source_event_id }) => source_event_id).sort(),
+    ["suggest-identity-trigger", "suggest-live-identity-trigger"]);
+
+  await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "case", id: caseID }));
+  await page.getByText("Activity timeline", { exact: true }).click();
+  const persistedLink = page.getByRole("region", { name: "Case activity timeline", exact: true })
+    .getByRole("link", { name: "reopened-live-identity-start", exact: true });
+  await persistedLink.click();
+  await page.getByRole("heading", { name: "reopened-live-identity-start", exact: true }).waitFor();
+
+  // An approval extending an existing entity only owns the alias it adds.
+  const baseApproval = historyItems.find((item) => item.decision === "approved" && item.entity_id === "observed-identity");
+  await identity(identityC.token, "extend-existing-identity", 1600, 2);
+  const current = await api(setup);
+  const extension = (await current.json()).items.find((item) => item.entity_id === "observed-identity");
+  assert(extension);
+  const extended = await api(setup + "/approve", { entity_id: extension.entity_id, revision: extension.revision,
+    evidence: extension.evidence.map(({ event_id, alias }) => ({ event_id, alias })) });
+  assert.equal(extended.status, 200);
+  assert.equal((await extended.json()).aliases.length, 3);
+  assert.equal((await api(setup + "/history/" + baseApproval.id + "/rollback", { reason: "Stale attempt" })).status, 409);
+  const extendedHistory = (await (await api(setup + "/history")).json()).items;
+  const extendedApproval = extendedHistory.find((item) => item.decision === "approved" &&
+    item.entity_id === "observed-identity" && item.id !== baseApproval.id);
+  const undoExtension = await api(setup + "/history/" + extendedApproval.id + "/rollback", { reason: "Revert test extension" });
+  assert.equal(undoExtension.status, 201);
+  const entityList = (await (await api("/setup/aliases")).json()).items;
+  assert(!entityList.some((item) => item.id === "reopened-identity"));
+  assert.deepEqual(entityList.find((item) => item.id === "observed-identity").aliases.map(({ source }) => source).sort(),
+    [identityA.source, identityB.source].sort());
+
+  const rollbackHistory = (await (await api(setup + "/history")).json()).items.filter((item) => item.decision === "rolled_back");
+  assert.equal(rollbackHistory.length, 2);
+  const rolledBack = rollbackHistory.find((item) => item.approval_id === approval.id);
+  assert.equal(rolledBack.reason, rollbackReason);
+  assert.equal(rolledBack.actor, "user:browser-analyst");
+  assert.deepEqual(rolledBack.evidence, approval.evidence);
+  const rollbackReport = await api("/compliance/reports", { framework: "iso27001", days: 1 });
+  const rollbackAudits = (await rollbackReport.json()).sections.flatMap((section) => section.evidence)
+    .filter((item) => item.label === "entity.alias_suggestion_rolled_back");
+  assert.equal(rollbackAudits.length, 2);
+  console.log("Alias suggestions passed: observed identity and device pairs, tenant isolation, evidence validation, durable rejection, audited reopening, approval-gated dry runs, rollback, and retained case evidence");
 }

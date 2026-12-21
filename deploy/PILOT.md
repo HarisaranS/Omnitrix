@@ -4,7 +4,7 @@ The pilot supports Microsoft Entra sign-in logs, a single OIDC issuer for analys
 
 ## Database and binaries
 
-Create the archive role with its own credentials and no memberships. Use an administrator to apply the migrations. Apply the migrations in order from the first version your database is missing. Apply migrations through [032_reopen_alias_suggestions.sql](../db/032_reopen_alias_suggestions.sql) before starting the current application. See the [CloudTrail setup](CLOUDTRAIL.md) to add AWS management events to the pilot.
+Create the archive role with its own credentials and no memberships. Use an administrator to apply the migrations. Apply the migrations in order from the first version your database is missing. Apply migrations through [033_rollback_alias_approvals.sql](../db/033_rollback_alias_approvals.sql) before starting the current application. See the [CloudTrail setup](CLOUDTRAIL.md) to add AWS management events to the pilot.
 
 ```sql
 CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;

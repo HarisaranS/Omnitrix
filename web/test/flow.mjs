@@ -43,7 +43,7 @@ const secret = randomBytes(32).toString("hex");
 const secondDefenderToken = randomBytes(32).toString("hex");
 const foreignDefenderToken = randomBytes(32).toString("hex");
 const providerTenant = "7ae06694-2d9f-4e85-9a77-56306ac1111d";
-const suggestionCollectors = ["suggest-identity-a", "suggest-identity-b", "suggest-device-a", "suggest-device-b"].map((source) => ({
+const suggestionCollectors = ["suggest-identity-a", "suggest-identity-b", "suggest-device-a", "suggest-device-b", "suggest-identity-c"].map((source) => ({
   source, token: randomBytes(32).toString("hex"),
 }));
 const config = join(temp, "config.json");

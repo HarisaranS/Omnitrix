@@ -502,7 +502,7 @@ function AliasSuggestions({ path, tenant, refresh, applied }: {
     <summary>Review alias suggestions</summary>
     {open && <>
       <AliasSuggestionList path={path} tenant={tenant} refresh={refresh} applied={applied} />
-      <AliasSuggestionHistory path={path + "/history"} tenant={tenant} refresh={refresh} reopened={applied} />
+      <AliasSuggestionHistory path={path + "/history"} tenant={tenant} refresh={refresh} changed={applied} />
     </>}
   </details>;
 }
@@ -588,24 +588,24 @@ function AliasSuggestionReview({ path, suggestion, cancel, decided }: {
 }
 
 type AliasDecision = {
-  id: string; created_at: string; actor: string; decision: "approved" | "rejected" | "reopened";
-  evidence: [AliasObservation, AliasObservation]; reason?: string; entity_id?: string; rejection_id?: string; can_reopen: boolean;
+  id: string; created_at: string; actor: string; decision: "approved" | "rejected" | "reopened" | "rolled_back";
+  evidence: [AliasObservation, AliasObservation]; reason?: string; entity_id?: string; can_reopen: boolean; can_rollback: boolean;
 };
 
-const aliasDecisionLabels = { approved: "Approved", rejected: "Rejected", reopened: "Reopened" };
+const aliasDecisionLabels = { approved: "Approved", rejected: "Rejected", reopened: "Reopened", rolled_back: "Rolled back" };
 
-function AliasSuggestionHistory({ path, tenant, refresh, reopened }: {
-  path: string; tenant: string; refresh: number; reopened: (status: string) => void;
+function AliasSuggestionHistory({ path, tenant, refresh, changed }: {
+  path: string; tenant: string; refresh: number; changed: (status: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Alias decision history</summary>
-    {open && <AliasDecisionPage path={path} tenant={tenant} refresh={refresh} reopened={reopened} />}
+    {open && <AliasDecisionPage path={path} tenant={tenant} refresh={refresh} changed={changed} />}
   </details>;
 }
 
-function AliasDecisionPage({ path, tenant, refresh, reopened }: {
-  path: string; tenant: string; refresh: number; reopened: (status: string) => void;
+function AliasDecisionPage({ path, tenant, refresh, changed }: {
+  path: string; tenant: string; refresh: number; changed: (status: string) => void;
 }) {
   const [cursor, setCursor] = useState("");
   const { data, error } = useRecord<{ items: AliasDecision[]; next?: string }>(
@@ -623,10 +623,11 @@ function AliasDecisionPage({ path, tenant, refresh, reopened }: {
         {item.entity_id && <span>Entity {item.entity_id}</span>}
         {item.reason && <p>{item.reason}</p>}
         <AliasObservationLinks evidence={item.evidence} tenant={tenant} />
-        {item.can_reopen && <AliasReopenForm path={path + "/" + item.id + "/reopen"} reopened={() => {
-          setCursor("");
-          reopened("Alias suggestion reopened for review.");
-        }} />}
+        {item.can_reopen && <AliasHistoryAction path={path + "/" + item.id + "/reopen"} action="reopen"
+          saved={() => { setCursor(""); changed("Alias suggestion reopened for review."); }} />}
+        {item.can_rollback && <AliasHistoryAction path={path + "/" + item.id + "/rollback"} action="rollback"
+          saved={() => { setCursor(""); changed("Alias approval rolled back."); }} />}
+        {item.decision === "approved" && !item.can_rollback && <span>Rollback unavailable for this approval</span>}
       </li>)}
     </ul> : null}
     {cursor && <button onClick={() => setCursor("")}>Newest decisions</button>}
@@ -634,7 +635,9 @@ function AliasDecisionPage({ path, tenant, refresh, reopened }: {
   </section>;
 }
 
-function AliasReopenForm({ path, reopened }: { path: string; reopened: () => void }) {
+function AliasHistoryAction({ path, action, saved }: {
+  path: string; action: "reopen" | "rollback"; saved: () => void;
+}) {
   const [editing, setEditing] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -646,19 +649,22 @@ function AliasReopenForm({ path, reopened }: { path: string; reopened: () => voi
     try {
       await api(path, { method: "POST", body: JSON.stringify({ reason: reason.trim() }) });
       setEditing(false);
-      reopened();
+      saved();
     } catch (error) {
       setError(message(error));
     } finally {
       setBusy(false);
     }
   }
-  if (!editing) return <button onClick={() => setEditing(true)}>Reopen alias suggestion</button>;
+  const undo = action === "rollback";
+  if (!editing) return <button onClick={() => setEditing(true)}>
+    {undo ? "Roll back alias approval" : "Reopen alias suggestion"}
+  </button>;
   return <form className="notice search-form" onSubmit={submit}>
-    <label>Reopening reason<textarea value={reason} required maxLength={500}
+    <label>{undo ? "Rollback reason" : "Reopening reason"}<textarea value={reason} required maxLength={500}
       onChange={(event) => setReason(event.target.value)} /></label>
-    <button disabled={busy || !reason.trim()}>Confirm reopening</button>
-    <button type="button" disabled={busy} onClick={() => { setEditing(false); setReason(""); setError(""); }}>Cancel reopening</button>
+    <button disabled={busy || !reason.trim()}>{undo ? "Confirm rollback" : "Confirm reopening"}</button>
+    <button type="button" disabled={busy} onClick={() => { setEditing(false); setReason(""); setError(""); }}>{undo ? "Cancel rollback" : "Cancel reopening"}</button>
     {error && <p role="alert">{error}</p>}
   </form>;
 }

@@ -41,3 +41,9 @@ Apply [migration 031](../db/031_alias_suggestion_decisions.sql) to enable reject
 The history shows the reviewer, decision time, linked observations, and the rejection reason or approved entity. It records decisions made after migration 031. Earlier approvals remain in the audit log. History preserves observation identifiers and labels when the underlying event is no longer retained.
 
 Apply [migration 032](../db/032_reopen_alias_suggestions.sql) to reopen a rejected pair from **Alias decision history**. An administrator must provide a reason. The history keeps the original rejection and records a separate reopening decision linked to it. Reopened pairs can reappear when eligible observations are retained. They return to review, and rule dry runs use them only after an administrator approves the suggestion.
+
+Apply [migration 033](../db/033_rollback_alias_approvals.sql) to roll back an approval from **Alias decision history**. An administrator supplies a reason. Rollback removes the aliases added by that approval. A group created by the approval is removed if it has no aliases left. Approval and rollback remain linked in the audit history.
+
+Rollback requires the entity revision written by the approval. If someone edited the entity afterward, use the entity editor to review and remove the appropriate aliases without overwriting subsequent changes. Migration 033 enables rollback for earlier approvals where the audit record and current two-alias group prove that approval created the group. Earlier additions without a recorded alias delta require a manual edit. An eligible pair can return to review after rollback.
+
+Subsequent rule dry runs use the resulting mappings. Stored alert and case evidence keeps its original event links.

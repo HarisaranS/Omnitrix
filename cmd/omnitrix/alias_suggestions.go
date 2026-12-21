@@ -228,16 +228,22 @@ func (s server) approveAliasSuggestion(w http.ResponseWriter, r *http.Request, p
 		if !ok || (target.ID != "" && target.ID != input.EntityID) || target.Revision != input.Revision {
 			return errWorkspaceAliasConflict
 		}
-		applied = workspaceEntity{ID: input.EntityID, Revision: input.Revision, Aliases: target.Aliases}
+		applied = workspaceEntity{ID: input.EntityID, Revision: input.Revision, Aliases: slices.Clone(target.Aliases)}
+		added := make([]entityAlias, 0, 2)
 		for _, alias := range []entityAlias{first, second} {
 			if !slices.Contains(applied.Aliases, alias) {
 				applied.Aliases = append(applied.Aliases, alias)
+				added = append(added, alias)
 			}
 		}
 		if err := s.saveWorkspaceEntity(ctx, tx, p, &applied, false); err != nil {
 			return err
 		}
-		decisionID, err := writeAliasDecision(ctx, tx, p, "approved", pair, evidence, nil, &input.EntityID)
+		var decisionID string
+		err = tx.QueryRow(ctx, `INSERT INTO omnitrix.alias_suggestion_decisions
+			(tenant,actor,decision,pair,evidence,entity_id,applied_revision,added_aliases)
+			VALUES ($1,$2,'approved',$3,$4,$5,$6,$7) RETURNING id::text`,
+			p.Tenant, p.actor(), pair, evidence, applied.ID, applied.Revision, added).Scan(&decisionID)
 		if err != nil {
 			return err
 		}
