@@ -114,6 +114,9 @@ func (s server) exportCaseEvidence(w http.ResponseWriter, r *http.Request, p ses
 	}
 	var integrityFailed bool
 	err = s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		if err := s.evidenceSigner.lockActive(ctx, tx); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `SELECT status,gen_random_uuid()::text,transaction_timestamp()
 			FROM omnitrix.cases WHERE tenant=$1 AND id=$2`, p.Tenant, manifest.CaseID).
 			Scan(&manifest.CaseStatus, &manifest.ID, &manifest.SnapshotAt); err != nil {
@@ -205,6 +208,9 @@ func (s server) exportCaseEvidence(w http.ResponseWriter, r *http.Request, p ses
 		})
 	})
 	switch {
+	case errors.Is(err, errInactiveEvidenceKey):
+		problem(w, http.StatusServiceUnavailable, "This replica has a retired evidence signing key. Retry after the rollout.")
+		return
 	case errors.Is(err, errExportClosureRequired):
 		problem(w, http.StatusConflict, "File a closure report before exporting case evidence.")
 		return

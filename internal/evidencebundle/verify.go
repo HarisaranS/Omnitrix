@@ -71,6 +71,11 @@ func Verify(path string, key ed25519.PublicKey, issuer string) (Manifest, error)
 	if len(key) != ed25519.PublicKeySize || issuer == "" {
 		return empty, errors.New("a trusted Ed25519 public key and expected issuer are required")
 	}
+	return verify(path, issuer, func(string) ed25519.PublicKey { return key })
+}
+
+func verify(path, issuer string, resolve func(string) ed25519.PublicKey) (Manifest, error) {
+	var empty Manifest
 	file, err := os.Open(path)
 	if err != nil {
 		return empty, err
@@ -107,12 +112,16 @@ func Verify(path string, key ed25519.PublicKey, issuer string) (Manifest, error)
 	if err != nil {
 		return empty, err
 	}
-	if !ed25519.Verify(key, manifestBytes, signature) {
-		return empty, errors.New("manifest signature does not match the trusted public key")
-	}
 	var manifest Manifest
 	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
 		return empty, errors.New("signed manifest is invalid")
+	}
+	key := resolve(manifest.KeyID)
+	if key == nil {
+		return empty, errors.New("manifest key ID is absent from the trusted key bundle")
+	}
+	if !ed25519.Verify(key, manifestBytes, signature) {
+		return empty, errors.New("manifest signature does not match the trusted public key")
 	}
 	keyID, err := KeyID(key)
 	if err != nil {

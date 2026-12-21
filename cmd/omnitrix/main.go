@@ -216,6 +216,13 @@ func run() error {
 			return err
 		}
 	}
+	if mode != "worker" {
+		activationCtx, done := context.WithTimeout(ctx, 10*time.Second)
+		defer done()
+		if err := s.activateEvidenceSigner(activationCtx, os.Getenv("OMNITRIX_EVIDENCE_PREVIOUS_KEY_ID"), os.Getenv("OMNITRIX_EVIDENCE_ROTATION_REASON")); err != nil {
+			return fmt.Errorf("evidence signing key activation: %w", err)
+		}
+	}
 	var detectionWorkers sync.WaitGroup
 	if mode != "server" {
 		for offset := range workers {

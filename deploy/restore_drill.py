@@ -17,6 +17,8 @@ TABLES = {
     "collector_health": "tenant,source",
     "detection_versions": "tenant,rule_id,version",
     "cases": "tenant,id",
+    "evidence_signing_history": "issuer,key_id",
+    "evidence_signing_active": "issuer",
     "case_artifacts": "tenant,id",
     "case_closure_reports": "tenant,case_id,case_revision",
     "case_tasks": "tenant,case_id,id",
@@ -148,6 +150,11 @@ def main():
         AND has_column_privilege('omnitrix_app','omnitrix.alerts','triage_case_id','UPDATE')
         AND has_column_privilege('omnitrix_app','omnitrix.setup_collectors','ioc_synced_at','UPDATE')
         AND NOT has_table_privilege('omnitrix_archive','omnitrix.events','SELECT')
+        AND has_table_privilege('omnitrix_app','omnitrix.evidence_signing_history','SELECT')
+        AND has_table_privilege('omnitrix_app','omnitrix.evidence_signing_history','INSERT')
+        AND NOT has_any_column_privilege('omnitrix_app','omnitrix.evidence_signing_history','UPDATE')
+        AND NOT has_table_privilege('omnitrix_app','omnitrix.evidence_signing_history','DELETE')
+        AND has_column_privilege('omnitrix_app','omnitrix.evidence_signing_active','key_id','UPDATE')
     """)
     identity_empty = query(target, """
         SELECT NOT EXISTS (SELECT FROM omnitrix.oidc_flows)

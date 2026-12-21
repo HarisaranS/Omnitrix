@@ -46,10 +46,19 @@ openssl genpkey -algorithm ED25519 -out evidence-signing.pem
 openssl pkey -in evidence-signing.pem -pubout -out evidence-public.pem
 ```
 
-For the production Compose profile, pass those settings through a site-specific override and mount the private key into the API services. Workers do not need the key. Signed export availability requires both settings. Give auditors the public PEM and expected issuer over a trusted channel independent of the ZIP. Retain trusted public keys for earlier bundles when rotating keys.
+For the production Compose profile, pass those settings through a site-specific override and mount the private key into the API services. Workers do not need the key. Signed export availability requires both settings. Apply [migration 037](../db/037_evidence_signing_rotation.sql) and start the upgraded API with the existing private key to register it before the first rotation. Keep the issuer stable across rotations.
+
+1. Generate a new owner-only private key and mount it at the configured key path on the replacement API instances.
+2. Set `OMNITRIX_EVIDENCE_PREVIOUS_KEY_ID` to the current key fingerprint from a verified export and `OMNITRIX_EVIDENCE_ROTATION_REASON` to the change record or reason. Roll out the replacement API instances with these settings. The first one to activate the key commits the public key and audit records atomically. Other instances with the same new key can start without recording another rotation.
+3. Drain any instances with the retired key and remove the rotation settings from the deployment configuration. Retired instances reject new evidence exports. For uninterrupted downloads during rollout, route export traffic to the replacement instances as they become ready. Upgrade all API nodes to this release before rotating so they all enforce the active-key check.
+4. Download **Download evidence verification keys** from a case's closure reports. Send the JSON file and the expected issuer through a trusted channel separately from evidence ZIPs. Refresh auditors' copies after each rotation. The archive's signature identifies which trusted key to use.
+
+PostgreSQL retains the issuer, previous and new fingerprints, activation time and reason in append-only `omnitrix.evidence_signing_history`. Workspace audit entries also record the rotation. Back up the registry alongside case data. Keys retired before deploying this feature can still be verified with their separately retained public PEM. Routine rotation preserves trust in the prior key. If a key may have been compromised, auditors must obtain separate guidance about which historical signatures they can rely on.
 
 ```sh
 go build -o omnitrix-verify-evidence ./cmd/omnitrix-verify-evidence
+./omnitrix-verify-evidence --key-bundle omnitrix-evidence-keys.json --issuer soc.example.com omnitrix-case.zip
+# Verify with a separately retained PEM instead
 ./omnitrix-verify-evidence --public-key evidence-public.pem --issuer soc.example.com omnitrix-case.zip
 ```
 

@@ -2999,7 +2999,8 @@ function ClosureReportHistory({ path, tenant, refresh, canExport }: { path: stri
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading closure reports…</p>}
     {!!data?.items.length && canExport && <p>
-      <a href={"/api/v1/" + path + "/evidence-export"}>Download case evidence ZIP</a>
+      <a href={"/api/v1/" + path + "/evidence-export"}>Download case evidence ZIP</a>{" · "}
+      <a href={"/api/v1/tenants/" + encodeURIComponent(tenant) + "/evidence-signing-keys"}>Download evidence verification keys</a>
     </p>}
     {data?.items.length === 0 && <p>No closure reports filed.</p>}
     {data?.items.map((item, index) => <details key={item.id} open={!before && index === 0}>

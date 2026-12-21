@@ -49,7 +49,27 @@ const suggestionCollectors = ["suggest-identity-a", "suggest-identity-b", "sugge
 }));
 const config = join(temp, "config.json");
 
-let browser, app;
+async function listenAddress() {
+  const socket = createServer();
+  socket.listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const address = "127.0.0.1:" + socket.address().port;
+  await new Promise((ok, fail) => socket.close((error) => error ? fail(error) : ok()));
+  return address;
+}
+
+async function waitForAPI(instance, url) {
+  const readyBy = Date.now() + 10000;
+  for (;;) {
+    const health = await fetch(url + "/readyz").catch(() => undefined);
+    if (health?.ok) return;
+    assert(instance.exitCode === null && Date.now() < readyBy, "Omnitrix failed to become ready");
+    await setTimeout(100);
+  }
+}
+
+let browser;
+const apps = [];
 try {
   const signing = generateKeyPairSync("ed25519");
   const signingKeyFile = join(temp, "evidence-signing.pem");
@@ -58,7 +78,7 @@ try {
   await writeFile(signingKeyFile, signing.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
   await writeFile(publicKey, signing.publicKey.export({ type: "spki", format: "pem" }));
   await writeFile(untrustedKey, generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }));
-  const evidenceVerification = { issuer: "browser.omnitrix.test", publicKey, untrustedKey, binary: resolve(verifierBinary), temp };
+  const evidenceVerification = { issuer: "browser-" + suffix + ".omnitrix.test", publicKey, untrustedKey, binary: resolve(verifierBinary), temp };
   await writeFile(config, JSON.stringify({
     tenants: [tenant, otherTenant],
     collectors: [
@@ -99,27 +119,36 @@ try {
       scopes: ["events:read"], expires_at: new Date(Date.now() + 3600000).toISOString(),
     }],
   }), { mode: 0o600 });
-  const socket = createServer();
-  socket.listen(0, "127.0.0.1");
-  await once(socket, "listening");
-  const listen = "127.0.0.1:" + socket.address().port;
-  await new Promise((ok, fail) => socket.close((error) => error ? fail(error) : ok()));
+  const listen = await listenAddress();
   const url = "http://" + listen;
-
-  app = spawn(resolve(binary), [], {
-    cwd: resolve(".."),
-    env: { ...process.env, DATABASE_URL: database, OMNITRIX_CONFIG: config,
-      OMNITRIX_LISTEN: listen, OMNITRIX_PROXY_SECRET: secret,
-      OMNITRIX_EVIDENCE_ISSUER: evidenceVerification.issuer, OMNITRIX_EVIDENCE_SIGNING_KEY_FILE: signingKeyFile },
-    stdio: ["ignore", "ignore", "inherit"],
-  });
-  const readyBy = Date.now() + 10000;
-  for (;;) {
-    const health = await fetch(url + "/readyz").catch(() => undefined);
-    if (health?.ok) break;
-    assert(app.exitCode === null && Date.now() < readyBy, "Omnitrix failed to become ready");
-    await setTimeout(100);
+  function startAPI(address, keyFile, rotation = {}) {
+    const instance = spawn(resolve(binary), [], {
+      cwd: resolve(".."),
+      env: { ...process.env, DATABASE_URL: database, OMNITRIX_CONFIG: config,
+        OMNITRIX_LISTEN: address, OMNITRIX_PROXY_SECRET: secret,
+        OMNITRIX_EVIDENCE_ISSUER: evidenceVerification.issuer, OMNITRIX_EVIDENCE_SIGNING_KEY_FILE: keyFile,
+        ...rotation },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    apps.push(instance);
+    return instance;
   }
+  await waitForAPI(startAPI(listen, signingKeyFile), url);
+  evidenceVerification.rotate = async (previousKeyID) => {
+    const replacement = generateKeyPairSync("ed25519");
+    const nextKey = join(temp, "next-signing.pem");
+    await writeFile(nextKey, replacement.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    const address = await listenAddress();
+    const rejected = startAPI(address, nextKey);
+    assert.equal((await once(rejected, "exit"))[0], 1, "A different key needs explicit rotation");
+    const rotated = startAPI(address, nextKey, {
+      OMNITRIX_EVIDENCE_PREVIOUS_KEY_ID: previousKeyID,
+      OMNITRIX_EVIDENCE_ROTATION_REASON: "Scheduled browser drill",
+    });
+    const replacementURL = "http://" + address;
+    await waitForAPI(rotated, replacementURL);
+    return replacementURL;
+  };
 
   const now = Date.now();
   const submitted = await fetch(url + "/api/v1/ingest/events", {
@@ -505,11 +534,13 @@ try {
   try {
     await browser?.close();
   } finally {
-    if (app?.pid && app.exitCode === null && app.signalCode === null) {
-      const exited = once(app, "exit");
-      app.kill("SIGTERM");
-      await exited;
-    }
+    await Promise.all(apps.map(async (app) => {
+      if (app.pid && app.exitCode === null && app.signalCode === null) {
+        const exited = once(app, "exit");
+        app.kill("SIGTERM");
+        await exited;
+      }
+    }));
     await rm(temp, { force: true, recursive: true });
   }
 }

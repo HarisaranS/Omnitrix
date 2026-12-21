@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const run = promisify(execFile);
@@ -206,6 +206,37 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   await assert.rejects(verify(tampered), /member SHA-256.*does not match/);
   const exportedCustody = (await (await api(artifactPath + "/custody")).json()).items;
   assert.equal(exportedCustody[0].action, "evidence.artifact_exported");
+  const trustPath = "/evidence-signing-keys";
+  const oldTrustDownload = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download evidence verification keys", exact: true }).click();
+  const oldTrustFile = await (await oldTrustDownload).path();
+  const verifyTrusted = (file, trustFile) => run(evidenceVerification.binary,
+    ["--key-bundle", trustFile, "--issuer", evidenceVerification.issuer, file]);
+  await verifyTrusted(zipFile, oldTrustFile);
+
+  const replacementURL = await evidenceVerification.rotate(verifiedManifest.signing_key_id);
+  const fromReplacement = (path, subject = "browser-analyst") =>
+    fetch(replacementURL + "/api/v1/tenants/" + tenant + path, {
+      headers: { "X-Omnitrix-Proxy-Secret": secret, "X-Omnitrix-Subject": subject },
+    });
+  assert.equal((await api(casePath + "/evidence-export")).status, 503, "The old replica cannot sign");
+  assert.equal((await fromReplacement(trustPath, "foreign-only")).status, 403);
+  const newTrust = await fromReplacement(trustPath);
+  assert.equal(newTrust.status, 200);
+  const trust = await newTrust.json();
+  assert.equal(trust.keys.length, 2);
+  const trustFile = join(evidenceVerification.temp, "trusted-keys.json");
+  await writeFile(trustFile, JSON.stringify(trust));
+  const newExport = await fromReplacement(casePath + "/evidence-export");
+  assert.equal(newExport.status, 200);
+  const newZIP = join(evidenceVerification.temp, "rotated-evidence.zip");
+  await writeFile(newZIP, Buffer.from(await newExport.arrayBuffer()));
+  const previous = JSON.parse((await verifyTrusted(zipFile, trustFile)).stdout);
+  const rotated = JSON.parse((await verifyTrusted(newZIP, trustFile)).stdout);
+  assert.equal(previous.signing_key_id, verifiedManifest.signing_key_id);
+  assert.notEqual(rotated.signing_key_id, previous.signing_key_id);
+  await assert.rejects(verifyTrusted(newZIP, oldTrustFile), /absent from the trusted key bundle/);
+  await assert.rejects(verifyTrusted(tampered, trustFile), /member SHA-256.*does not match/);
   const report = await api("/compliance/reports", { framework: "soc2", days: 1 });
   assert.equal(report.status, 200);
   const audit = (await report.json()).sections.flatMap((section) => section.evidence);
@@ -213,5 +244,8 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   assert(audit.some(({ label }) => label === "case.closure_report_saved"));
   assert(audit.some(({ label }) => label === "evidence.artifact_released"));
   assert(audit.some(({ label }) => label === "case.evidence_export_released"));
+  const rotation = audit.find(({ label }) => label === "evidence.signing_key_rotated");
+  assert(rotation);
+  console.log("Evidence signing rotation passed: old and new exports validated offline, stale replica blocked, and workspace audit recorded");
   console.log("Case tasks passed: assignment and handoff, completion and reopening, verified forensic upload and download, custody history, structured closure, retained evidence, and signed offline verification");
 }
