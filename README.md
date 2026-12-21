@@ -32,7 +32,7 @@ CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql \
-  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql -f db/021_endpoint_timeline.sql -f db/022_tenant_data_policy.sql -f db/023_event_archive.sql
+  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql -f db/021_endpoint_timeline.sql -f db/022_tenant_data_policy.sql -f db/023_event_archive.sql -f db/024_asset_inventory.sql
 npm --prefix web ci
 npm --prefix web run build
 go build -trimpath -o omnitrix ./cmd/omnitrix
@@ -149,3 +149,9 @@ In Rules, enter up to 16 technique or sub-technique IDs separated by commas or s
 The dashboard heatmap shows mapped and total technique counts per tactic. Select a tactic, filter for mapped or uncovered techniques, then expand a mapped technique to see the active repository and workspace rules behind it. Techniques assigned to multiple tactics appear in each applicable tactic and count once in the overall total. The dashboard counts active repository rules and enabled published rules in the selected workspace. Drafts, rejected versions, superseded versions, and disabled rules are excluded. Counts describe rule configuration across dashboard periods. A mapping alone does not establish that data is arriving or that a rule detects every instance of a technique.
 
 The bundled catalog contains the Enterprise matrix tactic order, technique IDs and names, and tactic memberships from [Enterprise ATT&CK v20.1](https://github.com/mitre-attack/attack-stix-data/releases/tag/v20.1), excluding revoked and deprecated entries. Parent techniques and sub-techniques are counted separately. See the [upstream license](cmd/omnitrix/attack-LICENSE.txt).
+
+### Asset inventory
+
+Apply [migration 024](db/024_asset_inventory.sql) before upgrading. Workspace administrators can register and update assets with a hostname, optional IPv4 or IPv6 address, owner team or person, and criticality. Direct workspace members can view inventory.
+
+In **Assets**, open an asset and paste the **Event ID** from event details. Omnitrix follows the linked event to its alerts and cases in the same workspace. Links can be removed without deleting evidence, and event retention clears links to removed events. Asset edits and link changes are audited. Assets and their evidence links are curated by administrators.

@@ -1,0 +1,234 @@
+package main
+
+import (
+	"errors"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type assetInput struct {
+	Hostname    string `json:"hostname"`
+	IP          string `json:"ip"`
+	Owner       string `json:"owner"`
+	Criticality string `json:"criticality"`
+	Revision    int    `json:"revision,omitempty"`
+}
+
+type assetRow struct {
+	assetInput
+	ID        string    `json:"id"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+const assetFields = "id::text, hostname, coalesce(host(ip),''), owner_name, criticality, revision, updated_at"
+
+func scanAsset(row pgx.Row) (assetRow, error) {
+	var a assetRow
+	err := row.Scan(&a.ID, &a.Hostname, &a.IP, &a.Owner, &a.Criticality, &a.Revision, &a.UpdatedAt)
+	return a, err
+}
+
+func (s server) listAssets(w http.ResponseWriter, r *http.Request, p session) {
+	after, ok := cursor(w, r)
+	if !ok {
+		return
+	}
+	result := page[assetRow]{}
+	ctx := r.Context()
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+assetFields+` FROM omnitrix.assets
+			WHERE tenant=$1 AND (nullif($2,'') IS NULL OR id>nullif($2,'')::uuid)
+			ORDER BY id LIMIT $3`, p.Tenant, after, pageSize+1)
+		if err != nil {
+			return err
+		}
+		result.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (assetRow, error) {
+			return scanAsset(row)
+		})
+		return err
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	if len(result.Items) > pageSize {
+		result.Items = result.Items[:pageSize]
+		result.Next = result.Items[pageSize-1].ID
+	}
+	reply(w, http.StatusOK, result)
+}
+
+var errAssetRevision = errors.New("asset revision conflict")
+
+func (s server) saveAsset(w http.ResponseWriter, r *http.Request, p session) {
+	var input assetInput
+	if !readJSON(w, r, 2048, &input) {
+		return
+	}
+	input.Hostname = strings.TrimSpace(input.Hostname)
+	input.Owner = strings.TrimSpace(input.Owner)
+	input.IP = strings.TrimSpace(input.IP)
+	id := r.PathValue("id")
+	var ip any
+	if input.IP != "" {
+		addr, err := netip.ParseAddr(input.IP)
+		if err != nil || addr.Zone() != "" {
+			problem(w, http.StatusBadRequest, "Enter a valid IPv4 or IPv6 address.")
+			return
+		}
+		ip = addr
+	}
+	if input.Hostname == "" || len(input.Hostname) > 253 || strings.ContainsFunc(input.Hostname, unicode.IsControl) ||
+		input.Owner == "" || len(input.Owner) > 160 || strings.ContainsFunc(input.Owner, unicode.IsControl) ||
+		(input.Criticality != "low" && input.Criticality != "medium" && input.Criticality != "high" && input.Criticality != "critical") ||
+		(id != "" && (input.Revision < 1 || input.Revision >= 2147483647)) || (id == "" && input.Revision != 0) {
+		problem(w, http.StatusBadRequest, "Check the hostname, owner, criticality, and revision.")
+		return
+	}
+	ctx := r.Context()
+	var saved assetRow
+	status := http.StatusCreated
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		action := "asset.created"
+		var before assetRow
+		var err error
+		if id == "" {
+			saved, err = scanAsset(tx.QueryRow(ctx, `INSERT INTO omnitrix.assets (tenant, hostname, ip, owner_name, criticality)
+				VALUES ($1,$2,$3,$4,$5) RETURNING `+assetFields, p.Tenant, input.Hostname, ip, input.Owner, input.Criticality))
+		} else {
+			status, action = http.StatusOK, "asset.updated"
+			before, err = scanAsset(tx.QueryRow(ctx, `SELECT `+assetFields+` FROM omnitrix.assets
+				WHERE tenant=$1 AND id=$2 FOR UPDATE`, p.Tenant, id))
+			if err != nil {
+				return err
+			}
+			if before.Revision != input.Revision {
+				return errAssetRevision
+			}
+			saved, err = scanAsset(tx.QueryRow(ctx, `UPDATE omnitrix.assets
+				SET hostname=$3, ip=$4, owner_name=$5, criticality=$6, revision=revision+1, updated_at=clock_timestamp()
+				WHERE tenant=$1 AND id=$2 RETURNING `+assetFields,
+				p.Tenant, id, input.Hostname, ip, input.Owner, input.Criticality))
+		}
+		if err != nil {
+			return err
+		}
+		details := map[string]any{"after": saved.assetInput}
+		if id != "" {
+			details["before"] = before.assetInput
+		}
+		return auditRead(ctx, tx, p, action, saved.ID, details)
+	})
+	if errors.Is(err, errAssetRevision) {
+		problem(w, http.StatusConflict, "The asset changed. Refresh and retry your edit.")
+		return
+	}
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, status, saved)
+}
+
+type assetAlert struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	CaseID string `json:"case_id,omitempty"`
+}
+
+type assetEvidence struct {
+	ID       string       `json:"id"`
+	Source   string       `json:"source"`
+	SourceID string       `json:"source_event_id"`
+	Alerts   []assetAlert `json:"alerts"`
+}
+
+func (s server) assetDetail(w http.ResponseWriter, r *http.Request, p session) {
+	after, ok := cursor(w, r)
+	if !ok {
+		return
+	}
+	result := struct {
+		Asset    assetRow            `json:"asset"`
+		Evidence page[assetEvidence] `json:"evidence"`
+	}{}
+	ctx, id := r.Context(), r.PathValue("id")
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		var err error
+		result.Asset, err = scanAsset(tx.QueryRow(ctx, `SELECT `+assetFields+` FROM omnitrix.assets WHERE tenant=$1 AND id=$2`, p.Tenant, id))
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `WITH links AS (
+			SELECT tenant,event_id FROM omnitrix.asset_events WHERE tenant=$1 AND asset_id=$2
+			AND (nullif($3,'') IS NULL OR event_id>nullif($3,'')::uuid) ORDER BY event_id LIMIT $4
+		)
+		SELECT e.id::text,e.source,e.source_event_id,
+			coalesce((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',a.id,'title',a.title,'case_id',c.id))
+				ORDER BY a.created_at DESC,a.id DESC)
+				FROM omnitrix.alerts a LEFT JOIN omnitrix.cases c ON (c.tenant,c.alert_id)=(a.tenant,a.id)
+				WHERE (a.tenant,a.event_id)=(e.tenant,e.id)), '[]'::jsonb)
+		FROM links l JOIN omnitrix.events e ON (e.tenant,e.id)=(l.tenant,l.event_id) ORDER BY e.id`,
+			p.Tenant, id, after, pageSize+1)
+		if err != nil {
+			return err
+		}
+		result.Evidence.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (assetEvidence, error) {
+			var item assetEvidence
+			err := row.Scan(&item.ID, &item.Source, &item.SourceID, &item.Alerts)
+			return item, err
+		})
+		return err
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	if len(result.Evidence.Items) > pageSize {
+		result.Evidence.Items = result.Evidence.Items[:pageSize]
+		result.Evidence.Next = result.Evidence.Items[pageSize-1].ID
+	}
+	reply(w, http.StatusOK, result)
+}
+
+func (s server) changeAssetEvidence(w http.ResponseWriter, r *http.Request, p session) {
+	eventID := r.PathValue("event")
+	if !uuidPattern.MatchString(eventID) {
+		problem(w, http.StatusNotFound, "Record not found.")
+		return
+	}
+	ctx, id := r.Context(), r.PathValue("id")
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		action := "asset.event_unlinked"
+		if r.Method == http.MethodPut {
+			var found string
+			if err := tx.QueryRow(ctx, `SELECT e.id::text FROM omnitrix.assets a
+				JOIN omnitrix.events e ON e.tenant=a.tenant AND e.id=$3
+				WHERE a.tenant=$1 AND a.id=$2 FOR KEY SHARE OF a,e`, p.Tenant, id, eventID).Scan(&found); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `INSERT INTO omnitrix.asset_events (tenant,asset_id,event_id)
+				VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, p.Tenant, id, eventID)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			action = "asset.event_linked"
+		} else {
+			tag, err := tx.Exec(ctx, `DELETE FROM omnitrix.asset_events WHERE tenant=$1 AND asset_id=$2 AND event_id=$3`, p.Tenant, id, eventID)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+		}
+		return auditRead(ctx, tx, p, action, id, map[string]string{"event_id": eventID})
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, struct{}{})
+}

@@ -167,3 +167,8 @@ textarea { width: 100%; resize: vertical; }
 .attack-techniques details ul { padding: 0 .75rem .75rem 1.8rem; margin: 0; }
 .attack-techniques details li + li { margin-top: .5rem; }
 .attack-techniques details li span { display: block; color: var(--muted); }
+
+.asset-inventory { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: 1.25rem; align-items: start; }
+.asset-inventory .entity-events { overflow-wrap: anywhere; }
+.asset-inventory button[aria-pressed="true"] { border-color: var(--accent); }
+@media (max-width: 700px) { .asset-inventory { grid-template-columns: minmax(0, 1fr); } }

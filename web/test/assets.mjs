@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+
+export async function testAssets({ page, secret, url, tenant, otherTenant }) {
+  const owner = "browser-analyst";
+  function call(workspace, suffix, subject = owner, method = "GET", payload) {
+    return fetch(url + "/api/v1/tenants/" + workspace + suffix, {
+      method,
+      headers: {
+        "X-Omnitrix-Subject": subject, "X-Omnitrix-Proxy-Secret": secret,
+        "Content-Type": "application/json", "X-Omnitrix-Request": "analyst-console",
+      },
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    });
+  }
+  async function findEvent(workspace, sourceID) {
+    const response = await call(workspace, "/events");
+    assert.equal(response.status, 200);
+    const item = (await response.json()).items.find((event) => event.source_event_id === sourceID);
+    assert(item, "Expected retained fixture event " + sourceID);
+    return item.id;
+  }
+
+  const event = await findEvent(tenant, "browser-event");
+  const foreignEvent = await findEvent(otherTenant, "other-entra");
+  await page.getByLabel("Workspace", { exact: true }).selectOption(tenant);
+  await page.getByRole("button", { name: "Assets", exact: true }).click();
+  await page.getByRole("button", { name: "New asset", exact: true }).click();
+  await page.getByLabel("Hostname", { exact: true }).fill("finance-workstation");
+  await page.getByLabel("IP address (optional)").fill("2001:db8::25");
+  await page.getByLabel("Owner", { exact: true }).fill("Finance IT");
+  await page.getByLabel("Criticality").selectOption("high");
+  await page.getByRole("button", { name: "Save asset", exact: true }).click();
+
+  const detail = page.getByRole("region", { name: "Asset details" });
+  await detail.getByRole("heading", { name: "finance-workstation", exact: true }).waitFor();
+  await detail.getByText("2001:db8::25", { exact: true }).waitFor();
+  const list = await call(tenant, "/assets");
+  assert.equal(list.status, 200);
+  const [asset] = (await list.json()).items;
+  assert.equal(asset.owner, "Finance IT");
+  assert.equal(asset.criticality, "high");
+  const path = "/assets/" + asset.id;
+  assert.equal((await call(otherTenant, path)).status, 404);
+  assert.equal((await call(otherTenant, path, "foreign-only", "PATCH", {
+    hostname: asset.hostname, owner: asset.owner, ip: asset.ip, criticality: asset.criticality, revision: 1,
+  })).status, 404);
+  assert.equal((await call(tenant, path, "browser-delegate")).status, 403);
+  assert.equal((await call(tenant, path, "browser-reviewer", "PATCH", {})).status, 403);
+  assert.equal((await call(tenant, path + "/events/" + foreignEvent, owner, "PUT")).status, 404);
+
+  await detail.getByRole("button", { name: "Edit asset", exact: true }).click();
+  await detail.getByLabel("Owner", { exact: true }).fill("Endpoint Operations");
+  await detail.getByLabel("Criticality").selectOption("critical");
+  await detail.getByRole("button", { name: "Save asset", exact: true }).click();
+  await detail.getByText("Endpoint Operations", { exact: true }).waitFor();
+  assert.equal((await call(tenant, path, owner, "PATCH", {
+    hostname: asset.hostname, owner: asset.owner, ip: asset.ip, criticality: asset.criticality, revision: 1,
+  })).status, 409);
+
+  await detail.getByLabel("Event ID", { exact: true }).fill(event);
+  await detail.getByRole("button", { name: "Link event", exact: true }).click();
+  assert.equal((await call(tenant, path + "/events/" + event, owner, "PUT")).status, 200);
+
+  const eventLink = detail.getByRole("link", { name: "browser-event", exact: true });
+  const alertLink = detail.getByRole("link", { name: "Failed sign-in", exact: true });
+  const caseLink = detail.getByRole("link", { name: "Open related case", exact: true });
+  await eventLink.waitFor();
+  assert.equal(await eventLink.count(), 1);
+  const evidencePage = await page.context().newPage();
+  try {
+    for (const [link, expected, title] of [
+      [eventLink, "event", "browser-event"], [alertLink, "alert", "Failed sign-in"], [caseLink, "case", "Failed sign-in"],
+    ]) {
+      const href = new URL(await link.getAttribute("href"), url);
+      assert.equal(href.searchParams.get("evidence"), expected);
+      assert.equal(href.searchParams.get("tenant"), tenant);
+      await evidencePage.goto(href.href);
+      await evidencePage.getByRole("heading", { name: title, exact: true }).waitFor();
+    }
+  } finally {
+    await evidencePage.close();
+  }
+
+  await detail.getByRole("button", { name: "Unlink event", exact: true }).click();
+  await detail.getByText("No linked events on this page.", { exact: true }).waitFor();
+  await page.getByLabel("Workspace", { exact: true }).selectOption(otherTenant);
+  await page.getByRole("button", { name: "Assets", exact: true }).click();
+  await page.getByText("No assets on this page.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "finance-workstation", exact: true }).count(), 0);
+  const ownAsset = await call(otherTenant, "/assets", "foreign-only", "POST", {
+    hostname: "finance-workstation", owner: "Other workspace owner", ip: "", criticality: "low",
+  });
+  assert.equal(ownAsset.status, 201);
+  const other = await ownAsset.json();
+  assert.equal((await call(tenant, "/assets/" + other.id)).status, 404);
+  const retained = await findEvent(tenant, "related-browser-event");
+  assert.equal((await call(tenant, path + "/events/" + retained, owner, "PUT")).status, 200);
+  await page.getByLabel("Workspace", { exact: true }).selectOption(tenant);
+  console.log("Asset inventory passed: create, edit, stale revision, event/alert/case drill-down, duplicate linking, unlink, and workspace isolation");
+}

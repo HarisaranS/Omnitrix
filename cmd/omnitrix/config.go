@@ -100,6 +100,7 @@ type delegation struct {
 
 const (
 	alertsRead      = "alerts:read"
+	assetsRead      = "assets:read"
 	eventsRead      = "events:read"
 	casesRead       = "cases:read"
 	casesWrite      = "cases:write"
@@ -415,7 +416,7 @@ func validSubject(subject string) bool {
 }
 
 func directRoleScopes(role string) []string {
-	scopes := []string{alertsRead, eventsRead, casesRead}
+	scopes := []string{alertsRead, eventsRead, casesRead, assetsRead}
 	if role == "analyst" {
 		scopes = append(scopes, casesWrite, operationsRead, caseCoordinate)
 	}

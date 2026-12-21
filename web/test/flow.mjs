@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
+import { testAssets } from "./assets.mjs";
 import { testSetup } from "./setup.mjs";
 import { testConnectorLifecycle } from "./connector-lifecycle.mjs";
 import { testCaseCoordination } from "./case-coordination.mjs";
@@ -269,6 +270,7 @@ try {
     assert((await response.json()).every((item) => item.status === "accepted"));
   }
   await testCloudTrail({ binary: cloudTrailBinary, temp, url, token: cloudTrailToken, page, tenant, otherTenant, analystHeaders });
+  await testAssets({ page, secret, url, tenant, otherTenant });
   await testDetections({ page, reviewer, secret, url, tenant, otherTenant, token, otherToken: otherBrowserToken });
   await testCaseCoordination({ page, reviewer, tenant, otherTenant, secret, url });
   await page.getByLabel("Workspace").selectOption(tenant);

@@ -52,8 +52,8 @@ type Case = {
   updated_at: string;
 };
 
-type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard";
-type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard"> | "audit"; id: string };
+type Section = "alerts" | "cases" | "events" | "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard" | "assets";
+type Selection = { section: Exclude<Section, "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard" | "assets"> | "audit"; id: string };
 type Page<T> = { items: T[]; next?: string };
 const statusLabels: Record<CaseStatus, string> = {
   open: "Open",
@@ -189,6 +189,7 @@ const sections = [
   { id: "notifications", label: "Notifications", heading: "Case notifications", scope: "cases:coordinate" },
   { id: "cases", label: "Cases", heading: "Cases", scope: "cases:read" },
   { id: "events", label: "Events", heading: "Event search", scope: "events:read" },
+  { id: "assets", label: "Assets", heading: "Asset inventory", scope: "assets:read" },
   { id: "rules", label: "Rules", heading: "Detection rules", scope: "rules:read" },
   { id: "setup", label: "Setup", heading: "Workspace setup", scope: "tenant:setup" },
   { id: "dashboard", label: "Dashboards", heading: "Ingestion and detection", scope: "operations:read" },
@@ -232,11 +233,13 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
       </nav>
       <div className="heading">
         <h1>{current.heading}</h1>
-        {section !== "events" && section !== "compliance" && section !== "rules" && section !== "setup" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
+        {section !== "events" && section !== "compliance" && section !== "rules" && section !== "setup" && section !== "assets" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
         {section === "compliance" ? <CompliancePanel base={base} /> : section === "dashboard" ? (
           <Dashboards base={base} refresh={refresh} />
+        ) : section === "assets" ? (
+          <AssetInventory base={base} membership={membership} />
         ) : section === "setup" ? (
           <TenantSetup base={base} tenant={membership.tenant} />
         ) : section === "notifications" ? (
@@ -987,6 +990,142 @@ function DetectionVersionPanel({ path, item, membership, saved }: {
     </>}
     {error && <p role="alert">{error}</p>}
   </details>;
+}
+
+type Asset = { id: string; hostname: string; ip: string; owner: string; criticality: string; revision: number };
+type AssetEvidence = { id: string; source: string; source_event_id: string; alerts: { id: string; title: string; case_id?: string }[] };
+
+function AssetInventory({ base, membership }: { base: string; membership: Membership }) {
+  const [selected, setSelected] = useState("");
+  const [after, setAfter] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const path = base + "/assets";
+  const { data, error } = useRecord<Page<Asset>>(path + (after ? "?after=" + after : ""), refresh);
+  const writable = membership.scopes.includes("tenant:setup");
+  function changed() {
+    setRefresh((value) => value + 1);
+  }
+
+  return <div className="asset-inventory">
+    <section className="panel notice" aria-label="Workspace assets">
+      {writable && <button onClick={() => setCreating(!creating)}>{creating ? "Cancel new asset" : "New asset"}</button>}
+      {creating && <AssetForm path={path} saved={(asset) => {
+        setCreating(false);
+        setAfter("");
+        setSelected(asset.id);
+        changed();
+      }} />}
+      {!data && !error && <p role="status">Loading assets…</p>}
+      {error && <p role="alert">{error}</p>}
+      {data?.items.length === 0 && <p>No assets on this page.</p>}
+      <ul className="entity-events">
+        {data?.items.map((asset) => <li key={asset.id}>
+          <button aria-pressed={asset.id === selected} onClick={() => setSelected(asset.id)}>{asset.hostname}</button>
+          <span>{asset.owner} · {asset.criticality}</span>
+        </li>)}
+      </ul>
+      {after && <button onClick={() => setAfter("")}>First asset page</button>}
+      {data?.next && <button onClick={() => setAfter(data.next!)}>More assets</button>}
+    </section>
+    {selected && <AssetDetails key={selected} path={path + "/" + selected} tenant={membership.tenant}
+      writable={writable} refresh={refresh} changed={changed} />}
+  </div>;
+}
+
+function AssetForm({ path, original, saved }: { path: string; original?: Asset; saved: (asset: Asset) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setError("");
+    try {
+      const asset = await api<Asset>(path, { method: original ? "PATCH" : "POST", body: JSON.stringify({
+        hostname: form.get("hostname"), ip: form.get("ip"), owner: form.get("owner"),
+        criticality: form.get("criticality"), revision: original?.revision,
+      }) });
+      saved(asset);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form className="search-form" onSubmit={submit}>
+    <label>Hostname<input name="hostname" required maxLength={253} defaultValue={original?.hostname} /></label>
+    <label>IP address (optional)<input name="ip" maxLength={64} defaultValue={original?.ip} /></label>
+    <label>Owner<input name="owner" required maxLength={160} defaultValue={original?.owner} /></label>
+    <label>Criticality <select name="criticality" defaultValue={original?.criticality ?? "medium"}>
+      {["low", "medium", "high", "critical"].map((value) => <option key={value}>{value}</option>)}
+    </select></label>
+    <button disabled={busy}>Save asset</button>
+    {error && <p role="alert">{error}</p>}
+  </form>;
+}
+
+function AssetDetails({ path, tenant, writable, refresh, changed }: {
+  path: string; tenant: string; writable: boolean; refresh: number; changed: () => void;
+}) {
+  const [after, setAfter] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
+  const { data, error } = useRecord<{ asset: Asset; evidence: Page<AssetEvidence> }>(
+    path + (after ? "?after=" + after : ""), refresh);
+
+  async function changeLink(id: string, method: "PUT" | "DELETE") {
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      await api(path + "/events/" + encodeURIComponent(id), { method, body: "{}" });
+      setAfter("");
+      changed();
+      setFeedback({ error: false, text: method === "PUT" ? "Event linked." : "Event unlinked." });
+      return true;
+    } catch (err) {
+      setFeedback({ error: true, text: message(err) });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!data) return <p role={error ? "alert" : "status"}>{error || "Loading asset…"}</p>;
+  const { asset, evidence } = data;
+  return <section className="panel notice" aria-label="Asset details">
+    <h2>{asset.hostname}</h2>
+    <dl><dt>Owner</dt><dd>{asset.owner}</dd><dt>Criticality</dt><dd>{asset.criticality}</dd>
+      {asset.ip && <><dt>IP address</dt><dd>{asset.ip}</dd></>}
+    </dl>
+    {writable && <button onClick={() => setEditing(!editing)}>{editing ? "Cancel edit" : "Edit asset"}</button>}
+    {editing && <AssetForm path={path} original={asset} saved={() => { setEditing(false); changed(); }} />}
+    <h3>Related evidence</h3>
+    {writable && <form className="search-form" onSubmit={async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      if (await changeLink(String(new FormData(form).get("event")).trim(), "PUT")) form.reset();
+    }}>
+      <label>Event ID<input name="event" required maxLength={36} /></label>
+      <button disabled={busy}>Link event</button>
+    </form>}
+    {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
+    {evidence.items.length === 0 && <p>No linked events on this page.</p>}
+    <ul className="entity-events">
+      {evidence.items.map((item) => <li key={item.id}>
+        <a href={evidenceURL(tenant, "event", item.id)}>{item.source_event_id}</a>
+        <span>{item.source}</span>
+        {item.alerts.map((alert) => <div key={alert.id}>
+          <a href={evidenceURL(tenant, "alert", alert.id)}>{alert.title}</a>
+          {alert.case_id && <> · <a href={evidenceURL(tenant, "case", alert.case_id)}>Open related case</a></>}
+        </div>)}
+        {writable && <div><button disabled={busy} onClick={() => void changeLink(item.id, "DELETE")}>Unlink event</button></div>}
+      </li>)}
+    </ul>
+    {after && <button onClick={() => setAfter("")}>First evidence page</button>}
+    {evidence.next && <button onClick={() => setAfter(evidence.next!)}>More evidence</button>}
+  </section>;
 }
 
 type DashboardBucket = {
@@ -1855,6 +1994,7 @@ function EventDetail({ path, tenant, showAlert }: { path: string; tenant: string
     <div className="detail-body">
       <h2>{data.source_event_id}</h2>
       <p><a href={evidenceURL(tenant, "event", data.id)}>Permanent event link</a></p>
+      <p>Event ID <code>{data.id}</code></p>
       <p>{data.source} · {formatDate(data.event.time)}</p>
       {data.archived_at && <p>Retrieved from archive · {formatDate(data.archived_at)}</p>}
       {data.event.message && <p>{data.event.message}</p>}
@@ -1896,7 +2036,7 @@ const caseActivityLabels: Record<string, string> = {
   "integration.jira_comment_delivered": "Jira comment delivered", "integration.jira_comment_failed": "Jira comment delivery failed",
 };
 
-function evidenceURL(tenant: string, kind: "alert" | "event", id: string) {
+function evidenceURL(tenant: string, kind: "alert" | "event" | "case", id: string) {
   return "/?" + new URLSearchParams({ evidence: kind, tenant, id });
 }
 
