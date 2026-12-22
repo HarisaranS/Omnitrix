@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import "./style.css";
 import { AuditHandoff } from "./audit-handoff";
 
-type Membership = { subject: string; tenant: string; role: "analyst" | "viewer" | "delegated"; scopes: string[]; dashboard_teams?: string[]; provider?: string; native_oidc?: boolean };
+type Membership = { subject: string; tenant: string; role: "analyst" | "viewer" | "delegated"; scopes: string[]; dashboard_teams?: string[]; provider?: string; native_oidc?: boolean; native_saml?: boolean };
 type Alert = {
   id: string;
   title: string;
@@ -75,7 +75,7 @@ function formatDate(value: string | number) {
 }
 
 class APIError extends Error {
-  constructor(message: string, readonly loginURL?: string) {
+  constructor(message: string, readonly loginURL?: string, readonly samlEnabled = false) {
     super(message);
   }
 }
@@ -93,7 +93,7 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
     throw new Error("The console could not reach the API. Check your session and try again.");
   }
   const body = await response.json();
-  if (!response.ok) throw new APIError(body.error ?? "The request failed.", body.login_url === "/auth/login" ? body.login_url : undefined);
+  if (!response.ok) throw new APIError(body.error ?? "The request failed.", body.login_url === "/auth/login" ? body.login_url : undefined, body.saml_enabled === true);
   return body as T;
 }
 
@@ -105,23 +105,25 @@ function useRecord<T>(path: string, refresh: number) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
   const [login, setLogin] = useState<string>();
+  const [samlEnabled, setSamlEnabled] = useState(false);
   useEffect(() => {
     if (!path) return;
     const request = new AbortController();
     setError("");
     setLogin(undefined);
+    setSamlEnabled(false);
     api<T>(path, { signal: request.signal }).then(
       (value) => { if (!request.signal.aborted) setData(value); },
       (failure: unknown) => {
         if (request.signal.aborted) return;
         setData(undefined);
         setError(message(failure));
-        if (failure instanceof APIError) setLogin(failure.loginURL);
+        if (failure instanceof APIError) { setLogin(failure.loginURL); setSamlEnabled(failure.samlEnabled); }
       },
     );
     return () => request.abort();
   }, [path, refresh]);
-  return { data, error, login, setData };
+  return { data, error, login, samlEnabled, setData };
 }
 
 function Severity({ level }: { level: string }) {
@@ -144,12 +146,17 @@ function evidenceLocation() {
 
 function App() {
   const [retry, setRetry] = useState(0);
-  const { data: memberships, error, login } = useRecord<Membership[]>("session", retry);
+  const { data: memberships, error, login, samlEnabled } = useRecord<Membership[]>("session", retry);
   const [link, setLink] = useState(evidenceLocation);
   const [tenant, setTenant] = useState(() => link?.tenant ?? "");
   const membership = memberships?.find((item) => item.tenant === tenant) ?? (link ? undefined : memberships?.[0]);
+  const signedIn = membership ?? memberships?.[0];
 
   const [signOutError, setSignOutError] = useState("");
+  const samlError = new URLSearchParams(window.location.search).get("saml_error");
+  const samlMessage = samlError === "membership" ? "Your identity provider signed you in, but you have no active SCIM membership in this workspace."
+    : samlError === "workspace" ? "SAML sign-in is unavailable for this workspace. Check the workspace ID and try again."
+    : samlError === "response" ? "SAML sign-in expired or could not be verified. Try again." : "";
   async function signOut() {
     try {
       const response = await fetch("/auth/logout", {
@@ -167,14 +174,14 @@ function App() {
       <a href="#main" className="skip">Skip to content</a>
       <header className="topbar">
         <a href="/" className="brand"><span className="brand-mark" aria-hidden="true">◈</span> Omnitrix</a>
-        {membership && (
+        {signedIn && (
           <div className="identity">
             <label htmlFor="workspace">Workspace</label>
-            <select id="workspace" value={membership.tenant} onChange={(event) => { setLink(undefined); setTenant(event.target.value); }}>
+            <select id="workspace" value={signedIn.tenant} onChange={(event) => { setLink(undefined); setTenant(event.target.value); }}>
               {memberships?.map((item) => <option key={item.tenant}>{item.tenant}</option>)}
             </select>
-            <span className="role">{membership.provider ? "MSSP · " + membership.provider : membership.role}</span>
-            {membership.native_oidc && <button onClick={signOut}>Sign out</button>}
+            <span className="role">{signedIn.provider ? "MSSP · " + signedIn.provider : signedIn.role}</span>
+            {(signedIn.native_oidc || signedIn.native_saml) && <button onClick={signOut}>Sign out</button>}
           </div>
         )}
       </header>
@@ -183,8 +190,24 @@ function App() {
         {membership ? <Workspace key={membership.tenant} membership={membership} linked={link} /> : (
           <section className="panel notice">
             <h1>Analyst console</h1>
-            {error ? <><p role="alert">{error}</p>{login ? <a href={link ? login + "?return_to=" + encodeURIComponent("/" + window.location.search) : login}>Sign in</a> : <button onClick={() => setRetry(retry + 1)}>Try again</button>}</>
-              : memberships && link ? <p role="alert">This evidence workspace is unavailable.</p> : <p role="status">Loading your workspaces…</p>}
+            {error ? <><p role="alert">{samlMessage || error}</p>
+              {login && <a href={link ? login + "?return_to=" + encodeURIComponent("/" + window.location.search) : login}>Sign in</a>}
+              {samlEnabled && <form className="saml-signin" onSubmit={(event) => {
+                event.preventDefault();
+                const workspace = String(new FormData(event.currentTarget).get("workspace") ?? "").trim();
+                if (!workspace) return;
+                const params = new URLSearchParams({ workspace });
+                if (link) params.set("return_to", "/" + window.location.search);
+                window.location.assign("/auth/saml/login?" + params);
+              }}>
+                <label htmlFor="saml-workspace">Workspace ID</label>
+                <input id="saml-workspace" name="workspace" required maxLength={128} defaultValue={link?.tenant}
+                  autoCapitalize="none" spellCheck={false} />
+                <button className="primary">Sign in with SAML</button>
+              </form>}
+              {!login && !samlEnabled && <button onClick={() => setRetry(retry + 1)}>Try again</button>}
+            </>
+              : memberships && link ? <><p role="alert">This evidence workspace is unavailable.</p><a href="/">Open your workspace</a></> : <p role="status">Loading your workspaces…</p>}
           </section>
         )}
       </main>

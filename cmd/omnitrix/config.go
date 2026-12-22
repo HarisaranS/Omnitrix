@@ -118,6 +118,7 @@ const (
 )
 
 type configuration struct {
+	SAML                 []samlWorkspace `json:"saml,omitempty"`
 	SCIM                 []scimWorkspace `json:"scim,omitempty"`
 	scimWorkspaces       map[string]scimWorkspace
 	DashboardTeams       []dashboardTeam `json:"dashboard_teams,omitempty"`
@@ -413,6 +414,9 @@ func parseConfig(data []byte) (configuration, error) {
 		cfg.delegated[grant.Subject][grant.Tenant] = grant
 	}
 	if err := cfg.indexSCIM(tenants); err != nil {
+		return cfg, err
+	}
+	if err := cfg.validateSAML(); err != nil {
 		return cfg, err
 	}
 	if err := cfg.indexDashboardTeams(); err != nil {

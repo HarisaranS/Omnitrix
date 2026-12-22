@@ -18,6 +18,7 @@ import (
 )
 
 type server struct {
+	saml            map[string]*workspaceSAML
 	repositoryRules []rule
 	db              store
 	config          configuration
@@ -30,6 +31,7 @@ type server struct {
 }
 
 type session struct {
+	NativeSAML     bool     `json:"native_saml,omitempty"`
 	DashboardTeams []string `json:"dashboard_teams,omitempty"`
 	Subject        string   `json:"subject"`
 	Tenant         string   `json:"tenant"`
@@ -66,7 +68,14 @@ func (s server) routes(static http.Handler) http.Handler {
 	if s.identity != nil {
 		mux.HandleFunc("GET /auth/login", s.identity.login)
 		mux.HandleFunc("GET /auth/callback", s.identity.callback)
-		mux.HandleFunc("POST /auth/logout", s.identity.logout)
+	}
+	if len(s.saml) != 0 {
+		mux.HandleFunc("GET /auth/saml/login", s.samlLogin)
+		mux.HandleFunc("GET /auth/saml/{workspace}/metadata", s.samlMetadata)
+		mux.HandleFunc("POST /auth/saml/{workspace}/acs", s.samlACS)
+	}
+	if s.identity != nil || len(s.saml) != 0 {
+		mux.HandleFunc("POST /auth/logout", s.signOut)
 	}
 	for _, method := range []string{"GET", "POST"} {
 		mux.HandleFunc(method+" /scim/v2/{workspace}/Users", s.scim)
@@ -210,6 +219,9 @@ func (s server) routes(static http.Handler) http.Handler {
 }
 
 func (s server) subject(r *http.Request) (string, error) {
+	if tenant, token := s.samlSession(r); tenant != "" {
+		return s.saml[tenant].store.subject(r.Context(), token)
+	}
 	if s.identity != nil {
 		return s.identity.subject(r)
 	}
@@ -229,11 +241,24 @@ func (s server) session(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if subject == "" {
-		if s.identity != nil {
-			reply(w, http.StatusUnauthorized, map[string]string{"error": "Sign in to Omnitrix.", "login_url": "/auth/login"})
+		if s.identity != nil || len(s.saml) != 0 {
+			s.signInRequired(w, http.StatusUnauthorized, "Sign in to Omnitrix.")
 			return
 		}
 		problem(w, http.StatusUnauthorized, "Sign in through the identity gateway.")
+		return
+	}
+	if tenant, _ := s.samlSession(r); tenant != "" {
+		p, err := s.samlAccess(r.Context(), subject, tenant)
+		if err != nil {
+			dbError(w, err)
+			return
+		}
+		if p.Role == "" {
+			s.signInRequired(w, http.StatusForbidden, "An active SCIM membership is required in this workspace.")
+			return
+		}
+		reply(w, http.StatusOK, []session{p})
 		return
 	}
 	list := make([]session, 0)
@@ -245,7 +270,7 @@ func (s server) session(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if p.Role != "" {
-			p.NativeOIDC = s.identity != nil
+			p.NativeOIDC = s.identity != nil && !p.NativeSAML
 			list = append(list, p)
 		}
 	}
@@ -254,6 +279,14 @@ func (s server) session(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, http.StatusOK, list)
+}
+
+func (s server) signInRequired(w http.ResponseWriter, status int, detail string) {
+	body := map[string]any{"error": detail, "saml_enabled": len(s.saml) != 0}
+	if s.identity != nil {
+		body["login_url"] = "/auth/login"
+	}
+	reply(w, status, body)
 }
 
 func (p session) permits(scope string) bool { return slices.Contains(p.Scopes, scope) }
@@ -277,7 +310,16 @@ func (s server) authorize(next func(http.ResponseWriter, *http.Request, session)
 			return
 		}
 		tenant := r.PathValue("tenant")
-		p, err := s.workspaceAccess(r.Context(), subject, tenant, time.Now())
+		var p session
+		if bound, _ := s.samlSession(r); bound != "" {
+			if tenant != bound {
+				problem(w, http.StatusForbidden, "This sign-in belongs to a different workspace.")
+				return
+			}
+			p, err = s.samlAccess(r.Context(), subject, tenant)
+		} else {
+			p, err = s.workspaceAccess(r.Context(), subject, tenant, time.Now())
+		}
 		if err != nil {
 			dbError(w, err)
 			return
@@ -308,7 +350,7 @@ func (s server) authorize(next func(http.ResponseWriter, *http.Request, session)
 				return
 			}
 		}
-		p.NativeOIDC = s.identity != nil
+		p.NativeOIDC = s.identity != nil && !p.NativeSAML
 		next(w, r, p)
 	}
 }

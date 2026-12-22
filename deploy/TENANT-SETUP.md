@@ -101,3 +101,25 @@ Provision a Users resource with the core User schema, `userName`, `externalId`, 
 GET Users supports pagination and exact-match filters for `userName`, `externalId`, and `id`. POST creates a user. PUT replaces the username and assigned role, PATCH updates activation, username, or roles, and DELETE removes the resource. The external subject stays fixed. Use `PATCH active=false` to suspend access while retaining the SCIM resource. Each protected request resolves the current workspace membership, so deactivation stops new authorized requests from an existing sign-in. Memberships in other workspaces continue independently. Mutations are recorded in the workspace audit trail.
 
 This implementation supports the Users operations above. Provider-specific connector qualification, group provisioning, bulk requests, and general filter expressions remain outside this release. See the [SCIM core schema](https://www.rfc-editor.org/rfc/rfc7643.html) and [SCIM protocol](https://datatracker.ietf.org/doc/html/rfc7644).
+
+## SAML single sign-on
+
+Configure SCIM for the workspace first. Set `OMNITRIX_PUBLIC_ORIGIN` to the external HTTPS origin, then add a SAML entry to the Omnitrix configuration.
+
+```json
+{
+  "saml": [
+    {
+      "tenant": "example",
+      "idp_entity_id": "https://idp.example.com/metadata",
+      "idp_metadata_file": "/run/config/omnitrix/example-idp.xml"
+    }
+  ]
+}
+```
+
+Mount the verified IdP metadata as a read-only file on each API replica. The metadata must advertise an HTTPS Redirect SSO endpoint and contain the IdP signing certificate. Update the pinned file and restart the replicas when the provider rotates certificates. Import `https://soc.example.com/auth/saml/example/metadata` into the provider or use that URL as the SP entity ID. Set the ACS URL to `https://soc.example.com/auth/saml/example/acs` using HTTP POST.
+
+Configure the provider to issue a persistent, immutable SAML NameID. Provision the exact NameID value as SCIM `externalId` and use the workspace SCIM role mapping for Analyst or Viewer. Each console request checks the current SCIM membership. SAML sign-in is restricted to the workspace selected at sign-in, and workspace administrators can continue to use the configured administrative identity path.
+
+Start sign-in from the Omnitrix console. Omnitrix validates signed responses against pinned metadata and supports SP-initiated SSO and local sign-out. Provider-initiated sign-in, encrypted assertions, signed AuthnRequests, and federated logout are outside this integration. Qualify the NameID and SCIM mappings with your live provider before rollout.

@@ -183,6 +183,7 @@ func (g *identityGateway) callback(w http.ResponseWriter, r *http.Request) {
 		identityError(w, err)
 		return
 	}
+	setIdentityCookie(w, samlSessionCookie, "", time.Unix(0, 0))
 	setIdentityCookie(w, sessionCookie, sessionID, expires)
 	http.Redirect(w, r, flow.returnTo, http.StatusSeeOther)
 }

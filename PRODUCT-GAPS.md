@@ -6,7 +6,7 @@ The product blueprint describes the core feature set in section 4, non-functiona
 
 | Capability | Omnitrix today | Remaining launch work |
 | --- | --- | --- |
-| Tenant administration | Guided team roles, workspace-scoped SCIM Users provisioning, managed connector credentials and secret references, and evidence-linked pipeline tests | Qualify SCIM mappings with live providers and add provider job deployment. |
+| Tenant administration | Guided team roles, workspace-scoped SAML sign-in and SCIM Users provisioning, managed connector credentials and secret references, and evidence-linked pipeline tests | Qualify SAML and SCIM mappings with live providers and add provider job deployment. |
 | Connector operations | Microsoft Entra, AWS CloudTrail, and Microsoft Defender for Endpoint connectors, Windows Security and Linux journald connectors, an outbound Syslog gateway for OpenSSH, FortiGate traffic, BIND 9 DNS policy logs, and FortiMail phishing rejects, authenticated batch intake, source freshness, lag and health history, missing-data alerts, and failed-record replay | Add high-throughput CloudTrail delivery and historical lag trends. |
 | Search and investigation | Tenant-scoped event search and an evidence-linked Defender, Entra, and CloudTrail timeline using verified device and identity aliases, an investigation graph, and a workspace asset inventory with ownership, criticality and evidence links | Add broader entity enrichment, query controls for large tenants, and measured latency under concurrent ingestion. |
 | Detection engineering | Repository rules and tenant-managed versions with historical previews, independent publication approval, suppression, alert activity by rule version and source, MITRE ATT&CK® tactic heatmap with active rule drill-downs, and threat indicator matching with scheduled MISP sync, plus managed ordered event sequences with thresholds, workspace-managed identity and device aliases with evidence-backed suggestions, historical previews, approval and linked evidence | Add richer sequence conditions. |
@@ -40,7 +40,7 @@ Use the connector matrix for feed coverage and the tables below to track capabil
 | Analyst workflow | Additional dashboard widget types |
 | SOAR and Copilot | A playbook authoring interface, more approval-gated response integrations, read-only investigative tools, and measured analyst-confirmed triage quality |
 | Compliance and reporting | Additional evidence templates, scheduled reports, and auditor validation of the alert-to-disposition lifecycle measurements |
-| Administration and APIs | Live SCIM provider qualification and SAML, deployable customer connector jobs, MSSP branding, explicit data residency controls, and the blueprint's extensibility interfaces |
+| Administration and APIs | Live SCIM and SAML provider qualification, deployable customer connector jobs, MSSP branding, explicit data residency controls, and the blueprint's extensibility interfaces |
 | Enterprise qualification | Production throughput and latency measurements, independent failure-domain recovery, live provider qualification, and external compliance assessments |
 
 ## Phase acceptance
@@ -52,7 +52,7 @@ The delivery sequence in [ENGINEERING.md](ENGINEERING.md) governs release accept
 | 0 · Design | OCSF normalization, bounded PostgreSQL intake and search, versioned rules, and deployment profiles are documented | Finalize customer entitlements and provider choices alongside the pilot workload. |
 | 1 · Foundation | The local browser and database suites exercise authenticated intake, deduplication, detection, evidence search, and case creation | Qualify the selected live providers and benchmark representative event sizes, tenant skew, retention, and analyst concurrency. |
 | 2 · Core SOC | Correlation, case ownership and disposition, response approvals, Copilot citations, and linked compliance exports have local coverage. Dashboards report sampled event-to-alert detection and opening-alert-to-disposition timing. | Run the full workflow using the pilot identity provider, live telemetry and response integrations. Have operators validate the measurements and review reports. |
-| 3 · Enterprise readiness | The repository includes tenant isolation, delegated access, encrypted backup and restore, local failover fixtures, retention settings, and offline evidence verification | Validate independent failure domains, external retention, and recovery targets in the deployment topology. Complete enterprise identity and provisioning work and obtain external platform audit evidence. |
+| 3 · Enterprise readiness | The repository includes tenant isolation, delegated access, encrypted backup and restore, local failover fixtures, retention settings, offline evidence verification, and locally exercised SAML sign-in with SCIM deprovisioning | Validate independent failure domains, external retention, and recovery targets in the deployment topology. Qualify SAML and SCIM with the live identity provider and obtain external platform audit evidence. |
 | 4 · Differentiation | Threat-intelligence matching, analyst feedback, and configurable team dashboards have local coverage | Establish labeled Copilot evaluation data and accuracy targets, qualify provider integrations, and implement the remaining distribution and industry reporting features. |
 
 ## Single-workspace workflow review
@@ -73,6 +73,7 @@ The workspace navigation is capability-scoped. The review below maps console sur
 
 | Surface | Current console workflow | Remaining work |
 | --- | --- | --- |
+| Sign-in | Start workspace SAML sign-in, return to linked evidence, recover from sign-in errors, and sign out | Qualify with the production identity provider. |
 | Alerts, cases, events, and assets | Group alerts, search and pivot to evidence, explore entity timelines and the investigation graph, assign cases and tasks, file closure reports, and inspect custody | Validate high-volume queue navigation and keyboard-only investigation with analysts. Automatic asset discovery and enrichment require backend support. |
 | Rules and threat intelligence | Edit and dry-run rule versions, publish through review, inspect MITRE ATT&CK tactic and rule coverage, import indicators, and monitor MISP | Broader correlation conditions and behavior baselines need backend capabilities before the console can manage them. |
 | Dashboard, operations, and setup | Inspect ingestion and detection with a saved workspace widget layout, onboard collectors and team members, inspect health and lag, and replay failed records | Named team presets and defaults are available. New widget types need additional product scope. Customer-operated connector deployment requires orchestration support. |
@@ -81,6 +82,6 @@ The workspace navigation is capability-scoped. The review below maps console sur
 
 ## Release verification
 
-For a small deployment, validate setup, routine analyst work, and backup recovery on the supported single-environment topology. For a large deployment, additionally measure ingestion throughput, search latency, backpressure, recovery time and recovery point with concurrent tenants and independent failure domains. Verify tenant isolation, restricted provider access, evidence provenance, and least-privilege access for both sizes. Live Entra, OIDC, and S3 retention require the corresponding pilot environment.
+For a small deployment, validate setup, routine analyst work, and backup recovery on the supported single-environment topology. For a large deployment, additionally measure ingestion throughput, search latency, backpressure, recovery time and recovery point with concurrent tenants and independent failure domains. Verify tenant isolation, restricted provider access, evidence provenance, and least-privilege access for both sizes. Live Entra, OIDC, SAML, SCIM, and S3 retention require the corresponding pilot environment.
 
 The isolated local Stage 4 fixture passed with 20 concurrent readers. It accepted 30,000 events in 59.83 seconds and 180,000 in 119.96 seconds. All 21,000 expected alerts were created. The p95 was 211 ms for steady detection, 210 ms for burst detection, 73 ms for event search, 19 ms for alert reads, and 11 ms for case detail. The fixture used one workspace on local PostgreSQL.

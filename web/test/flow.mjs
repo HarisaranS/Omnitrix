@@ -10,6 +10,7 @@ import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
 import { testMISP } from "./misp.mjs";
 import { testSigninSequence } from "./signin-sequence.mjs";
+import { testSAMLSignInConsole } from "./saml-signin.mjs";
 import { createWorkspaceAliasFixtures, verifyWorkspaceAliasEdits } from "./workspace-aliases.mjs";
 import { testSequenceAliases } from "./sequence-aliases.mjs";
 import { testAliasSuggestions } from "./alias-suggestions.mjs";
@@ -236,6 +237,7 @@ try {
   assert.deepEqual((await submitted.json()).map((result) => result.status), ["accepted", "accepted"]);
 
   browser = await chromium.launch({ executablePath: process.env.OMNITRIX_CHROME || undefined });
+  await testSAMLSignInConsole(browser, url, tenant);
   const analystContext = await browser.newContext({
     // In a deployed environment these headers are injected by the authenticated gateway.
     extraHTTPHeaders: { "X-Omnitrix-Subject": "browser-analyst", "X-Omnitrix-Proxy-Secret": secret },

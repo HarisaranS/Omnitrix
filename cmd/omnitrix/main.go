@@ -156,10 +156,10 @@ func run() error {
 		}
 		issuer = os.Getenv("OMNITRIX_OIDC_ISSUER")
 		if issuer == "" {
-			if os.Getenv("OMNITRIX_PUBLIC_ORIGIN") != "" || os.Getenv("OMNITRIX_OIDC_CLIENT_ID") != "" || clientSecret != "" {
+			if (os.Getenv("OMNITRIX_PUBLIC_ORIGIN") != "" && len(cfg.SAML) == 0) || os.Getenv("OMNITRIX_OIDC_CLIENT_ID") != "" || clientSecret != "" {
 				return errors.New("incomplete OIDC configuration")
 			}
-			if len(proxySecret) < 32 {
+			if len(proxySecret) < 32 && (len(cfg.SAML) == 0 || proxySecret != "") {
 				return errors.New("configure OIDC or a trusted identity proxy")
 			}
 		}
@@ -198,6 +198,12 @@ func run() error {
 		return err
 	}
 	s := server{repositoryRules: rules, db: store{pool}, config: cfg, proxySecret: proxySecret, evidenceSigner: signing, integrationHTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect}}
+	if mode != "worker" {
+		s.saml, err = loadWorkspaceSAML(cfg, os.Getenv("OMNITRIX_PUBLIC_ORIGIN"), pool)
+		if err != nil {
+			return err
+		}
+	}
 	s.verifier, err = loadVerifierDistribution(web, signing)
 	if err != nil {
 		return fmt.Errorf("offline verifier distribution: %w", err)
