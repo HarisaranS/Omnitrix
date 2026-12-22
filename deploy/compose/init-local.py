@@ -63,9 +63,9 @@ def main():
         ],
         "memberships": [
             {"subject": "analyst", "tenant": "local", "role": "analyst",
-             "response_scopes": ["response:request"], "compliance_exports": True},
+             "detection_scopes": ["rules:author"], "response_scopes": ["response:request"], "compliance_exports": True},
             {"subject": "reviewer", "tenant": "local", "role": "analyst",
-             "response_scopes": ["response:review"]},
+             "detection_scopes": ["rules:review"], "response_scopes": ["response:review"]},
         ],
     }
     gateway = f"""{{

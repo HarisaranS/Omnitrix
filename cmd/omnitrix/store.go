@@ -475,16 +475,18 @@ func (s store) processWithAliases(ctx context.Context, tenant string, rules []ru
 }
 
 type alertRow struct {
-	GroupKey    string    `json:"group_key,omitempty"`
-	GroupActor  string    `json:"group_actor,omitempty"`
-	GroupSource string    `json:"group_source,omitempty"`
-	ID          string    `json:"id"`
-	Title       string    `json:"title"`
-	Severity    string    `json:"severity"`
-	CaseID      *string   `json:"case_id,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	RuleID      string    `json:"rule_id"`
-	RuleVersion int       `json:"rule_version"`
+	Priority    *triagePriority   `json:"triage_priority,omitempty"`
+	LinkedCase  *linkedCaseTriage `json:"linked_case,omitempty"`
+	GroupKey    string            `json:"group_key,omitempty"`
+	GroupActor  string            `json:"group_actor,omitempty"`
+	GroupSource string            `json:"group_source,omitempty"`
+	ID          string            `json:"id"`
+	Title       string            `json:"title"`
+	Severity    string            `json:"severity"`
+	CaseID      *string           `json:"case_id,omitempty"`
+	CreatedAt   time.Time         `json:"created_at"`
+	RuleID      string            `json:"rule_id"`
+	RuleVersion int               `json:"rule_version"`
 }
 
 type alertDetail struct {
@@ -501,25 +503,34 @@ type alertDetail struct {
 }
 
 type caseRow struct {
-	ID                  string     `json:"id"`
-	AlertID             string     `json:"alert_id"`
-	Title               string     `json:"title"`
-	Severity            string     `json:"severity"`
-	Status              string     `json:"status"`
-	Note                string     `json:"note"`
-	Revision            int        `json:"revision"`
-	AssignedTo          *string    `json:"assigned_to,omitempty"`
-	SLADeadline         *time.Time `json:"sla_deadline,omitempty"`
-	SLAEscalatedAt      *time.Time `json:"sla_escalated_at,omitempty"`
-	SLAStatus           string     `json:"sla_status"`
-	DispositionHeld     bool       `json:"disposition_held"`
-	HasEndpointEvidence bool       `json:"has_endpoint_evidence,omitempty"`
-	PriorityReview      bool       `json:"priority_review"`
-	UpdatedAt           time.Time  `json:"updated_at"`
+	Priority            triagePriority `json:"triage_priority"`
+	ID                  string         `json:"id"`
+	AlertID             string         `json:"alert_id"`
+	Title               string         `json:"title"`
+	Severity            string         `json:"severity"`
+	Status              string         `json:"status"`
+	Note                string         `json:"note"`
+	Revision            int            `json:"revision"`
+	AssignedTo          *string        `json:"assigned_to,omitempty"`
+	SLADeadline         *time.Time     `json:"sla_deadline,omitempty"`
+	SLAEscalatedAt      *time.Time     `json:"sla_escalated_at,omitempty"`
+	SLAStatus           string         `json:"sla_status"`
+	DispositionHeld     bool           `json:"disposition_held"`
+	HasEndpointEvidence bool           `json:"has_endpoint_evidence,omitempty"`
+	PriorityReview      bool           `json:"priority_review"`
+	UpdatedAt           time.Time      `json:"updated_at"`
 }
 
 func scanCase(row pgx.Row) (caseRow, error) {
+	return scanCaseAt(row, time.Now())
+}
+
+func scanCaseAt(row pgx.Row, now time.Time) (caseRow, error) {
 	var item caseRow
 	err := row.Scan(&item.ID, &item.AlertID, &item.Title, &item.Severity, &item.Status, &item.Note, &item.Revision, &item.UpdatedAt, &item.DispositionHeld, &item.PriorityReview, &item.AssignedTo, &item.SLADeadline, &item.SLAEscalatedAt, &item.SLAStatus, &item.HasEndpointEvidence)
+	item.Priority = scoreTriage(item.Severity, &linkedCaseTriage{
+		Status: item.Status, Deadline: item.SLADeadline, Priority: item.PriorityReview,
+	}, now)
+
 	return item, err
 }

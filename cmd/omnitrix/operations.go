@@ -27,7 +27,16 @@ type sourceHealth struct {
 	LastReceivedAt *time.Time `json:"last_received_at,omitempty"`
 }
 
+type fleetOverview struct {
+	Total    int `json:"total"`
+	Recent   int `json:"recent"`
+	Waiting  int `json:"waiting"`
+	Stale    int `json:"stale"`
+	Errors   int `json:"errors"`
+	Retrying int `json:"retrying"`
+}
 type operationsStatus struct {
+	Fleet           *fleetOverview `json:"fleet,omitempty"`
 	CheckedAt       time.Time      `json:"checked_at"`
 	Pending         int            `json:"pending"`
 	MissingSources  int            `json:"missing_sources"`
@@ -39,7 +48,8 @@ type operationsStatus struct {
 
 func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 	after := r.URL.Query().Get("after")
-	if after != "" && !identifier.MatchString(after) {
+	overview := r.URL.Query().Get("overview") == "1"
+	if after != "" && (overview || !identifier.MatchString(after)) {
 		problem(w, http.StatusBadRequest, "Invalid source cursor.")
 		return
 	}
@@ -52,7 +62,10 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 		}
 		start := sort.Search(len(policies), func(i int) bool { return policies[i].Source > after })
 		end := min(start+sourcePageSize, len(policies))
-		if end < len(policies) {
+		if overview {
+			end = len(policies)
+			result.Fleet = &fleetOverview{Total: end}
+		} else if end < len(policies) {
 			result.Next = policies[end-1].Source
 		}
 		sources := make([]string, 0, end-start)
@@ -93,6 +106,24 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 					item.Status = "stale"
 				}
 			}
+			if fleet := result.Fleet; fleet != nil {
+				switch item.Status {
+				case "recent":
+					fleet.Recent++
+				case "stale":
+					fleet.Stale++
+				default:
+					fleet.Waiting++
+				}
+				if item.RunState != nil {
+					switch *item.RunState {
+					case "error":
+						fleet.Errors++
+					case "retrying":
+						fleet.Retrying++
+					}
+				}
+			}
 			result.Sources = append(result.Sources, item)
 		}
 		return rows.Err()
@@ -100,6 +131,10 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 	if err != nil {
 		dbError(w, err)
 		return
+	}
+	if overview {
+		sort.SliceStable(result.Sources, func(i, j int) bool { return healthRank(result.Sources[i]) < healthRank(result.Sources[j]) })
+		result.Sources = result.Sources[:min(5, len(result.Sources))]
 	}
 	reply(w, http.StatusOK, result)
 }
@@ -128,4 +163,20 @@ func (s server) sourcePolicies(ctx context.Context, tx pgx.Tx, tenant string) ([
 		slices.SortFunc(policies, func(a, b sourcePolicy) int { return strings.Compare(a.Source, b.Source) })
 	}
 	return policies, nil
+}
+
+func healthRank(item sourceHealth) int {
+	if item.RunState != nil && *item.RunState == "error" {
+		return 0
+	}
+	if item.MissingSince != nil || item.Status == "stale" {
+		return 1
+	}
+	if item.RunState != nil && *item.RunState == "retrying" {
+		return 2
+	}
+	if item.Status == "waiting" {
+		return 3
+	}
+	return 4
 }

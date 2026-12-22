@@ -80,6 +80,12 @@ The workspace navigation is capability-scoped. The review below maps console sur
 | Case response and reporting | Author case-local multi-step playbooks with status and severity conditions, preview and request approval, then inspect execution and rollback, link Slack and Jira activity, and generate or schedule linked SOC 2 and ISO 27001 reports and review saved runs | External playbook actions and additional frameworks require supported backend models and APIs. |
 | Auditor handoff | Download the signed case export and trust material, verify the downloadable verifier before opening, run it offline, and save or preview the verification receipt | Validate the handoff with independent auditors and the deployment’s trusted key distribution process. |
 
+### Queue priority
+
+Alert and case rows show the score and let analysts expand its factors. Severity contributes 20, 40, 60, or 80 points. An active case gains 10 points when its SLA deadline is within one hour or 15 once overdue. An active priority review adds 5 points. Closed cases retain the severity contribution. Linked alerts use case factors only when the analyst has case-read access.
+
+The queues support newest-first and highest-priority ordering, with SLA filters applied before pagination. Priority sorting shows individual alerts in rank order. Pagination keeps the first page’s reference time for deadline calculations. Refresh to evaluate deadlines at the current time. Case rows and accessible linked alerts show the current owner and deadline. The case detail can open assignment or focus the disposition field.
+
 ### Frontend verification
 
 Run the full workflow with the migrated local database and production console build. Set `OMNITRIX_BROWSER` to `chromium`, `firefox`, or `webkit`. Chromium is the default. CI runs the entire workflow in all three engines with a separate database for each. The sweep loads Alerts, Notifications, Cases, Events, Assets, Rules, Setup, Dashboards, Threat Intel, Operations, and Compliance at 1280, 390, and 320 pixels. It checks that each page opens, its data request succeeds where applicable, the active tab is identified, and the document fits the viewport. It also exercises keyboard skip navigation, evidence pivots with focus restoration, Viewer and delegated MSSP navigation, the handling of a denied audit evidence link, the schedule editor at 320 pixels, and retry after an unavailable case queue.

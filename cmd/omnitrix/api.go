@@ -107,6 +107,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}", s.authorize(s.alert, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}/endpoint", s.authorize(s.endpointEvidence, alertsRead, eventsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/alerts/{id}/case", s.authorize(s.openCase, alertsRead, casesWrite))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/case-workload", s.authorize(s.workload, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases", s.authorize(s.cases, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}", s.authorize(s.caseDetail, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/artifacts", s.authorize(s.listCaseArtifacts, casesRead, eventsRead))
@@ -139,6 +140,9 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/assets/{id}", s.authorize(s.saveAsset, assetsRead, tenantSetup))
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/assets/{id}/events/{event}", s.authorize(s.changeAssetEvidence, assetsRead, tenantSetup, eventsRead))
 	mux.HandleFunc("DELETE /api/v1/tenants/{tenant}/assets/{id}/events/{event}", s.authorize(s.changeAssetEvidence, assetsRead, tenantSetup, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/hunts", s.authorize(s.hunts, eventsRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/hunts", s.authorize(s.hunts, eventsRead))
+	mux.HandleFunc("DELETE /api/v1/tenants/{tenant}/hunts/{id}", s.authorize(s.hunts, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/events", s.authorize(s.searchEvents, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/event-archive", s.authorize(s.listEventArchive, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/events/{id}", s.authorize(s.eventDetail, eventsRead))
@@ -146,6 +150,9 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}/graph", s.authorize(s.investigationGraph("alert"), alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/graph", s.authorize(s.investigationGraph("case"), casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}/investigation", s.authorize(s.investigation, alertsRead, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/automation", s.authorize(s.automationHistory, casesRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/automation/triggers", s.authorize(s.automationTriggers, responseRequest))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/automation/triggers", s.authorize(s.automationTriggers, responseRequest))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/playbooks", s.authorize(s.listPlaybooks, responseRequest))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/playbooks", s.authorize(s.createPlaybook, responseRequest))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/cases/{id}/responses", s.authorize(s.responses, casesRead))
@@ -445,8 +452,9 @@ func (s server) ingest(w http.ResponseWriter, r *http.Request) {
 }
 
 type page[T any] struct {
-	Items []T    `json:"items"`
-	Next  string `json:"next,omitempty"`
+	Items []T        `json:"items"`
+	Next  string     `json:"next,omitempty"`
+	AsOf  *time.Time `json:"as_of,omitempty"`
 }
 
 const pageSize = 50
@@ -470,19 +478,41 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 		problem(w, http.StatusBadRequest, "Invalid queue severity.")
 		return
 	}
+	q, ok := readTriageQuery(w, r, after, true, p.permits(casesRead))
+	if !ok {
+		return
+	}
 	result := page[alertRow]{Items: []alertRow{}}
-	ctx := r.Context()
+	ctx, now := r.Context(), q.at
+	joins := ` LEFT JOIN omnitrix.cases c ON $5 AND (a.tenant,a.id)=(c.tenant,c.alert_id)
+		LEFT JOIN omnitrix.cases linked ON $5 AND (linked.tenant,linked.id)=(a.tenant,coalesce(c.id,a.triage_case_id))`
+	review := `EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(linked.tenant,linked.id)
+		AND r.state='active' AND r.playbook='priority_review' AND r.active_until>$6)`
+	query := `WITH queued AS (
+		SELECT id,created_at,0 AS score FROM omnitrix.alerts WHERE tenant=$1 AND ($4='' OR severity=$4)
+		AND ($2='' OR (created_at,id)<(SELECT created_at,id FROM omnitrix.alerts WHERE tenant=$1 AND id=nullif($2,'')::uuid))
+		ORDER BY created_at DESC,id DESC LIMIT $3
+	) `
+	args := []any{p.Tenant, after, pageSize + 1, severity, p.permits(casesRead), now}
+	if q.ranked() {
+		result.AsOf = &now
+		query = rankedQueueSQL(`SELECT a.id,a.created_at,a.severity,linked.status,linked.sla_deadline,linked.resolved_at,
+			linked.updated_at,`+review+` AS priority_review FROM omnitrix.alerts a`+joins+`
+			WHERE a.tenant=$1 AND ($4='' OR a.severity=$4)`, "$7", "$8::boolean", "$6::timestamptz")
+		args = append(args, q.sla, q.priority)
+	}
+	query += `SELECT a.id::text,a.title,a.severity,coalesce(c.id,a.triage_case_id)::text,a.created_at,a.rule_id::text,a.rule_version,
+		e.id::text,e.source,coalesce(e.normalized->>'actor',''),(e.normalized->>'class_uid')::bigint,e.received_at,
+		linked.status,linked.assigned_to,linked.sla_deadline,
+		CASE WHEN linked.sla_deadline IS NULL THEN 'pending'
+		     WHEN linked.status IN ('confirmed','benign') THEN
+		       CASE WHEN coalesce(linked.resolved_at,linked.updated_at)<=linked.sla_deadline THEN 'met' ELSE 'missed' END
+		     WHEN linked.sla_deadline<=$6 THEN 'overdue' ELSE 'within_sla' END,` + review + `
+		FROM queued JOIN omnitrix.alerts a ON a.tenant=$1 AND a.id=queued.id
+		JOIN omnitrix.events e ON (e.tenant,e.id)=(a.tenant,a.event_id)` + joins + `
+		ORDER BY queued.score DESC,queued.created_at DESC,queued.id DESC`
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `WITH queued AS (
-				SELECT * FROM omnitrix.alerts WHERE tenant=$1 AND ($4='' OR severity=$4) AND ($2='' OR (created_at,id) <
-					(SELECT created_at,id FROM omnitrix.alerts WHERE tenant=$1 AND id=nullif($2,'')::uuid))
-				ORDER BY created_at DESC,id DESC LIMIT $3
-			)
-			SELECT a.id::text, a.title, a.severity, coalesce(c.id,a.triage_case_id)::text, a.created_at, a.rule_id::text, a.rule_version,
-				e.id::text,e.source,coalesce(e.normalized->>'actor',''),(e.normalized->>'class_uid')::bigint,e.received_at
-			FROM queued a JOIN omnitrix.events e ON (e.tenant,e.id)=(a.tenant,a.event_id)
-			LEFT JOIN omnitrix.cases c ON (a.tenant,a.id)=(c.tenant,c.alert_id)
-			ORDER BY a.created_at DESC,a.id DESC`, p.Tenant, after, pageSize+1, severity)
+		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -492,13 +522,21 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 			var eventID, source, actor string
 			var class int
 			var received time.Time
+			var state *string
+			var linked linkedCaseTriage
 			if err := rows.Scan(&item.ID, &item.Title, &item.Severity, &item.CaseID, &item.CreatedAt, &item.RuleID, &item.RuleVersion,
-				&eventID, &source, &actor, &class, &received); err != nil {
+				&eventID, &source, &actor, &class, &received, &state, &linked.Owner, &linked.Deadline, &linked.SLAStatus, &linked.Priority); err != nil {
 				return err
 			}
 			if !p.permits(casesRead) {
 				item.CaseID = nil
 			}
+			if state != nil {
+				linked.Status = *state
+				item.LinkedCase = &linked
+			}
+			priority := scoreTriage(item.Severity, item.LinkedCase, now)
+			item.Priority = &priority
 			if p.permits(eventsRead) {
 				item.GroupKey = triageGroup(eventID, source, actor, class, received)
 				item.GroupActor, item.GroupSource = actor, source
@@ -567,6 +605,10 @@ const caseSelect = `SELECT c.id::text, c.alert_id::text, a.title, a.severity, c.
 	EXISTS(SELECT FROM omnitrix.events e WHERE e.tenant=a.tenant AND e.id=a.event_id AND e.normalized ? 'endpoint')
 	FROM omnitrix.cases c JOIN omnitrix.alerts a ON (c.tenant, c.alert_id) = (a.tenant, a.id)`
 
+func caseSelectAt(at string) string {
+	return strings.NewReplacer("clock_timestamp()", at, "statement_timestamp()", at).Replace(caseSelect)
+}
+
 func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
 	after, ok := cursor(w, r)
 	if !ok {
@@ -578,25 +620,43 @@ func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
 		return
 	}
 	status, assignee := r.URL.Query().Get("status"), r.URL.Query().Get("assignee")
-	if !slices.Contains([]string{"", "open", "investigating", "confirmed", "benign"}, status) ||
+	if !slices.Contains([]string{"", "active", "open", "investigating", "confirmed", "benign"}, status) ||
 		!slices.Contains([]string{"", "mine", "unassigned"}, assignee) {
 		problem(w, http.StatusBadRequest, "Invalid case status or assignee filter.")
 		return
 	}
+	q, ok := readTriageQuery(w, r, after, false, true)
+	if !ok {
+		return
+	}
 	result := page[caseRow]{Items: []caseRow{}}
 	ctx := r.Context()
+	criteria := ` WHERE c.tenant=$1 AND ($4='' OR a.severity=$4) AND ($5='' OR c.status=$5 OR ($5='active' AND c.status IN ('open','investigating')))
+		AND ($6='' OR ($6='mine' AND c.assigned_to=$7) OR ($6='unassigned' AND c.assigned_to IS NULL))`
+	query := caseSelect + criteria + `
+		AND ($2='' OR (c.created_at,c.id)<
+			(SELECT created_at,id FROM omnitrix.cases WHERE tenant=$1 AND id=nullif($2,'')::uuid))
+		ORDER BY c.created_at DESC,c.id DESC LIMIT $3`
+	args := []any{p.Tenant, after, pageSize + 1, severity, status, assignee, p.Subject}
+	if q.ranked() {
+		result.AsOf = &q.at
+		query = rankedQueueSQL(`SELECT c.id,c.created_at,a.severity,c.status,c.sla_deadline,c.resolved_at,c.updated_at,
+			EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(c.tenant,c.id)
+				AND r.state='active' AND r.playbook='priority_review' AND r.active_until>$8) AS priority_review
+			FROM omnitrix.cases c JOIN omnitrix.alerts a ON (a.tenant,a.id)=(c.tenant,c.alert_id)`+criteria,
+			"$9", "$10::boolean", "$8::timestamptz") +
+			caseSelectAt("$8") + ` JOIN queued ON queued.id=c.id WHERE c.tenant=$1
+			ORDER BY queued.score DESC,queued.created_at DESC,queued.id DESC`
+		args = append(args, q.at, q.sla, q.priority)
+	}
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, caseSelect+` WHERE c.tenant = $1 AND ($4='' OR a.severity=$4) AND ($5='' OR c.status=$5)
-			AND ($6='' OR ($6='mine' AND c.assigned_to=$7) OR ($6='unassigned' AND c.assigned_to IS NULL))
-			AND ($2 = '' OR (c.created_at, c.id) <
-			(SELECT created_at, id FROM omnitrix.cases WHERE tenant = $1 AND id = nullif($2, '')::uuid))
-			ORDER BY c.created_at DESC, c.id DESC LIMIT $3`, p.Tenant, after, pageSize+1, severity, status, assignee, p.Subject)
+		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			item, err := scanCase(rows)
+			item, err := scanCaseAt(rows, q.at)
 			if err != nil {
 				return err
 			}

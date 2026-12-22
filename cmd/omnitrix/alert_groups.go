@@ -83,7 +83,13 @@ func (s server) openCase(w http.ResponseWriter, r *http.Request, p session) {
 				return err
 			}
 		}
-		return attachGroupedAlerts(ctx, tx, p, item, unassigned)
+		if err := attachGroupedAlerts(ctx, tx, p, item, unassigned); err != nil {
+			return err
+		}
+		if status == http.StatusCreated {
+			return s.triggerCase(ctx, tx, p.Tenant, item)
+		}
+		return nil
 	})
 	switch {
 	case errors.Is(err, errAlertGroupChanged):

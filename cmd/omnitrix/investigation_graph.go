@@ -17,11 +17,12 @@ const (
 )
 
 type graphNode struct {
-	Key      string `json:"key"`
-	Kind     string `json:"kind"`
-	Label    string `json:"label"`
-	Context  string `json:"context,omitempty"`
-	RecordID string `json:"record_id,omitempty"`
+	Key       string `json:"key"`
+	Kind      string `json:"kind"`
+	Label     string `json:"label"`
+	Context   string `json:"context,omitempty"`
+	RecordID  string `json:"record_id,omitempty"`
+	EventTime int64  `json:"event_time,omitempty"`
 }
 
 type graphEdge struct {
@@ -69,7 +70,7 @@ func (b *graphBuilder) event(entities entityIndex, event eventRow) {
 	if label == "" {
 		label = event.SourceID
 	}
-	key := b.record("event", event.ID, label, event.Source+" · "+event.SourceID)
+	key := b.addNode(graphNode{Key: "event:" + event.ID, Kind: "event", RecordID: event.ID, Label: label, Context: event.Source + " · " + event.SourceID, EventTime: event.Event.Time})
 	observe := func(alias entityAlias, node graphNode, relationship string) {
 		observed := b.addNode(node)
 		b.connect(observed, key, relationship)

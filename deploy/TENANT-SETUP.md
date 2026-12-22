@@ -135,3 +135,13 @@ From a case, open **Response playbooks → New playbook**. Set a name and add or
 Apply [migration 046](../db/046_compliance_schedules.sql) and run at least one Omnitrix worker. In **Compliance → Report schedules**, users with existing compliance-export access can create, edit, pause, resume, and view runs for daily or weekly SOC 2 and ISO 27001 schedules. Choose a 1–90 day lookback and an optional first run in UTC. Leaving the first run blank on creation queues it for the next worker check. Recurring windows end at their scheduled UTC time.
 
 Workers coordinate through PostgreSQL. After downtime, the worker generates the most recent missed window and resumes the cadence. A transient database failure leaves the window due for retry. Other report-generation failures appear in history. Successful reports are stored as workspace-scoped snapshots with live links to the underlying evidence. The console lists the latest 50 runs per schedule and supports the same HTML export as on-demand reports.
+
+### Private event hunts
+
+Apply [migration 047](../db/047_saved_hunts.sql) after migration 046 before rolling out the new console. From Events, users with event read access can save up to 40 personal filter definitions per workspace and provider. Names are case-insensitive. A fixed UTC interval is limited to seven days. Relative windows recalculate at execution. These are stored searches, not scheduled detection rules. Include the new table in database backups. If reverting the application, leave the additive table in place to preserve saved definitions.
+
+### SOAR automation
+
+Apply [migration 048](../db/048_response_triggers.sql) before updating the app. Case creation checks this table in the same transaction. Keep it during an application rollback. Older versions ignore the triggers. Review the configuration before upgrading again.
+
+Assign response:request to playbook authors and response:review to independent reviewers. Under Automation, test a playbook against a case before enabling a case-open trigger. Each workspace allows one trigger per opening severity. New matching cases queue a request under the trigger owner's identity for 15 minutes. A trigger never approves a request. Removing a trigger leaves existing requests and active runs intact. Use Approvals to reject a request or Execution history to roll back an active run.

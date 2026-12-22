@@ -46,16 +46,27 @@ func scanEvents(rows pgx.Rows) ([]eventRow, error) {
 	return items, rows.Err()
 }
 
+func validEventFilters(text, actor, source string) bool {
+	return !(len(text) > 160 || len(actor) > 256 || !utf8.ValidString(text) || !utf8.ValidString(actor) ||
+		strings.ContainsRune(text, 0) || strings.ContainsRune(actor, 0) || (source != "" && !identifier.MatchString(source)))
+}
+
 func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) {
 	after, ok := cursor(w, r)
 	if !ok {
 		return
 	}
 	input := r.URL.Query()
+	conditions, parseErr := parseHunt(input.Get("expression"))
+	if parseErr != nil {
+		problem(w, 400, parseErr.Error())
+		return
+	}
+	summary := huntSummary{Fields: map[string][]huntValue{}}
+	aggregate := input.Get("summary") == "1"
 	source, actor := input.Get("source"), input.Get("actor")
 	text := strings.TrimSpace(input.Get("q"))
-	if len(text) > 160 || len(actor) > 256 || !utf8.ValidString(text) || !utf8.ValidString(actor) ||
-		strings.ContainsRune(text, 0) || strings.ContainsRune(actor, 0) || (source != "" && !identifier.MatchString(source)) {
+	if !validEventFilters(text, actor, source) {
 		problem(w, http.StatusBadRequest, "Invalid search parameters.")
 		return
 	}
@@ -85,7 +96,16 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 	result := page[eventRow]{Items: []eventRow{}}
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		query := `SELECT ` + eventFields + ` FROM omnitrix.events e
+		if aggregate || len(conditions) > 0 {
+			if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='5s'"); err != nil {
+				return err
+			}
+		}
+		projection := eventFields
+		if aggregate {
+			projection = huntProjection
+		}
+		query := `SELECT ` + projection + ` FROM omnitrix.events e
             WHERE e.tenant = $1 AND e.received_at >= $2 AND e.received_at < $3`
 		key := "e.received_at,e.id"
 		args := []any{p.Tenant, from, to}
@@ -97,7 +117,7 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 			if len(terms) == 0 {
 				return auditRead(ctx, tx, p, "events.searched", "", map[string]int{"returned": 0})
 			}
-			query = `SELECT ` + eventFields + ` FROM omnitrix.event_terms candidate
+			query = `SELECT ` + projection + ` FROM omnitrix.event_terms candidate
                 JOIN omnitrix.events e ON (e.tenant,e.id) = (candidate.tenant,candidate.event_id)
                 WHERE candidate.tenant=$1 AND candidate.received_at >= $2 AND candidate.received_at < $3
                 AND candidate.term = $4 AND NOT EXISTS (
@@ -120,6 +140,15 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 		}
 		if actor != "" {
 			filter(` AND e.normalized->>'actor' = $%d`, actor)
+		}
+		for _, condition := range conditions {
+			filter(condition.clause, condition.value)
+		}
+		if aggregate {
+			if err := summarizeHunt(ctx, tx, query, args, &summary); err != nil {
+				return err
+			}
+			return auditRead(ctx, tx, p, "events.summarized", "", map[string]int{"conditions": len(conditions)})
 		}
 		if after != "" {
 			filter(` AND (`+key+`) < (SELECT received_at,id FROM omnitrix.events WHERE tenant=$1 AND id=$%d)`, after)
@@ -146,6 +175,10 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 	})
 	if err != nil {
 		dbError(w, err)
+		return
+	}
+	if aggregate {
+		reply(w, 200, summary)
 		return
 	}
 	if len(result.Items) > pageSize {

@@ -87,9 +87,10 @@ type detectionVersion struct {
 
 const detectionFields = "rule_id::text, version, definition, state, author, created_at, tested_at, last_dry_run, reviewer, decided_at"
 
-func scanDetection(row pgx.Row) (detectionVersion, error) {
+func scanDetection(row pgx.Row, extra ...any) (detectionVersion, error) {
 	var v detectionVersion
-	err := row.Scan(&v.ID, &v.Version, &v.Definition, &v.State, &v.Author, &v.CreatedAt, &v.TestedAt, &v.LastDryRun, &v.Reviewer, &v.DecidedAt)
+	targets := []any{&v.ID, &v.Version, &v.Definition, &v.State, &v.Author, &v.CreatedAt, &v.TestedAt, &v.LastDryRun, &v.Reviewer, &v.DecidedAt}
+	err := row.Scan(append(targets, extra...)...)
 	return v, err
 }
 
@@ -102,6 +103,10 @@ func detectionError(w http.ResponseWriter, err error) {
 }
 
 func (s server) detectionCatalog(w http.ResponseWriter, r *http.Request, p session) {
+	if r.URL.Query().Get("catalog") == "attack" {
+		reply(w, http.StatusOK, enterpriseAttack)
+		return
+	}
 	s.listDetections(w, r, p, true)
 }
 
@@ -110,9 +115,14 @@ func (s server) detectionHistory(w http.ResponseWriter, r *http.Request, p sessi
 }
 
 func (s server) listDetections(w http.ResponseWriter, r *http.Request, p session, catalog bool) {
+	type deployment struct {
+		Version int  `json:"version"`
+		Enabled bool `json:"enabled"`
+	}
 	result := struct {
-		Items []detectionVersion `json:"items"`
-		Next  int                `json:"next,omitempty"`
+		Published map[string]deployment `json:"published,omitempty"`
+		Items     []detectionVersion    `json:"items"`
+		Next      int                   `json:"next,omitempty"`
 	}{Items: []detectionVersion{}}
 	ctx := r.Context()
 	var before int
@@ -128,12 +138,14 @@ func (s server) listDetections(w http.ResponseWriter, r *http.Request, p session
 		var rows pgx.Rows
 		var err error
 		if catalog {
-			rows, err = tx.Query(ctx, `SELECT `+detectionFields+`
-				FROM (SELECT latest.* FROM omnitrix.detection_versions AS roots CROSS JOIN LATERAL (
+			result.Published = make(map[string]deployment)
+			rows, err = tx.Query(ctx, `SELECT `+detectionFields+`, deployed_version, deployed_enabled
+				FROM (SELECT latest.*, deployed.version deployed_version, (deployed.definition->>'enabled')::boolean deployed_enabled FROM omnitrix.detection_versions AS roots CROSS JOIN LATERAL (
 					SELECT * FROM omnitrix.detection_versions history
 					WHERE history.tenant=$1 AND history.rule_id=roots.rule_id
 					ORDER BY history.version DESC LIMIT 1
 				) AS latest
+ LEFT JOIN omnitrix.detection_versions deployed ON deployed.tenant=roots.tenant AND deployed.rule_id=roots.rule_id AND deployed.state='published'
 				WHERE roots.tenant=$1 AND roots.version=1) AS catalog ORDER BY rule_id`, p.Tenant)
 		} else {
 			rows, err = tx.Query(ctx, `SELECT `+detectionFields+` FROM omnitrix.detection_versions
@@ -145,9 +157,21 @@ func (s server) listDetections(w http.ResponseWriter, r *http.Request, p session
 		}
 		defer rows.Close()
 		for rows.Next() {
-			v, err := scanDetection(rows)
+			var version *int
+			var enabled *bool
+			var extra []any
+			if catalog {
+				extra = []any{&version, &enabled}
+			}
+			v, err := scanDetection(rows, extra...)
 			if err != nil {
 				return err
+			}
+			if version != nil && enabled != nil {
+				result.Published[v.ID] = deployment{*version, *enabled}
+			}
+			if !p.permits(eventsRead) {
+				v.LastDryRun = nil
 			}
 			result.Items = append(result.Items, v)
 		}
@@ -286,6 +310,9 @@ func (s server) decideDetection(w http.ResponseWriter, r *http.Request, p sessio
 	if err != nil {
 		detectionError(w, err)
 		return
+	}
+	if !p.permits(eventsRead) {
+		updated.LastDryRun = nil
 	}
 	reply(w, http.StatusOK, updated)
 }

@@ -111,6 +111,12 @@ func TestGrowthFlow(t *testing.T) {
 	}
 
 	path := "tenants/" + a
+	var fleet operationsStatus
+	call("GET", path+"/operations?overview=1", "delegate", nil, 403, nil)
+	call("GET", path+"/operations?overview=1", "admin", nil, 200, &fleet)
+	if fleet.Fleet == nil || fleet.Fleet.Total != 1 || fleet.Fleet.Waiting != 1 {
+		t.Fatalf("unexpected fleet %+v", fleet)
+	}
 	var operations operationsStatus
 	call("GET", path+"/operations", "delegate", nil, 403, nil)
 	call("GET", "tenants/"+b+"/operations", "admin", nil, 403, nil)
@@ -136,6 +142,19 @@ func TestGrowthFlow(t *testing.T) {
 	call("GET", path+"/operations", "admin", nil, 200, &operations)
 	if operations.MissingSources != 1 || operations.Sources[0].MissingSince == nil {
 		t.Fatalf("missing-data alert was not opened: %+v", operations)
+	}
+	// An unhealthy source beyond the default page must still lead the overview.
+	original := s.config.sources[a]
+	many := make([]sourcePolicy, 0, sourcePageSize+2)
+	for i := 0; i <= sourcePageSize; i++ {
+		many = append(many, sourcePolicy{Source: fmt.Sprintf("agent-%03d", i), StaleMinutes: 60})
+	}
+	s.config.sources[a] = append(many, original...)
+	var summary operationsStatus
+	call("GET", path+"/operations?overview=1", "admin", nil, 200, &summary)
+	s.config.sources[a] = original
+	if summary.Fleet == nil || summary.Fleet.Total != sourcePageSize+2 || len(summary.Sources) != 5 || summary.Sources[0].Source != "identity" || summary.MissingSources != 1 {
+		t.Fatalf("connector overview lost an off-page problem: %+v", summary)
 	}
 	var healthHistory page[connectorHistoryEntry]
 	historyPath := path + "/operations/health-history?source=identity"
@@ -241,6 +260,21 @@ func TestGrowthFlow(t *testing.T) {
 	}
 
 	search := path + "/events?q=investigation+fixture&source=identity&to=" + now.Add(time.Minute).Format(time.RFC3339)
+	var huntStats huntSummary
+	call("GET", search+"&summary=1&expression=message~FIXTURE", "delegate", nil, 200, &huntStats)
+	var total int64
+	for _, n := range huntStats.Bins {
+		total += n
+	}
+	if total != 56 || !reflect.DeepEqual(huntStats.Fields["source"], []huntValue{{"identity", 56}}) {
+		t.Fatalf("full hunt summary: %+v", huntStats)
+	}
+	call("GET", search+"&expression=raw%3Dprivate", "delegate", nil, 400, nil)
+	var narrowed page[eventRow]
+	call("GET", search+"&expression=actor%3Dshared-actor%0Asource_event_id%21%3Dlate", "delegate", nil, 200, &narrowed)
+	if len(narrowed.Items) != 3 {
+		t.Fatalf("advanced hunt returned %d", len(narrowed.Items))
+	}
 	var firstPage, secondPage page[eventRow]
 	call("GET", search, "delegate", nil, 200, &firstPage)
 	if len(firstPage.Items) != 50 || firstPage.Next == "" {

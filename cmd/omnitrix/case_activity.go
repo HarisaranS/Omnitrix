@@ -121,6 +121,13 @@ SELECT key,kind,at,actor,detail FROM activity
 WHERE ($6::timestamptz IS NULL OR (at,key COLLATE "C")<($6,$7::text COLLATE "C"))
 ORDER BY at DESC,key COLLATE "C" DESC LIMIT $8`
 
+// Keep discussion refreshes independent of the full audit and evidence union.
+const discussionQuery = `SELECT 'entry:'||id::text,kind,created_at,actor,jsonb_build_object('note',note)
+ FROM omnitrix.case_activity
+ WHERE tenant=$1 AND case_id=$2 AND kind='note'
+ AND ($3::timestamptz IS NULL OR (created_at,id)<($3,nullif($4,'')::uuid))
+ ORDER BY created_at DESC,id DESC LIMIT $5`
+
 func (s server) caseTimeline(w http.ResponseWriter, r *http.Request, p session) {
 	var before *time.Time
 	var key string
@@ -136,6 +143,10 @@ func (s server) caseTimeline(w http.ResponseWriter, r *http.Request, p session) 
 			problem(w, http.StatusBadRequest, "Invalid timeline cursor.")
 			return
 		}
+		if r.URL.Query().Get("view") == "discussion" && (!strings.HasPrefix(k, "entry:") || !uuidPattern.MatchString(strings.TrimPrefix(k, "entry:"))) {
+			problem(w, 400, "Invalid discussion cursor.")
+			return
+		}
 		before, key = &at, k
 	}
 	id, ctx := r.PathValue("id"), r.Context()
@@ -148,8 +159,13 @@ func (s server) caseTimeline(w http.ResponseWriter, r *http.Request, p session) 
 		if err := tx.QueryRow(ctx, "SELECT 1 FROM omnitrix.cases WHERE tenant=$1 AND id=$2", p.Tenant, id).Scan(&exists); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, activityQuery, p.Tenant, id, p.permits(eventsRead), p.permits(alertsRead) && p.permits(eventsRead),
-			p.permits(caseCoordinate), before, key, pageSize+1)
+		query := activityQuery
+		args := []any{p.Tenant, id, p.permits(eventsRead), p.permits(alertsRead) && p.permits(eventsRead), p.permits(caseCoordinate), before, key, pageSize + 1}
+		if r.URL.Query().Get("view") == "discussion" {
+			query = discussionQuery
+			args = []any{p.Tenant, id, before, strings.TrimPrefix(key, "entry:"), pageSize + 1}
+		}
+		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}

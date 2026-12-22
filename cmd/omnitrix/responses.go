@@ -38,10 +38,11 @@ type responseRun struct {
 const responseFields = `id::text,playbook,version,case_revision,duration_minutes,
 	reason,state,requester,reviewer,approval_deadline,active_until,coalesce(authored_playbook_id::text,''),authored_title,step_preview`
 
-func scanResponse(row pgx.Row) (responseRun, error) {
+func scanResponse(row pgx.Row, extra ...any) (responseRun, error) {
 	var run responseRun
-	err := row.Scan(&run.ID, &run.Playbook, &run.Version, &run.Revision, &run.Minutes,
-		&run.Reason, &run.State, &run.Requester, &run.Reviewer, &run.Deadline, &run.Until, &run.AuthoredID, &run.AuthoredTitle, &run.Steps)
+	targets := []any{&run.ID, &run.Playbook, &run.Version, &run.Revision, &run.Minutes,
+		&run.Reason, &run.State, &run.Requester, &run.Reviewer, &run.Deadline, &run.Until, &run.AuthoredID, &run.AuthoredTitle, &run.Steps}
+	err := row.Scan(append(targets, extra...)...)
 	return run, err
 }
 
@@ -112,10 +113,7 @@ func (s server) previewResponse(w http.ResponseWriter, r *http.Request, p sessio
 				WHERE tenant=$1 AND id=$2`, p.Tenant, plan.AuthoredID).Scan(&title, &plan.Playbook, &plan.Minutes, &definition); err != nil {
 				return err
 			}
-			for _, step := range definition {
-				steps = append(steps, playbookStepPreview{playbookStep: step,
-					Matches: (step.Status == "" || step.Status == caseStatus) && (step.Severity == "" || step.Severity == severity)})
-			}
+			steps = evaluateSteps(definition, caseStatus, severity)
 		}
 		run, err := scanResponse(tx.QueryRow(ctx, `INSERT INTO omnitrix.responses
             (tenant,case_id,playbook,version,case_revision,duration_minutes,requester,authored_playbook_id,authored_title,step_preview)
