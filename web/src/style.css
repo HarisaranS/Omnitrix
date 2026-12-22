@@ -268,3 +268,6 @@ textarea { width: 100%; resize: vertical; }
 
 .detail-toolbar { flex-wrap: wrap; }
 .detail-navigation { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+.dashboard-team-picker button { max-width: 100%; overflow-wrap: anywhere; }
+.dashboard-team-picker button[aria-pressed="true"] { color: #0b142e; background: var(--accent); }

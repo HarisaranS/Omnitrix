@@ -140,9 +140,9 @@ jobs:
         run: |
           go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
           npm --prefix web audit --audit-level=high
-      - name: Test console pages across browsers and analyst workflow in Chromium
+      - name: Test full browser workflows in Chromium, Firefox, and WebKit
         env:
-          OMNITRIX_CROSS_BROWSER: "1"
+          PGPASSWORD: ci-admin-password
           OMNITRIX_BINARY: ${{ runner.temp }}/omnitrix
           OMNITRIX_EVIDENCE_VERIFIER_BINARY: ${{ runner.temp }}/omnitrix-verify-evidence
           OMNITRIX_MISP_BINARY: ${{ runner.temp }}/misp-connector
@@ -150,7 +150,13 @@ jobs:
         run: |
           cd web
           npx playwright install --with-deps chromium firefox webkit
-          npm run test:e2e
+          for engine in chromium firefox webkit; do
+            database="omnitrix_browser_${engine}"
+            createdb -h 127.0.0.1 -U postgres --template=omnitrix_test "$database"
+            OMNITRIX_BROWSER="$engine" \
+              OMNITRIX_TEST_DATABASE="postgres://omnitrix_app:ci-app-password@127.0.0.1:5432/$database?sslmode=disable" \
+              npm run test:e2e
+          done
 
   deployment:
     runs-on: ubuntu-24.04

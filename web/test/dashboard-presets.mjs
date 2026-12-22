@@ -55,7 +55,7 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
     assert.equal((await presets(otherTenant, "blue", "preset-blue-only")).status, 403);
     assert.equal((await presets(tenant, "blue", subject, { revision: 0, ...stored.presets[0] })).status, 409);
 
-    await dashboard.getByLabel("Dashboard team", { exact: true }).selectOption("red");
+    await dashboard.getByRole("group", { name: "Dashboard team" }).getByRole("button", { name: "red", exact: true }).press("Enter");
     await select.waitFor();
     assert.deepEqual(await select.locator("option").allTextContents(), ["Workspace layout"]);
     await save("Escalations");
@@ -63,7 +63,7 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
     assert.deepEqual(await select.locator("option").allTextContents(), ["Workspace layout"]);
     await save("Other workspace");
     await open(tenant);
-    await dashboard.getByLabel("Dashboard team", { exact: true }).selectOption("blue");
+    await dashboard.getByRole("group", { name: "Dashboard team" }).getByRole("button", { name: "blue", exact: true }).press("Enter");
     await select.waitFor();
     assert.deepEqual(await select.locator("option").allTextContents(), ["Workspace layout", "Triage (team default)", "Investigation"]);
     await select.selectOption("Triage");
@@ -140,7 +140,7 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
     }
     assert.deepEqual(await (await presets(tenant, "red")).json(), red);
 
-    await dashboard.getByLabel("Dashboard team", { exact: true }).selectOption("red");
+    await dashboard.getByRole("group", { name: "Dashboard team" }).getByRole("button", { name: "red", exact: true }).press("Enter");
     await select.waitFor();
     async function importFile(file) {
       await dashboard.getByRole("button", { name: "Import preset JSON", exact: true }).click();

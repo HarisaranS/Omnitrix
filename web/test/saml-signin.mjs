@@ -4,7 +4,14 @@ import { createServer } from "node:http";
 
 export async function testSAMLSignInConsole(browser, origin, workspace) {
   const context = await browser.newContext();
-  const idp = createServer((req, res) => res.end("Local identity provider"));
+  const idp = createServer((req, res) => {
+    if (req.url === "/redirect") {
+      res.writeHead(303, { location: "http://127.0.0.1:" + idp.address().port + "/sso" });
+      res.end();
+      return;
+    }
+    res.end("Local identity provider");
+  });
   idp.listen(0, "127.0.0.1");
   try {
     await once(idp, "listening");
@@ -19,7 +26,7 @@ export async function testSAMLSignInConsole(browser, origin, workspace) {
       const query = new URL(route.request().url()).searchParams;
       assert.equal(query.get("workspace"), workspace);
       assert.equal(query.get("return_to"), evidence);
-      return route.fulfill({ status: 303, headers: { location: sso } });
+      return route.continue({ url: new URL("/redirect", sso).href });
     });
     await page.goto(origin + evidence);
     assert.equal(await page.getByLabel("Workspace ID").inputValue(), workspace);

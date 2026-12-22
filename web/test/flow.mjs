@@ -239,17 +239,12 @@ try {
   assert.equal(submitted.status, 200);
   assert.deepEqual((await submitted.json()).map((result) => result.status), ["accepted", "accepted"]);
 
-  if (process.env.OMNITRIX_CROSS_BROWSER === "1") {
-    for (const engine of [firefox, webkit]) {
-      const pageBrowser = await engine.launch();
-      try {
-        await testConsolePages({ browser: pageBrowser, origin: url, tenant, secret });
-      } finally {
-        await pageBrowser.close();
-      }
-    }
-  }
-  browser = await chromium.launch({ executablePath: process.env.OMNITRIX_CHROME || undefined });
+  const browserName = process.env.OMNITRIX_BROWSER ?? "chromium";
+  const engine = new Map([["chromium", chromium], ["firefox", firefox], ["webkit", webkit]]).get(browserName);
+  assert(engine, "OMNITRIX_BROWSER must be chromium, firefox, or webkit.");
+  browser = await engine.launch(browserName === "chromium" && process.env.OMNITRIX_CHROME
+    ? { executablePath: process.env.OMNITRIX_CHROME }
+    : {});
   await testSAMLSignInConsole(browser, url, tenant);
   await testConsolePages({ browser, origin: url, tenant, secret });
   const analystContext = await browser.newContext({
@@ -480,6 +475,14 @@ try {
   await page.getByLabel("Framework").selectOption("iso27001");
   await page.getByRole("button", { name: "Generate report" }).click();
   await page.getByRole("heading", { name: "ISO 27001 evidence report" }).waitFor();
+  const [isoDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download HTML report" }).click(),
+  ]);
+  assert.equal(isoDownload.suggestedFilename(), "omnitrix-iso27001-evidence.html");
+  const isoHTML = await readFile(await isoDownload.path(), "utf8");
+  assert(isoHTML.includes("A.8.16") && isoHTML.includes(url + "/?evidence=audit"));
+
   for (const [index, label] of ["Case details", "Event details", "Audit record"].entries()) {
     const target = await page.context().newPage();
     await target.goto(url + links[index]);
@@ -724,7 +727,7 @@ try {
   await testDashboardLayout({ page, url, secret, tenant, otherTenant });
   await testDashboardPresets({ page, url, secret, tenant, otherTenant });
   assert.deepEqual(errors, []);
-  console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
+  console.log(browserName + " browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {
   try {
     await browser?.close();

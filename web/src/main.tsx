@@ -1850,14 +1850,11 @@ function DashboardWorkspace({ base, refresh, membership }: { base: string; refre
     return previous === "" || (previous && teams.includes(previous)) ? previous : teams[0] ?? "";
   });
   return <>
-    {teams.length > 0 && <div className="dashboard-toolbar dashboard-team-picker">
-      <label>Dashboard team <select aria-label="Dashboard team" value={team} onChange={(event) => {
-        setTeam(event.target.value);
-        dashboardPreference(preference, event.target.value);
-      }}>
-        <option value="">Workspace dashboard</option>
-        {teams.map((id) => <option key={id}>{id}</option>)}
-      </select></label>
+    {teams.length > 0 && <div className="dashboard-toolbar dashboard-team-picker" role="group" aria-label="Dashboard team">
+      {["", ...teams].map((id) => <button key={id} type="button" aria-pressed={team === id}
+        onClick={() => { setTeam(id); dashboardPreference(preference, id); }}>
+        {id || "Workspace dashboard"}
+      </button>)}
     </div>}
     <Dashboards key={team} base={base} refresh={refresh} team={team} preference={preference + ":" + team}
       canCustomize={membership.scopes.includes("tenant:setup")} />

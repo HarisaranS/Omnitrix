@@ -122,7 +122,13 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   const fromClosure = page.waitForEvent("download");
   await links.getByRole("link", { name: filename, exact: true }).click();
   const downloaded = await fromClosure;
-  assert.equal(downloaded.suggestedFilename(), filename);
+  if (page.context().browser().browserType().name() === "webkit") {
+    assert.equal(verified.headers.get("content-disposition"), 'attachment; filename="' + filename + '"');
+    // WebKit can normalize spaces in suggested download filenames.
+    assert([filename, filename.replaceAll(" ", "_")].includes(downloaded.suggestedFilename()));
+  } else {
+    assert.equal(downloaded.suggestedFilename(), filename);
+  }
   assert.deepEqual(await readFile(await downloaded.path()), content);
   const saved = (await (await api(casePath + "/closure-reports")).json()).items[0];
   assert.equal(saved.disposition, "benign");
@@ -474,7 +480,9 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
     await offline.getByText("Ready for offline verification", { exact: true }).waitFor();
     await browserContext.setOffline(true);
     const requests = [];
-    offline.on("request", (request) => requests.push(request.url()));
+    offline.on("request", (request) => {
+      if (/^(https?|wss?):/.test(request.url())) requests.push(request.url());
+    });
     await offline.getByLabel(/Case evidence ZIP/).setInputFiles(newZIP);
     await offline.getByLabel(/Auditor package/).setInputFiles(currentPackageFile);
     await offline.getByLabel(/Trusted public key/).setInputFiles(newRoot.replacementPublic);
@@ -540,7 +548,7 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   try {
     const attempts = [];
     disconnected.on("request", (request) => {
-      if (/^https?:/.test(request.url())) attempts.push(request.url());
+      if (/^(https?|wss?):/.test(request.url())) attempts.push(request.url());
     });
     const standalone = await disconnected.newPage();
     await standalone.goto(pathToFileURL(downloadedPath).href);
