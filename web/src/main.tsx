@@ -1744,6 +1744,9 @@ type DashboardData = {
 
 type DashboardPreset = { name: string; layout: Omit<DashboardLayout, "revision"> };
 type PresetCatalog = { revision: number; default: string; presets: DashboardPreset[] };
+type PresetAction = "rename" | "duplicate" | "delete";
+const presetActionLabels = { rename: "Rename preset", duplicate: "Duplicate preset", delete: "Delete preset" };
+const presetActionResults = { rename: "Preset renamed.", duplicate: "Preset duplicated.", delete: "Preset deleted." };
 
 function dashboardPreference(key: string, value?: string) {
   try {
@@ -1789,7 +1792,9 @@ function Dashboards({ base, refresh, canCustomize, team, preference }: { base: s
   const [selection, setSelection] = useState(() => dashboardPreference(preference));
   const [presetName, setPresetName] = useState("");
   const [presetRevision, setPresetRevision] = useState(0);
-  const selected = catalog?.presets.find(({ name }) => name === (selection ?? catalog?.default));
+  const [manage, setManage] = useState<{ action: PresetAction; name: string; newName: string; revision: number }>();
+  const selected = selection === "" ? undefined : catalog?.presets.find(({ name }) => name === selection)
+    ?? catalog?.presets.find(({ name }) => name === catalog.default);
   const effectiveRange = range ?? selected?.layout.default_range;
   const { data, error, login, setData } = useRecord<DashboardData>(
     path + (effectiveRange ? "?range=" + effectiveRange : ""), refresh + reload);
@@ -1798,6 +1803,36 @@ function Dashboards({ base, refresh, canCustomize, team, preference }: { base: s
     dashboardPreference(preference, name);
     setRange(undefined);
     setSaved("");
+  }
+
+  function managePreset(action: PresetAction) {
+    if (!catalog || !selected || busy) return;
+    setManage({ action, name: selected.name, newName: action === "rename" ? selected.name : "", revision: catalog.revision });
+    setSaved("");
+    setSaveError("");
+  }
+
+  async function savePresetAction() {
+    if (!manage || busy) return;
+    setBusy(true);
+    setSaveError("");
+    try {
+      const next = await api<PresetCatalog>(presetPath, {
+        method: "PUT", body: JSON.stringify({
+          action: manage.action, revision: manage.revision, name: manage.name,
+          ...(manage.action === "delete" ? {} : { new_name: manage.newName.trim() }),
+        }),
+      });
+      setCatalog(next);
+      choosePreset(manage.action === "delete" ? next.default : manage.newName.trim());
+      setManage(undefined);
+      setSaved(presetActionResults[manage.action]);
+    } catch (failure) {
+      setSaveError(message(failure));
+      setReload((count) => count + 1);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function setTeamDefault() {
@@ -1883,13 +1918,13 @@ function Dashboards({ base, refresh, canCustomize, team, preference }: { base: s
         <option value="7d">7 daily buckets</option>
       </select></label>
       {team && catalog && <label>Dashboard preset <select aria-label="Dashboard preset"
-        value={selected?.name ?? ""} disabled={busy || !!draft} onChange={(event) => choosePreset(event.target.value)}>
+        value={selected?.name ?? ""} disabled={busy || !!draft || !!manage} onChange={(event) => choosePreset(event.target.value)}>
         <option value="">Workspace layout</option>
         {catalog.presets.map(({ name }) => <option key={name} value={name}>{name}{catalog.default === name ? " (team default)" : ""}</option>)}
       </select></label>}
-      {team && selected && catalog?.default !== selected.name && !draft && <button type="button" disabled={busy}
+      {team && selected && catalog?.default !== selected.name && !draft && !manage && <button type="button" disabled={busy}
         onClick={() => void setTeamDefault()}>Set as team default</button>}
-      {data && !draft && (team ? !!catalog : canCustomize) && <button type="button" disabled={busy} onClick={() => {
+      {data && !draft && !manage && (team ? !!catalog : canCustomize) && <button type="button" disabled={busy} onClick={() => {
         setDraft(selected ? { ...selected.layout, revision: 0 } : data.layout);
         setPresetName(selected?.name ?? "");
         setPresetRevision(catalog?.revision ?? 0);
@@ -1897,6 +1932,26 @@ function Dashboards({ base, refresh, canCustomize, team, preference }: { base: s
         setSaved("");
       }}>Customize dashboard</button>}
     </div>
+    {team && selected && !draft && !manage && <div className="dashboard-toolbar dashboard-preset-actions">
+      <button type="button" disabled={busy} onClick={() => managePreset("rename")}>Rename preset</button>
+      <button type="button" disabled={busy} onClick={() => managePreset("duplicate")}>Duplicate preset</button>
+      <button type="button" disabled={busy || catalog?.default === selected.name}
+        onClick={() => managePreset("delete")}>Delete preset</button>
+      {catalog?.default === selected.name && <small className="muted">Choose another team default before deleting this preset.</small>}
+    </div>}
+    {manage && <form aria-label={presetActionLabels[manage.action]} onSubmit={(event) => {
+      event.preventDefault();
+      void savePresetAction();
+    }}>
+      <p>{presetActionLabels[manage.action]} <strong>{manage.name}</strong>{manage.action === "delete" ? " for this team?" : ""}</p>
+      {manage.action !== "delete" && <label>New preset name <input aria-label="New preset name" required maxLength={60}
+        disabled={busy} value={manage.newName} onChange={(event) => setManage({ ...manage, newName: event.target.value })} /></label>}
+      <div className="dashboard-toolbar">
+        <button type="submit" disabled={busy || (manage.action !== "delete" && !manage.newName.trim())}>
+          {manage.action === "delete" ? "Confirm deletion" : presetActionLabels[manage.action]}</button>
+        <button type="button" disabled={busy} onClick={() => { setManage(undefined); setSaveError(""); }}>Cancel</button>
+      </div>
+    </form>}
     {team && catalogError && <p role="alert">{catalogError}</p>}
     {!draft && saveError && <p role="alert">{saveError}</p>}
     {saved && <p role="status">{saved}</p>}

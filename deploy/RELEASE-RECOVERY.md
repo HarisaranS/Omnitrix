@@ -20,7 +20,7 @@ Apply [migration 042](../db/042_dashboard_presets.sql) and configure `dashboard_
 }
 ```
 
-In **Dashboards**, choose a team and select **Customize dashboard**. Enter a new preset name to save a layout or use the existing name to update it. Select **Set as team default** to make the current preset the starting layout for teammates without a saved selection. The console remembers your last selection in the current browser for this account, workspace, and team. The layouts and team defaults are stored in PostgreSQL. **Workspace dashboard** opens the shared workspace layout. Team members can edit their team's presets. Workspace administration does not confer membership in other dashboard teams.
+In **Dashboards**, choose a team and select **Customize dashboard**. Enter a new preset name to save a layout or use the existing name to update it. Select **Set as team default** to make the current preset the starting layout for teammates without a saved selection. The console remembers your last selection in the current browser for this account, workspace, and team. The layouts and team defaults are stored in PostgreSQL. **Workspace dashboard** opens the shared workspace layout. Team members can edit, rename, duplicate, and delete their team's presets. Renaming the default keeps it as the default. A duplicate starts with the same layout and leaves the existing default in place. To delete the default, set another preset as the default first. Deletes require confirmation. Workspace administration does not confer membership in other dashboard teams.
 
 ## Scheduled backups
 
