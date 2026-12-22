@@ -91,9 +91,10 @@ function OfflineVerifier() {
     setInputError("");
   }
 
-  function verify(event: FormEvent<HTMLFormElement>) {
+  async function verify(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (status !== "ready" || busy || !worker.current) return;
+    const instance = worker.current;
+    if (status !== "ready" || busy || !instance) return;
     clearResult();
     const data = new FormData(event.currentTarget);
     const files = [];
@@ -112,7 +113,15 @@ function OfflineVerifier() {
       return;
     }
     setBusy(true);
-    worker.current.postMessage({ files, issuer, fingerprint });
+    try {
+      // Keep file reads in the document that owns the input. A worker under
+      // a file: page cannot read cloned File objects in WebKit.
+      const buffers = await Promise.all(files.map((file) => file.arrayBuffer()));
+      if (worker.current === instance) instance.postMessage({ buffers, issuer, fingerprint }, buffers);
+    } catch {
+      setInputError("The verifier could not read the selected local files.");
+      setBusy(false);
+    }
   }
 
   return <>

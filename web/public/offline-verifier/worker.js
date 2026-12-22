@@ -20,17 +20,17 @@ async function prepare() {
   const { instance } = await WebAssembly.instantiate(wasm, go.importObject);
   go.run(instance).catch(reportUnavailable);
   if (typeof self.omnitrixVerifyEvidence !== "function") throw new Error("Verifier did not initialize.");
-  self.addEventListener("message", async ({ data }) => {
+  self.addEventListener("message", ({ data }) => {
     let result;
     try {
-      const [archive, pack, pem] = await Promise.all(data.files.map((file) => file.arrayBuffer()));
+      const [archive, pack, pem] = data.buffers;
       result = JSON.parse(self.omnitrixVerifyEvidence(
         new Uint8Array(archive), new Uint8Array(pack), new Uint8Array(pem), data.issuer, data.fingerprint,
       ));
     } catch {
       result = {
         receipt: { export_id: null, auditor_package_sha256: null, signing_key_id: null, result: "failed" },
-        error: "The verifier could not read the selected local files.",
+        error: "The verifier could not process the selected local files.",
       };
     }
     self.postMessage({ type: "result", ...result });

@@ -242,16 +242,18 @@ try {
   const browserName = process.env.OMNITRIX_BROWSER ?? "chromium";
   const engine = new Map([["chromium", chromium], ["firefox", firefox], ["webkit", webkit]]).get(browserName);
   assert(engine, "OMNITRIX_BROWSER must be chromium, firefox, or webkit.");
-  browser = await engine.launch(browserName === "chromium" && process.env.OMNITRIX_CHROME
+  const launch = () => engine.launch(browserName === "chromium" && process.env.OMNITRIX_CHROME
     ? { executablePath: process.env.OMNITRIX_CHROME }
     : {});
+  browser = await launch();
   await testSAMLSignInConsole(browser, url, tenant);
   await testConsolePages({ browser, origin: url, tenant, secret });
-  const analystContext = await browser.newContext({
-    // In a deployed environment these headers are injected by the authenticated gateway.
+  // In a deployed environment these headers are injected by the authenticated gateway.
+  const analystOptions = {
     extraHTTPHeaders: { "X-Omnitrix-Subject": "browser-analyst", "X-Omnitrix-Proxy-Secret": secret },
     viewport: { width: 1280, height: 800 },
-  });
+  };
+  const analystContext = await browser.newContext(analystOptions);
   const page = await analystContext.newPage();
   page.setDefaultTimeout(6000);
   const errors = [];
@@ -724,8 +726,16 @@ try {
   await verifyWorkspaceAliasEdits(workspaceAliases);
   await testAliasSuggestions({ page, url, tenant, otherTenant, otherToken: otherBrowserToken,
     secret, providerTenant, suggestionCollectors, sendEndpoint, evidenceVerification });
-  await testDashboardLayout({ page, url, secret, tenant, otherTenant });
-  await testDashboardPresets({ page, url, secret, tenant, otherTenant });
+  // Start the dashboard persistence checks in a fresh browser process after
+  // the workflow that opens multiple offline and signed-download contexts.
+  await browser.close();
+  browser = await launch();
+  const dashboardContext = await browser.newContext(analystOptions);
+  const dashboardPage = await dashboardContext.newPage();
+  dashboardPage.on("pageerror", (error) => errors.push(error.message));
+  await dashboardPage.goto(url);
+  await testDashboardLayout({ page: dashboardPage, url, secret, tenant, otherTenant });
+  await testDashboardPresets({ page: dashboardPage, url, secret, tenant, otherTenant });
   assert.deepEqual(errors, []);
   console.log(browserName + " browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {
