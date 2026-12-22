@@ -39,9 +39,21 @@ Use the connector matrix for feed coverage and the tables below to track capabil
 | Assets and detections | Automatic asset discovery and enrichment, deeper ATT&CK mapping of provider rules, richer cross-event rules, behavior baselines, and additional native threat-intelligence providers |
 | Analyst workflow | Additional dashboard widget types |
 | SOAR and Copilot | A playbook authoring interface, more approval-gated response integrations, read-only investigative tools, and measured analyst-confirmed triage quality |
-| Compliance and reporting | Additional evidence templates, scheduled reports, MTTD and MTTR across the full investigation lifecycle, and auditor validation |
+| Compliance and reporting | Additional evidence templates, scheduled reports, and auditor validation of the alert-to-disposition lifecycle measurements |
 | Administration and APIs | SCIM and SAML, deployable customer connector jobs, MSSP branding, explicit data residency controls, and the blueprint's extensibility interfaces |
 | Enterprise qualification | Production throughput and latency measurements, independent failure-domain recovery, live provider qualification, and external compliance assessments |
+
+## Phase acceptance
+
+The delivery sequence in [ENGINEERING.md](ENGINEERING.md) governs release acceptance. These rows distinguish the locally exercised capabilities from the evidence required to close out each blueprint phase.
+
+| Blueprint phase | Current capability | Remaining acceptance work |
+| --- | --- | --- |
+| 0 · Design | OCSF normalization, bounded PostgreSQL intake and search, versioned rules, and deployment profiles are documented | Finalize customer entitlements and provider choices alongside the pilot workload. |
+| 1 · Foundation | The local browser and database suites exercise authenticated intake, deduplication, detection, evidence search, and case creation | Qualify the selected live providers and benchmark representative event sizes, tenant skew, retention, and analyst concurrency. |
+| 2 · Core SOC | Correlation, case ownership and disposition, response approvals, Copilot citations, and linked compliance exports have local coverage. Dashboards report sampled event-to-alert detection and opening-alert-to-disposition timing. | Run the full workflow using the pilot identity provider, live telemetry and response integrations. Have operators validate the measurements and review reports. |
+| 3 · Enterprise readiness | The repository includes tenant isolation, delegated access, encrypted backup and restore, local failover fixtures, retention settings, and offline evidence verification | Validate independent failure domains, external retention, and recovery targets in the deployment topology. Complete enterprise identity and provisioning work and obtain external platform audit evidence. |
+| 4 · Differentiation | Threat-intelligence matching, analyst feedback, and configurable team dashboards have local coverage | Establish labeled Copilot evaluation data and accuracy targets, qualify provider integrations, and implement the remaining distribution and industry reporting features. |
 
 ## Single-workspace workflow review
 

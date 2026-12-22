@@ -1724,6 +1724,10 @@ type DashboardWidget = { id: keyof typeof dashboardWidgetLabels; width: "half" |
 type DashboardLayout = { revision: number; default_range: DashboardRange; widgets: DashboardWidget[] };
 
 type DashboardData = {
+  lifecycle: {
+    detection_samples: number; resolution_samples: number;
+    mean_detection_seconds: number | null; mean_resolution_seconds: number | null;
+  };
   layout: DashboardLayout;
   range: DashboardRange;
   attack_matrix: {
@@ -2062,6 +2066,14 @@ function Dashboards({ base, refresh, canCustomize, team, preference }: { base: s
   </section>;
 }
 
+function dashboardDuration(seconds: number | null) {
+  if (seconds === null) return "No samples";
+  if (seconds < 60) return seconds.toFixed(1) + " s";
+  if (seconds < 3600) return (seconds / 60).toFixed(1) + " min";
+  if (seconds < 86400) return (seconds / 3600).toFixed(1) + " h";
+  return (seconds / 86400).toFixed(1) + " d";
+}
+
 function DashboardResults({ data, widgets }: { data: DashboardData; widgets: DashboardWidget[] }) {
   const { buckets } = data;
   const total = (key: "ingested" | "replayed" | "alerts" | "critical" | "high") =>
@@ -2085,6 +2097,16 @@ function DashboardResults({ data, widgets }: { data: DashboardData; widgets: Das
         <div><dt>Critical and high</dt><dd>{count.format(total("critical") + total("high"))}</dd></div>
       </dl>
       <DashboardBars buckets={buckets} field="alerts" label="Alert volume" />
+      <details className="dashboard-detail">
+        <summary>Detection and resolution times</summary>
+        <dl className="dashboard-totals">
+          <div><dt>Mean time to detect</dt><dd>{dashboardDuration(data.lifecycle.mean_detection_seconds)}</dd>
+            <span className="muted">{count.format(data.lifecycle.detection_samples)} sampled alerts</span></div>
+          <div><dt>Mean time to case disposition</dt><dd>{dashboardDuration(data.lifecycle.mean_resolution_seconds)}</dd>
+            <span className="muted">{count.format(data.lifecycle.resolution_samples)} resolved cases</span></div>
+        </dl>
+        <p>Detection measures event time to alert. Disposition measures the case’s opening alert to its current resolution. Both use alerts in the selected period and exclude replayed events.</p>
+      </details>
     </section>,
     "rule-activity": () => <details className="dashboard-detail">
         <summary>Rule activity by source</summary>

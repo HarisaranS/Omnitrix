@@ -51,7 +51,15 @@ type dashboardTechnique struct {
 	ActiveRules []dashboardMappedRule `json:"active_rules"`
 }
 
+type dashboardLifecycle struct {
+	DetectionSamples      int      `json:"detection_samples"`
+	ResolutionSamples     int      `json:"resolution_samples"`
+	MeanDetectionSeconds  *float64 `json:"mean_detection_seconds"`
+	MeanResolutionSeconds *float64 `json:"mean_resolution_seconds"`
+}
+
 type dashboardResult struct {
+	Lifecycle           dashboardLifecycle      `json:"lifecycle"`
 	Layout              dashboardLayout         `json:"layout"`
 	Range               string                  `json:"range"`
 	AttackMatrix        attackMatrix            `json:"attack_matrix"`
@@ -81,8 +89,19 @@ const dashboardSQL = `WITH bounds AS (
 	WHERE a.tenant=$1 AND a.created_at>=(SELECT start_at FROM period) AND a.created_at<=(SELECT end_at FROM period)
 	ORDER BY a.created_at DESC,a.id DESC LIMIT ($4::int+1)
 ), sampled_detections AS MATERIALIZED (
-	SELECT d.*, e.source, e.received_at FROM (SELECT * FROM detections ORDER BY created_at DESC,id DESC LIMIT $4) d
+	SELECT d.*, e.source, e.received_at, e.was_replayed, (e.normalized->>'time')::bigint AS event_ms FROM (SELECT * FROM detections ORDER BY created_at DESC,id DESC LIMIT $4) d
 	JOIN omnitrix.events e ON e.tenant=$1 AND e.id=d.event_id
+), lifecycle_samples AS (
+	SELECT CASE WHEN NOT d.was_replayed AND d.event_ms <= extract(epoch FROM d.created_at)*1000
+		THEN extract(epoch FROM d.created_at)::double precision - d.event_ms::double precision/1000 END AS detection_seconds,
+		CASE WHEN NOT d.was_replayed AND c.resolved_at >= d.created_at
+			THEN extract(epoch FROM c.resolved_at-d.created_at)::double precision END AS resolution_seconds
+	FROM sampled_detections d
+	LEFT JOIN omnitrix.cases c ON (c.tenant,c.alert_id)=($1,d.id) AND c.status IN ('confirmed','benign')
+), lifecycle AS (
+	SELECT count(detection_seconds) AS detection_samples, count(resolution_seconds) AS resolution_samples,
+		avg(detection_seconds) AS mean_detection_seconds, avg(resolution_seconds) AS mean_resolution_seconds
+	FROM lifecycle_samples
 ), rule_activity AS MATERIALIZED (
 	SELECT d.rule_id,d.rule_version AS version,max(d.title) AS title,d.source,count(*) AS alerts,max(d.created_at) AS last_alert_at
 	FROM sampled_detections d GROUP BY d.rule_id,d.rule_version,d.source
@@ -108,7 +127,8 @@ SELECT w.end_at,
 	coalesce(d.high,0),coalesce(d.medium,0),coalesce(d.low,0),i.lag,d.delay,
 	CASE WHEN b=w.start_at THEN coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.alerts DESC,r.last_alert_at DESC,r.rule_id,r.version,r.source)
 		FROM (SELECT * FROM rule_activity ORDER BY alerts DESC,last_alert_at DESC,rule_id,version,source LIMIT $5) r),'[]'::jsonb) END,
-	(SELECT count(*)>$5 FROM rule_activity)
+	(SELECT count(*)>$5 FROM rule_activity),
+	CASE WHEN b=w.start_at THEN (SELECT to_jsonb(lifecycle) FROM lifecycle) END
 FROM period w CROSS JOIN LATERAL generate_series(w.start_at,w.current_bucket,w.span) b
 LEFT JOIN ingest i ON i.bucket=b LEFT JOIN detect d ON d.bucket=b ORDER BY b`
 
@@ -145,8 +165,12 @@ func (s server) dashboard(w http.ResponseWriter, r *http.Request, p session) {
 		result.Buckets, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (dashboardBucket, error) {
 			var b dashboardBucket
 			var activity []dashboardRuleActivity
+			var lifecycle *dashboardLifecycle
 			err := row.Scan(&result.AsOf, &result.IngestionLimited, &result.DetectionLimited, &b.StartsAt, &b.Ingested, &b.Replayed,
-				&b.Alerts, &b.Critical, &b.High, &b.Medium, &b.Low, &b.IngestionLagSeconds, &b.DetectionDelaySeconds, &activity, &result.RuleActivityLimited)
+				&b.Alerts, &b.Critical, &b.High, &b.Medium, &b.Low, &b.IngestionLagSeconds, &b.DetectionDelaySeconds, &activity, &result.RuleActivityLimited, &lifecycle)
+			if lifecycle != nil {
+				result.Lifecycle = *lifecycle
+			}
 			if activity != nil {
 				result.RuleActivity = activity
 			}

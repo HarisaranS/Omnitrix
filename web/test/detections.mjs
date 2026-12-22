@@ -108,6 +108,9 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await coverage(tenant, [1]);
   await coverage(otherTenant, []);
   await page.getByRole("button", { name: "Dashboards", exact: true }).click();
+  await page.getByText("Detection and resolution times", { exact: true }).click();
+  await page.getByText("Mean time to detect", { exact: true }).waitFor();
+  await page.getByText("Mean time to case disposition", { exact: true }).waitFor();
   const heatmap = page.getByRole("group", { name: "Tactic coverage heatmap" });
   await heatmap.getByRole("button", { name: /^Initial Access / }).click();
   const techniqueTable = page.getByRole("region", { name: "ATT&CK techniques" });
