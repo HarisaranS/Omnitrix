@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { chromium } from "playwright";
+import { chromium, firefox, webkit } from "playwright";
 import { testMISP } from "./misp.mjs";
 import { testSigninSequence } from "./signin-sequence.mjs";
 import { testComplianceSchedules } from "./compliance-schedules.mjs";
@@ -239,6 +239,16 @@ try {
   assert.equal(submitted.status, 200);
   assert.deepEqual((await submitted.json()).map((result) => result.status), ["accepted", "accepted"]);
 
+  if (process.env.OMNITRIX_CROSS_BROWSER === "1") {
+    for (const engine of [firefox, webkit]) {
+      const pageBrowser = await engine.launch();
+      try {
+        await testConsolePages({ browser: pageBrowser, origin: url, tenant, secret });
+      } finally {
+        await pageBrowser.close();
+      }
+    }
+  }
   browser = await chromium.launch({ executablePath: process.env.OMNITRIX_CHROME || undefined });
   await testSAMLSignInConsole(browser, url, tenant);
   await testConsolePages({ browser, origin: url, tenant, secret });

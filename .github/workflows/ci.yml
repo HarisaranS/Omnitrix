@@ -140,15 +140,16 @@ jobs:
         run: |
           go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
           npm --prefix web audit --audit-level=high
-      - name: Test analyst workflow in Chromium
+      - name: Test console pages across browsers and analyst workflow in Chromium
         env:
+          OMNITRIX_CROSS_BROWSER: "1"
           OMNITRIX_BINARY: ${{ runner.temp }}/omnitrix
           OMNITRIX_EVIDENCE_VERIFIER_BINARY: ${{ runner.temp }}/omnitrix-verify-evidence
           OMNITRIX_MISP_BINARY: ${{ runner.temp }}/misp-connector
           OMNITRIX_CLOUDTRAIL_BINARY: ${{ runner.temp }}/cloudtrail-connector
         run: |
           cd web
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox webkit
           npm run test:e2e
 
   deployment:

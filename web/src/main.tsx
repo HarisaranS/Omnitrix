@@ -341,7 +341,13 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
         )}
         {selection && (
           <section className="panel detail" aria-label="Investigation details" ref={detail} tabIndex={-1}
-            onKeyDown={(event) => { if (event.key === "Escape" && event.target === event.currentTarget) closeDetail(); }}>
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && (event.target === event.currentTarget ||
+                (event.target instanceof HTMLElement && event.target.closest(".detail-toolbar")))) {
+                event.preventDefault();
+                closeDetail();
+              }
+            }}>
             <div className="detail-toolbar">
               <span>{selection.section === "alerts" ? "Alert details" : selection.section === "cases" ? "Case details" : selection.section === "audit" ? "Audit record" : "Event details"}</span>
               <div className="detail-navigation">

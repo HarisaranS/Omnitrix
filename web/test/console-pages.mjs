@@ -43,12 +43,12 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
         if (route && current !== "page") {
           const request = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/tenants/" + tenant + route,
             { timeout: 8000 });
-          await tab.click();
+          await tab.press("Enter");
           const response = await request;
           assert.equal(response.status(), 200, label + " data");
           await response.finished();
         } else {
-          await tab.click();
+          await tab.press("Enter");
         }
         await page.getByRole("heading", { name: heading, exact: true }).waitFor();
         assert.equal(await tab.getAttribute("aria-current"), "page");
@@ -84,6 +84,24 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
     assert.equal(await queueError.count(), 0);
     assert.deepEqual(failures, ["503 /api/v1/tenants/" + tenant + "/cases"]);
 
+    await nav.getByRole("button", { name: "Alerts", exact: true }).press("Enter");
+    const queue = page.getByRole("region", { name: "Alert queue", exact: true });
+    const row = queue.getByRole("button", { name: /Failed sign-in/ }).first();
+    await row.press("Enter");
+    const pane = page.getByRole("region", { name: "Investigation details" });
+    assert(await pane.evaluate((element) => element === document.activeElement));
+    await pane.getByRole("button", { name: "Open source event", exact: true }).press("Enter");
+    await pane.getByRole("heading", { name: "browser-event", exact: true }).waitFor();
+    await pane.getByRole("button", { name: "Back to previous evidence" }).press("Enter");
+    await pane.getByRole("heading", { name: "Failed sign-in", exact: true }).waitFor();
+    assert(await pane.evaluate((element) => element === document.activeElement));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      "The open investigation panel must fit a 320px viewport");
+    await pane.getByRole("button", { name: "Close", exact: true }).focus();
+    await page.keyboard.press("Escape");
+    await pane.waitFor({ state: "hidden" });
+    assert(await row.evaluate((element) => element === document.activeElement));
+
   } finally {
     await desktop.close();
   }
@@ -109,5 +127,5 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
       await page.context().close();
     }
   }
-  console.log("Console page sweep passed: 11 sections at desktop and mobile widths, keyboard entry, viewer and delegated navigation, scoped evidence links, schedule editor at 320px, and recovery after a failed request");
+  console.log(browser.browserType().name() + " console page sweep passed: 11 sections at desktop and mobile widths, keyboard entry and evidence pivots, viewer and delegated navigation, scoped evidence links, schedule editor at 320px, and recovery after a failed request");
 }
