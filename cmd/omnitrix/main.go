@@ -248,6 +248,7 @@ func run() error {
 			detectionWorkers.Go(func() { s.detectionWorker(ctx, rules, offset) })
 		}
 		detectionWorkers.Go(func() { s.responseWorker(ctx) })
+		detectionWorkers.Go(func() { s.complianceScheduleWorker(ctx) })
 		detectionWorkers.Go(func() { s.caseSLAWorker(ctx) })
 		detectionWorkers.Go(func() { s.sourceWatchWorker(ctx) })
 		detectionWorkers.Go(func() { s.dataRetentionWorker(ctx) })

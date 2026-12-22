@@ -10,6 +10,7 @@ import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
 import { testMISP } from "./misp.mjs";
 import { testSigninSequence } from "./signin-sequence.mjs";
+import { testComplianceSchedules } from "./compliance-schedules.mjs";
 import { testSAMLSignInConsole } from "./saml-signin.mjs";
 import { testConsolePages } from "./console-pages.mjs";
 import { createWorkspaceAliasFixtures, verifyWorkspaceAliasEdits } from "./workspace-aliases.mjs";
@@ -129,7 +130,7 @@ try {
       { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, tenant_admin: true, jira_ticket_creation: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
       { subject: "browser-viewer", tenant, role: "viewer" },
       { subject: "browser-reviewer", tenant, role: "analyst", detection_scopes: ["rules:review"], response_scopes: ["response:review"] },
-      { subject: "foreign-only", tenant: otherTenant, role: "analyst", tenant_admin: true },
+      { subject: "foreign-only", tenant: otherTenant, role: "analyst", tenant_admin: true, compliance_exports: true },
       { subject: "browser-analyst", tenant: otherTenant, role: "analyst", response_scopes: ["response:request"], detection_scopes: ["rules:author"] },
     ],
     delegations: [{
@@ -475,6 +476,7 @@ try {
     if (index === 2) await target.getByText(/Actor user:browser-analyst/).waitFor();
     await target.close();
   }
+  await testComplianceSchedules({ page, url, tenant, otherTenant, secret });
   await page.getByRole("button", { name: "Cases", exact: true }).click();
   await page.getByRole("button", { name: /Failed sign-in Benign/i }).click();
   for (const width of [390, 320]) {

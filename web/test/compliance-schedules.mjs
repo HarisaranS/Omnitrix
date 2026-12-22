@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { setTimeout } from "node:timers/promises";
+
+export async function testComplianceSchedules({ page, url, tenant, otherTenant, secret }) {
+  const panel = page.getByRole("region", { name: "Scheduled compliance reports" });
+  const form = panel.getByRole("form", { name: "Compliance schedule editor" });
+  const history = panel.getByRole("region", { name: "Scheduled report run history" });
+  const root = url + "/api/v1/tenants/";
+  const headers = (subject) => ({
+    "X-Omnitrix-Subject": subject, "X-Omnitrix-Proxy-Secret": secret,
+  });
+  const path = (workspace) => root + workspace + "/compliance/schedules";
+  const created = [];
+  for (const [name, framework, cadence] of [["Weekly SOC evidence", "soc2", "weekly"], ["Daily ISO evidence", "iso27001", "daily"]]) {
+    await panel.getByRole("button", { name: "New schedule" }).click();
+    await form.getByLabel("Schedule name").fill(name);
+    await form.getByLabel("Report framework").selectOption(framework);
+    await form.getByLabel("Frequency").selectOption(cadence);
+    const [response] = await Promise.all([
+      page.waitForResponse((item) => item.url() === path(tenant) && item.request().method() === "POST"),
+      form.getByRole("button", { name: "Save schedule" }).click(),
+    ]);
+    assert.equal(response.status(), 201, await response.text());
+    created.push(await response.json());
+  }
+
+  for (const schedule of created) {
+    const runsURL = path(tenant) + "/" + schedule.id + "/runs";
+    let entries = [];
+    for (let attempt = 0; attempt < 45; attempt++) {
+      const response = await fetch(runsURL, { headers: headers("browser-analyst") });
+      assert.equal(response.status, 200, await response.clone().text());
+      entries = await response.json();
+      if (entries.length) break;
+      await setTimeout(200);
+    }
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].succeeded, true);
+    const reportURL = runsURL + "/" + entries[0].id;
+    const foreign = await fetch(path(otherTenant) + "/" + schedule.id + "/runs/" + entries[0].id,
+      { headers: headers("foreign-only") });
+    assert.equal(foreign.status, 404);
+    const report = await (await fetch(reportURL, { headers: headers("browser-analyst") })).json();
+    assert.equal(report.tenant, tenant);
+    assert.equal(report.framework, schedule.framework);
+    assert.equal(Date.parse(report.to), Date.parse(entries[0].scheduled_at));
+    assert.equal(Date.parse(report.to) - Date.parse(report.from), schedule.days * 86400000);
+    const evidence = report.sections.flatMap(({ evidence }) => evidence);
+    assert(evidence.length > 0);
+    assert(evidence.every(({ href }) => new URL(href, url).searchParams.get("tenant") === tenant));
+    await panel.getByRole("button", { name: "Run history for " + schedule.name }).click();
+    await history.getByRole("button", { name: "View report" }).click();
+    await page.getByRole("heading", { name: (schedule.framework === "soc2" ? "SOC 2" : "ISO 27001") + " evidence report" }).waitFor();
+  }
+
+  const schedule = created[0];
+  await panel.getByRole("button", { name: "Pause " + schedule.name }).click();
+  await panel.getByRole("button", { name: "Resume " + schedule.name }).waitFor();
+  await panel.getByRole("button", { name: "Edit " + schedule.name }).click();
+  await form.getByLabel("Lookback days").fill("14");
+  await form.getByRole("button", { name: "Save schedule" }).click();
+  await form.waitFor({ state: "hidden" });
+  await panel.getByRole("listitem").filter({ hasText: schedule.name }).getByText(/14 day lookback/).waitFor();
+  await panel.getByRole("button", { name: "Resume " + schedule.name }).click();
+  await panel.getByRole("button", { name: "Pause " + schedule.name }).waitFor();
+  const response = await fetch(path(otherTenant), { headers: headers("foreign-only") });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), []);
+  assert.equal((await fetch(path(tenant), { headers: headers("browser-viewer") })).status, 403);
+  const stored = await (await fetch(path(tenant), { headers: headers("browser-analyst") })).json();
+  assert(stored.some(({ id, days, enabled }) => id === schedule.id && days === 14 && enabled));
+  console.log("Scheduled compliance reports passed: SOC 2 and ISO 27001, worker generation, stored evidence, history, pause, edit, resume, and workspace isolation");
+}

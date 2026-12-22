@@ -2588,6 +2588,7 @@ function CompliancePanel({ base }: { base: string }) {
         </select>
         <button type="submit" disabled={busy}>{busy ? "Generating…" : "Generate report"}</button>
       </form>
+      <ComplianceSchedules path={base + "/compliance/schedules"} viewReport={setReport} />
       {error && <p role="alert">{error}</p>}
       {report && (
         <div>
@@ -2622,6 +2623,130 @@ function AuditDetail({ path }: { path: string }) {
     <p>Actor {data.actor}</p>
     {data.resource && <p>Resource {data.resource}</p>}
   </div>;
+}
+
+type ComplianceSchedule = {
+  id: string; name: string; framework: ComplianceReport["framework"]; cadence: "daily" | "weekly";
+  days: number; enabled: boolean; next_run: string; revision: number;
+};
+type ScheduledComplianceRun = {
+  id: string; framework: ComplianceReport["framework"]; days: number; scheduled_at: string;
+  finished_at: string; succeeded: boolean;
+};
+
+function ComplianceSchedules({ path, viewReport }: { path: string; viewReport: (report: ComplianceReport) => void }) {
+  const [refresh, setRefresh] = useState(0);
+  const catalog = useRecord<ComplianceSchedule[]>(path, refresh);
+  const [editor, setEditor] = useState<"new" | ComplianceSchedule>();
+  const [history, setHistory] = useState<ComplianceSchedule>();
+  const runs = useRecord<ScheduledComplianceRun[]>(history ? path + "/" + history.id + "/runs" : "", refresh);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+  const existing = editor === "new" ? undefined : editor;
+  const reload = () => setRefresh((value) => value + 1);
+
+  async function save(input: object, item?: ComplianceSchedule) {
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const updated = await api<ComplianceSchedule>(item ? path + "/" + item.id : path, {
+        method: item ? "PUT" : "POST",
+        body: JSON.stringify({ ...input, revision: item?.revision ?? 0 }),
+      });
+      if (history?.id === updated.id) setHistory(updated);
+      setEditor(undefined);
+      reload();
+      setStatus("Schedule saved.");
+    } catch (failure) {
+      setError(message(failure));
+      reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const next = String(form.get("next_run") || "");
+    void save({
+      name: form.get("name"), framework: form.get("framework"), cadence: form.get("cadence"),
+      days: Number(form.get("days")), enabled: form.has("enabled"),
+      ...(next ? { next_run: new Date(next + "Z").toISOString() } : {}),
+    }, existing);
+  }
+
+  async function openReport(scheduleID: string, runID: string) {
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      viewReport(await api<ComplianceReport>(path + "/" + scheduleID + "/runs/" + runID));
+      setStatus("Report loaded below.");
+    } catch (failure) {
+      setError(message(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section aria-label="Scheduled compliance reports">
+    <h2>Report schedules</h2>
+    <div className="dashboard-toolbar">
+      <button disabled={busy} onClick={() => setEditor("new")}>New schedule</button>
+      <button disabled={busy} onClick={reload}>Refresh schedules and runs</button>
+    </div>
+    {(error || catalog.error || runs.error) && <p role="alert">{error || catalog.error || runs.error}</p>}
+    {status && <p role="status">{status}</p>}
+    {editor && <form key={existing?.id ?? "new"} className="search-form notice" aria-label="Compliance schedule editor" onSubmit={submit}>
+      <label>Schedule name<input name="name" defaultValue={existing?.name} required maxLength={100} disabled={busy} /></label>
+      <label>Report framework<select name="framework" defaultValue={existing?.framework ?? "soc2"} disabled={busy}>
+        <option value="soc2">SOC 2</option><option value="iso27001">ISO 27001</option>
+      </select></label>
+      <label>Frequency<select name="cadence" defaultValue={existing?.cadence ?? "weekly"} disabled={busy}>
+        <option value="daily">Daily</option><option value="weekly">Weekly</option>
+      </select></label>
+      <label>Lookback days<input type="number" name="days" min={1} max={90} defaultValue={existing?.days ?? 7} required disabled={busy} /></label>
+      <label>First run (UTC)<input type="datetime-local" name="next_run" disabled={busy}
+        aria-describedby="schedule-start-hint" /></label>
+      <p id="schedule-start-hint" className="muted">{existing ? "Leave blank to keep the next run time." : "Leave blank to run on the next worker check."}</p>
+      <label><span>Enabled</span><input type="checkbox" name="enabled" defaultChecked={existing?.enabled ?? true} disabled={busy} /></label>
+      <button disabled={busy} type="submit">Save schedule</button>
+      <button disabled={busy} type="button" onClick={() => setEditor(undefined)}>Cancel</button>
+    </form>}
+    {!catalog.data && !catalog.error && <p role="status">Loading report schedules…</p>}
+    {catalog.data?.length === 0 && <p>No report schedules.</p>}
+    <ul className="entity-events">
+      {catalog.data?.map((item) => <li key={item.id}>
+        <strong>{item.name}</strong>
+        <p>{frameworkLabel[item.framework]} · {item.cadence} · {item.days} day lookback</p>
+        <p>{item.enabled ? <>Next run <time dateTime={item.next_run}>{formatDate(item.next_run)}</time></> : "Paused"}</p>
+        <div className="dashboard-toolbar">
+          <button disabled={busy} onClick={() => setEditor(item)}>Edit {item.name}</button>
+          <button disabled={busy} onClick={() => void save({
+            name: item.name, framework: item.framework, cadence: item.cadence, days: item.days, enabled: !item.enabled,
+          }, item)}>{item.enabled ? "Pause" : "Resume"} {item.name}</button>
+          <button disabled={busy} onClick={() => { runs.setData(undefined); setHistory(item); reload(); }}>Run history for {item.name}</button>
+        </div>
+      </li>)}
+    </ul>
+    {history && <section aria-label="Scheduled report run history">
+      <h3>Run history for {history.name}</h3>
+      <p>Latest 50 runs</p>
+      {!runs.data && !runs.error && <p role="status">Loading run history…</p>}
+      {runs.data?.length === 0 && <p>No runs for this schedule.</p>}
+      <ul className="entity-events">
+        {runs.data?.map((run) => <li key={run.id}>
+          <strong>{frameworkLabel[run.framework]} · {run.succeeded ? "Completed" : "Failed"}</strong>
+          <p>Scheduled <time dateTime={run.scheduled_at}>{formatDate(run.scheduled_at)}</time> · {run.days} day lookback</p>
+          <p>Finished <time dateTime={run.finished_at}>{formatDate(run.finished_at)}</time></p>
+          {run.succeeded && <button disabled={busy} onClick={() => void openReport(history.id, run.id)}>View report</button>}
+        </li>)}
+      </ul>
+    </section>}
+  </section>;
 }
 
 function usePage<T>(path: string, refresh: number) {

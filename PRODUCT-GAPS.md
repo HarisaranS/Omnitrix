@@ -39,7 +39,7 @@ Use the connector matrix for feed coverage and the tables below to track capabil
 | Assets and detections | Automatic asset discovery and enrichment, deeper ATT&CK mapping of provider rules, richer cross-event rules, behavior baselines, and additional native threat-intelligence providers |
 | Analyst workflow | Additional dashboard widget types |
 | SOAR and Copilot | More approval-gated response integrations and playbook actions, read-only investigative tools, and measured analyst-confirmed triage quality |
-| Compliance and reporting | Additional evidence templates, scheduled reports, and auditor validation of the alert-to-disposition lifecycle measurements |
+| Compliance and reporting | Additional evidence templates and auditor validation of the alert-to-disposition lifecycle measurements |
 | Administration and APIs | Live SCIM and SAML provider qualification, deployable customer connector jobs, MSSP branding, explicit data residency controls, and the blueprint's extensibility interfaces |
 | Enterprise qualification | Production throughput and latency measurements, independent failure-domain recovery, live provider qualification, and external compliance assessments |
 
@@ -77,7 +77,7 @@ The workspace navigation is capability-scoped. The review below maps console sur
 | Alerts, cases, events, and assets | Group alerts, filter alert severity and case severity, status, and assignment before pagination, open and close queue details by keyboard, search and pivot to evidence, explore entity timelines and the investigation graph, assign cases and tasks, file closure reports, and inspect custody | Measure filtered queue latency at pilot volume and validate keyboard-only investigations with analysts. Automatic asset discovery and enrichment require backend support. |
 | Rules and threat intelligence | Edit and dry-run rule versions, publish through review, inspect MITRE ATT&CK tactic and rule coverage, import indicators, and monitor MISP | Broader correlation conditions and behavior baselines need backend capabilities before the console can manage them. |
 | Dashboard, operations, and setup | Inspect ingestion and detection with a saved workspace widget layout, onboard collectors and team members, inspect health and lag, and replay failed records | Named team presets and defaults are available. New widget types need additional product scope. Customer-operated connector deployment requires orchestration support. |
-| Case response and reporting | Author case-local multi-step playbooks with status and severity conditions, preview and request approval, then inspect execution and rollback, link Slack and Jira activity, and generate linked SOC 2 and ISO 27001 reports | External playbook actions, report scheduling, and additional frameworks require supported backend models and APIs. |
+| Case response and reporting | Author case-local multi-step playbooks with status and severity conditions, preview and request approval, then inspect execution and rollback, link Slack and Jira activity, and generate or schedule linked SOC 2 and ISO 27001 reports and review saved runs | External playbook actions and additional frameworks require supported backend models and APIs. |
 | Auditor handoff | Download the signed case export and trust material, verify the downloadable verifier before opening, run it offline, and save or preview the verification receipt | Validate the handoff with independent auditors and the deployment’s trusted key distribution process. |
 
 ### Frontend verification

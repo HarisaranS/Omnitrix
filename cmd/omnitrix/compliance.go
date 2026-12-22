@@ -123,7 +123,7 @@ func (s server) complianceReport(w http.ResponseWriter, r *http.Request, p sessi
 	if !readJSON(w, r, 2048, &input) {
 		return
 	}
-	controls, ok := complianceControls[input.Framework]
+	_, ok := complianceControls[input.Framework]
 	now := time.Now().UTC()
 	if input.Days != 0 {
 		if input.Days < 1 || input.Days > 90 || !input.From.IsZero() || !input.To.IsZero() {
@@ -140,20 +140,13 @@ func (s server) complianceReport(w http.ResponseWriter, r *http.Request, p sessi
 		problem(w, http.StatusBadRequest, "Choose SOC 2 or ISO 27001 and a past reporting window up to 90 days.")
 		return
 	}
-	report := complianceReport{Version: 1, Framework: input.Framework, Tenant: p.Tenant, From: input.From.UTC(), To: input.To.UTC(),
-		Generated: now, Edition: "2017 Trust Services Criteria (2022 points of focus)",
-		Scope: "Selected operational evidence for auditor review. Case entries use the latest stored case state. This report makes no assessment of control effectiveness."}
-	if input.Framework == "iso27001" {
-		report.Edition = "ISO/IEC 27001:2022 Annex A"
-	}
+	var report complianceReport
 	ctx := r.Context()
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
-		for _, control := range controls {
-			section, err := readEvidenceSection(ctx, tx, report, control)
-			if err != nil {
-				return err
-			}
-			report.Sections = append(report.Sections, section)
+		var err error
+		report, err = buildComplianceReport(ctx, tx, p.Tenant, input.Framework, input.From, input.To, now)
+		if err != nil {
+			return err
 		}
 		return audit(ctx, tx, p.Tenant, p.actor(), "compliance.report_generated", report.Framework,
 			map[string]any{"from": report.From, "to": report.To, "mapping_version": report.Version})
@@ -166,6 +159,23 @@ func (s server) complianceReport(w http.ResponseWriter, r *http.Request, p sessi
 		w.Header().Set("Content-Disposition", `attachment; filename="omnitrix-`+report.Framework+`-evidence.json"`)
 	}
 	reply(w, http.StatusOK, report)
+}
+
+func buildComplianceReport(ctx context.Context, tx pgx.Tx, tenant, framework string, from, to, now time.Time) (complianceReport, error) {
+	report := complianceReport{Version: 1, Framework: framework, Tenant: tenant, From: from.UTC(), To: to.UTC(),
+		Generated: now.UTC(), Edition: "2017 Trust Services Criteria (2022 points of focus)",
+		Scope: "Selected operational evidence for auditor review. Case entries use the latest stored case state. This report makes no assessment of control effectiveness."}
+	if framework == "iso27001" {
+		report.Edition = "ISO/IEC 27001:2022 Annex A"
+	}
+	for _, control := range complianceControls[framework] {
+		section, err := readEvidenceSection(ctx, tx, report, control)
+		if err != nil {
+			return report, err
+		}
+		report.Sections = append(report.Sections, section)
+	}
+	return report, nil
 }
 
 type complianceAuditRow struct {
