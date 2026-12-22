@@ -185,7 +185,7 @@ function App() {
           </div>
         )}
       </header>
-      <main id="main">
+      <main id="main" tabIndex={-1}>
         {signOutError && <p role="alert">{signOutError}</p>}
         {membership ? <Workspace key={membership.tenant} membership={membership} linked={link} /> : (
           <section className="panel notice">
@@ -231,8 +231,12 @@ const sections = [
 
 function Workspace({ membership, linked }: { membership: Membership; linked?: Selection }) {
   const permitted = sections.filter((item) => membership.scopes.includes(item.scope));
-  const [active, setActive] = useState<Section | undefined>(linked?.section === "audit" ? "compliance" : linked?.section);
-  const [selection, setSelection] = useState<Selection | undefined>(linked);
+  const maySeeAlert = membership.scopes.includes("alerts:read") && membership.scopes.includes("events:read");
+  const maySeeLink = !linked || (linked.section === "alerts" ? maySeeAlert
+    : membership.scopes.includes(linked.section === "audit" ? "compliance:read" : linked.section === "cases" ? "cases:read" : "events:read"));
+  const [deniedLink, setDeniedLink] = useState(!maySeeLink);
+  const [active, setActive] = useState<Section | undefined>(maySeeLink ? linked?.section === "audit" ? "compliance" : linked?.section : undefined);
+  const [selection, setSelection] = useState<Selection | undefined>(maySeeLink ? linked : undefined);
   const detail = useRef<HTMLElement>(null);
   const queueOrigin = useRef<HTMLButtonElement>(null);
   const moveFocus = useRef(false);
@@ -250,7 +254,6 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
   const [refresh, setRefresh] = useState(0);
   const base = "tenants/" + encodeURIComponent(membership.tenant);
   const current = permitted.find((item) => item.id === active) ?? permitted[0];
-  const maySeeAlert = membership.scopes.includes("alerts:read") && membership.scopes.includes("events:read");
   const mayWriteCase = membership.scopes.includes("cases:write");
 
   if (!current) return <p role="status">This workspace has no analyst permissions.</p>;
@@ -272,11 +275,15 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
       <nav className="sections" aria-label="Analyst tools">
         {permitted.map((item) => (
           <button key={item.id} aria-current={section === item.id ? "page" : undefined}
-            onClick={() => { queueOrigin.current = null; setActive(item.id); setSelection(undefined); }}>
+            onClick={() => { queueOrigin.current = null; setDeniedLink(false); setActive(item.id); setSelection(undefined); }}>
             {item.label}{item.id === "notifications" && <NotificationIndicator base={base} refresh={refresh} />}
           </button>
         ))}
       </nav>
+      {deniedLink && <div className="panel notice">
+        <p role="alert">Your workspace role cannot open this evidence link.</p>
+        <button onClick={() => setDeniedLink(false)}>Dismiss</button>
+      </div>}
       <div className="heading">
         <h1>{current.heading}</h1>
         {section !== "events" && section !== "compliance" && section !== "rules" && section !== "setup" && section !== "assets" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}

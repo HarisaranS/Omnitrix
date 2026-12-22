@@ -11,6 +11,7 @@ import { chromium } from "playwright";
 import { testMISP } from "./misp.mjs";
 import { testSigninSequence } from "./signin-sequence.mjs";
 import { testSAMLSignInConsole } from "./saml-signin.mjs";
+import { testConsolePages } from "./console-pages.mjs";
 import { createWorkspaceAliasFixtures, verifyWorkspaceAliasEdits } from "./workspace-aliases.mjs";
 import { testSequenceAliases } from "./sequence-aliases.mjs";
 import { testAliasSuggestions } from "./alias-suggestions.mjs";
@@ -126,6 +127,7 @@ try {
       { tenant: otherTenant, subject: "preset-analyst", role: "analyst" },
       { tenant, subject: "preset-blue-only", role: "analyst" },
       { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, tenant_admin: true, jira_ticket_creation: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
+      { subject: "browser-viewer", tenant, role: "viewer" },
       { subject: "browser-reviewer", tenant, role: "analyst", detection_scopes: ["rules:review"], response_scopes: ["response:review"] },
       { subject: "foreign-only", tenant: otherTenant, role: "analyst", tenant_admin: true },
       { subject: "browser-analyst", tenant: otherTenant, role: "analyst", response_scopes: ["response:request"], detection_scopes: ["rules:author"] },
@@ -238,6 +240,7 @@ try {
 
   browser = await chromium.launch({ executablePath: process.env.OMNITRIX_CHROME || undefined });
   await testSAMLSignInConsole(browser, url, tenant);
+  await testConsolePages({ browser, origin: url, tenant, secret });
   const analystContext = await browser.newContext({
     // In a deployed environment these headers are injected by the authenticated gateway.
     extraHTTPHeaders: { "X-Omnitrix-Subject": "browser-analyst", "X-Omnitrix-Proxy-Secret": secret },

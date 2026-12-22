@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+
+const consolePages = [
+  ["Alerts", "Alert queue", "/alerts"],
+  ["Notifications", "Case notifications", "/notifications"],
+  ["Cases", "Cases", "/cases"],
+  ["Events", "Event search", "/events"],
+  ["Assets", "Asset inventory", "/assets"],
+  ["Rules", "Detection rules", "/rules"],
+  ["Setup", "Workspace setup", "/setup"],
+  ["Dashboards", "Ingestion and detection", "/dashboard"],
+  ["Threat intel", "Threat intelligence", "/threat-intel"],
+  ["Operations", "Ingestion operations", "/operations"],
+  ["Compliance", "Compliance evidence"],
+];
+
+export async function testConsolePages({ browser, origin, tenant, secret }) {
+  const headers = (subject) => ({ "X-Omnitrix-Subject": subject, "X-Omnitrix-Proxy-Secret": secret });
+  const desktop = await browser.newContext({ extraHTTPHeaders: headers("browser-analyst") });
+  try {
+    const page = await desktop.newPage();
+    const failures = [];
+    page.on("pageerror", (err) => failures.push(err.message));
+    page.on("response", (response) => {
+      if (response.url().startsWith(origin + "/api/") && response.status() >= 500) {
+        failures.push(response.status() + " " + new URL(response.url()).pathname);
+      }
+    });
+    await page.goto(origin);
+    await page.keyboard.press("Tab");
+    assert(await page.getByRole("link", { name: "Skip to content" }).evaluate((link) => link === document.activeElement));
+    await page.keyboard.press("Enter");
+    assert(await page.getByRole("main").evaluate((main) => main === document.activeElement));
+    const nav = page.getByRole("navigation", { name: "Analyst tools" });
+    await nav.waitFor();
+    assert.equal(await nav.getByRole("button").count(), consolePages.length);
+
+    for (const width of [1280, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const [label, heading, route] of consolePages) {
+        const tab = nav.getByRole("button", { name: new RegExp("^" + label + "(?: \\d+)?$") });
+        const current = await tab.getAttribute("aria-current");
+        if (route && current !== "page") {
+          const request = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/tenants/" + tenant + route,
+            { timeout: 8000 });
+          await tab.click();
+          const response = await request;
+          assert.equal(response.status(), 200, label + " data");
+          await response.finished();
+        } else {
+          await tab.click();
+        }
+        await page.getByRole("heading", { name: heading, exact: true }).waitFor();
+        assert.equal(await tab.getAttribute("aria-current"), "page");
+        await page.getByRole("status").filter({ hasText: /^Loading/ }).first().waitFor({ state: "hidden" });
+        const dimensions = await page.evaluate(() => ({
+          width: document.documentElement.scrollWidth,
+          overflow: Array.from(document.querySelectorAll("main *"))
+            .filter((element) => element.getBoundingClientRect().right > innerWidth + 1)
+            .slice(0, 5).map((element) => element.tagName + "." + element.className),
+        }));
+        assert(dimensions.width <= width, label + " at " + width + "px: " + JSON.stringify(dimensions));
+      }
+    }
+    assert.deepEqual(failures, []);
+  } finally {
+    await desktop.close();
+  }
+
+  for (const [subject, allowed] of [
+    ["browser-viewer", ["Alerts", "Cases", "Events", "Assets"]],
+    ["browser-delegate", ["Events"]],
+  ]) {
+    const page = await browser.newPage({ extraHTTPHeaders: headers(subject), viewport: { width: 320, height: 800 } });
+    try {
+      let auditRequests = 0;
+      page.on("request", (request) => { if (request.url().includes("/compliance/audit/")) auditRequests++; });
+      await page.goto(origin + "/?tenant=" + tenant + "&evidence=audit&id=00000000-0000-4000-8000-000000000001");
+      const nav = page.getByRole("navigation", { name: "Analyst tools" });
+      await nav.waitFor();
+      assert.deepEqual(await nav.getByRole("button").allTextContents(), allowed);
+      await page.getByRole("alert").filter({ hasText: "Your workspace role cannot open this evidence link." }).waitFor();
+      assert.equal(await page.getByRole("region", { name: "Investigation details" }).count(), 0);
+      assert.equal(auditRequests, 0);
+      await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+      assert.equal(await page.getByRole("alert").count(), 0);
+    } finally {
+      await page.context().close();
+    }
+  }
+  console.log("Console page sweep passed: 11 sections at desktop and mobile widths, keyboard entry, viewer and delegated navigation, and scoped evidence links");
+}

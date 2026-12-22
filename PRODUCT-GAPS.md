@@ -80,6 +80,12 @@ The workspace navigation is capability-scoped. The review below maps console sur
 | Case response and reporting | Author case-local multi-step playbooks with status and severity conditions, preview and request approval, then inspect execution and rollback, link Slack and Jira activity, and generate linked SOC 2 and ISO 27001 reports | External playbook actions, report scheduling, and additional frameworks require supported backend models and APIs. |
 | Auditor handoff | Download the signed case export and trust material, verify the downloadable verifier before opening, run it offline, and save or preview the verification receipt | Validate the handoff with independent auditors and the deployment’s trusted key distribution process. |
 
+### Frontend verification
+
+Run the existing Chromium workflow suite with the migrated local database and production console build. The page sweep loads Alerts, Notifications, Cases, Events, Assets, Rules, Setup, Dashboards, Threat Intel, Operations, and Compliance at 1280, 390, and 320 pixels. It checks that each page opens, its data request succeeds where applicable, the active tab is identified, and the document fits the viewport. It also exercises keyboard skip navigation, Viewer and delegated MSSP navigation, and the handling of a denied audit evidence link.
+
+The workflow tests exercise sign-in, connector onboarding, event search, detection review, case disposition and response approvals, compliance evidence, and the standalone offline verifier. Production identity providers, independent auditor handoff, and analyst usability at pilot volume remain release checks.
+
 ## Release verification
 
 For a small deployment, validate setup, routine analyst work, and backup recovery on the supported single-environment topology. For a large deployment, additionally measure ingestion throughput, search latency, backpressure, recovery time and recovery point with concurrent tenants and independent failure domains. Verify tenant isolation, restricted provider access, evidence provenance, and least-privilege access for both sizes. Live Entra, OIDC, SAML, SCIM, and S3 retention require the corresponding pilot environment.
