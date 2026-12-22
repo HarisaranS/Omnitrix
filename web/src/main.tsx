@@ -233,6 +233,20 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
   const permitted = sections.filter((item) => membership.scopes.includes(item.scope));
   const [active, setActive] = useState<Section | undefined>(linked?.section === "audit" ? "compliance" : linked?.section);
   const [selection, setSelection] = useState<Selection | undefined>(linked);
+  const detail = useRef<HTMLElement>(null);
+  const queueOrigin = useRef<HTMLButtonElement>(null);
+  const moveFocus = useRef(false);
+  useEffect(() => {
+    if (selection && moveFocus.current) {
+      moveFocus.current = false;
+      detail.current?.focus();
+    }
+  }, [selection]);
+  function closeDetail() {
+    setSelection(undefined);
+    queueOrigin.current?.focus();
+    queueOrigin.current = null;
+  }
   const [refresh, setRefresh] = useState(0);
   const base = "tenants/" + encodeURIComponent(membership.tenant);
   const current = permitted.find((item) => item.id === active) ?? permitted[0];
@@ -258,7 +272,7 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
       <nav className="sections" aria-label="Analyst tools">
         {permitted.map((item) => (
           <button key={item.id} aria-current={section === item.id ? "page" : undefined}
-            onClick={() => { setActive(item.id); setSelection(undefined); }}>
+            onClick={() => { queueOrigin.current = null; setActive(item.id); setSelection(undefined); }}>
             {item.label}{item.id === "notifications" && <NotificationIndicator base={base} refresh={refresh} />}
           </button>
         ))}
@@ -288,14 +302,20 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
         ) : (
           <Queue key={section} base={base} section={section} refresh={refresh}
             selected={selection?.section === section ? selection.id : undefined}
-            onSelect={section === "cases" ? (id) => setSelection({ section: "cases", id }) : maySeeAlert ? showAlert : undefined}
+            onSelect={section === "cases" || maySeeAlert ? (id, origin, keyboard) => {
+              queueOrigin.current = origin;
+              moveFocus.current = keyboard;
+              setSelection({ section, id });
+            } : undefined}
+            onFilter={() => { queueOrigin.current = null; setSelection(undefined); }}
             openGroupedCase={section === "alerts" && mayWriteCase && maySeeAlert && membership.scopes.includes("cases:read") ? showCase : undefined} />
         )}
         {selection && (
-          <section className="panel detail" aria-label="Investigation details">
+          <section className="panel detail" aria-label="Investigation details" ref={detail} tabIndex={-1}
+            onKeyDown={(event) => { if (event.key === "Escape" && event.target === event.currentTarget) closeDetail(); }}>
             <div className="detail-toolbar">
               <span>{selection.section === "alerts" ? "Alert details" : selection.section === "cases" ? "Case details" : selection.section === "audit" ? "Audit record" : "Event details"}</span>
-              <button onClick={() => setSelection(undefined)}>Close</button>
+              <button onClick={closeDetail}>Close</button>
             </div>
             {selection.section === "alerts" ? (
               <AlertDetail key={selection.id} path={base + "/alerts/" + selection.id} tenant={membership.tenant} refresh={refresh}
@@ -2620,11 +2640,52 @@ function usePage<T>(path: string, refresh: number) {
   return { current, error: error || moreError, loading, loadMore };
 }
 
-function Queue({ base, section, refresh, selected, onSelect, openGroupedCase }: {
-  base: string; section: "alerts" | "cases"; refresh: number; selected?: string; onSelect?: (id: string) => void;
+function Queue({ base, section, refresh, selected, onSelect, openGroupedCase, onFilter }: {
+  base: string; section: "alerts" | "cases"; refresh: number; selected?: string;
+  onSelect?: (id: string, origin: HTMLButtonElement, keyboard: boolean) => void;
+  openGroupedCase?: (id: string) => void;
+  onFilter: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  function filter(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const params = new URLSearchParams();
+    new FormData(event.currentTarget).forEach((value, name) => {
+      if (typeof value === "string" && value) params.set(name, value);
+    });
+    setQuery(params.toString());
+    onFilter();
+  }
+  return <div className="queue-workspace">
+    <form className="panel notice search-form" aria-label="Queue filters" onSubmit={filter}
+      onReset={() => { setQuery(""); onFilter(); }}>
+      <label>Severity<select name="severity">
+        <option value="">Any severity</option>
+        {["low", "medium", "high", "critical"].map((level) => <option key={level} value={level}>{level.charAt(0).toUpperCase() + level.slice(1)}</option>)}
+      </select></label>
+      {section === "cases" && <>
+        <label>Case status<select name="status">
+          <option value="">Any status</option>
+          {Object.entries(statusLabels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
+        </select></label>
+        <label>Assignment<select name="assignee">
+          <option value="">Any assignment</option><option value="mine">Assigned to me</option><option value="unassigned">Unassigned</option>
+        </select></label>
+      </>}
+      <button type="submit">Apply filters</button>
+      <button type="reset">Clear filters</button>
+    </form>
+    <QueueResults key={query} path={base + "/" + section + (query ? "?" + query : "")} base={base} section={section}
+      refresh={refresh} selected={selected} onSelect={onSelect} openGroupedCase={openGroupedCase} filtered={!!query} />
+  </div>;
+}
+
+function QueueResults({ path, base, section, refresh, selected, onSelect, openGroupedCase, filtered }: {
+  path: string; base: string; section: "alerts" | "cases"; refresh: number; selected?: string; filtered: boolean;
+  onSelect?: (id: string, origin: HTMLButtonElement, keyboard: boolean) => void;
   openGroupedCase?: (id: string) => void;
 }) {
-  const { current, error, loading, loadMore } = usePage<Alert | Case>(base + "/" + section, refresh);
+  const { current, error, loading, loadMore } = usePage<Alert | Case>(path, refresh);
   const [grouped, setGrouped] = useState(true);
   const [busy, setBusy] = useState(false);
   const [groupError, setGroupError] = useState("");
@@ -2653,7 +2714,7 @@ function Queue({ base, section, refresh, selected, onSelect, openGroupedCase }: 
   }
 
   function queueRow(item: Alert | Case) {
-    return <button className="queue-row" aria-pressed={selected === item.id} disabled={!onSelect} onClick={() => onSelect?.(item.id)}>
+    return <button className="queue-row" aria-pressed={selected === item.id} disabled={!onSelect} onClick={(event) => onSelect?.(item.id, event.currentTarget, event.detail === 0)}>
       <span className="queue-copy">
         <strong>{item.title}</strong>
         <span>{"status" in item ? statusLabels[item.status] + (item.priority_review ? " · Priority review" : "") : item.case_id ? "Linked to case" : "Unassigned"}</span>
@@ -2672,10 +2733,11 @@ function Queue({ base, section, refresh, selected, onSelect, openGroupedCase }: 
   return (
     <section className="panel queue" aria-label={section === "alerts" ? "Alert queue" : "Case queue"}>
       {(error || groupError) && <p className="notice" role="alert">{groupError || error}</p>}
+      {section === "alerts" && filtered && openGroupedCase && current.items.length > 0 && <p className="notice">Clear filters to link an alert group to a case.</p>}
       {section === "alerts" && current.items.length > 0 && <label className="triage-toggle">
         <input type="checkbox" checked={grouped} onChange={(event) => setGrouped(event.target.checked)} /> Group related alerts
       </label>}
-      {current.items.length === 0 ? <p className="notice">{section === "alerts" ? "No alerts yet." : "No cases yet."}</p> : (
+      {current.items.length === 0 ? <p className="notice">{filtered ? "No records match these filters." : section === "alerts" ? "No alerts yet." : "No cases yet."}</p> : (
         <ul>
           {[...groups.entries()].map(([key, items]) => {
             const lead = items[0];
@@ -2693,7 +2755,7 @@ function Queue({ base, section, refresh, selected, onSelect, openGroupedCase }: 
                 <summary>{alerts.length} related alerts · {lead.group_actor || lead.group_source || "Same event"}</summary>
                 <ul aria-label="Related alerts">{alerts.slice(1).map((item) => <li key={item.id}>{queueRow(item)}</li>)}</ul>
                 {cases.size > 1 && <p>These alerts are linked to different cases.</p>}
-                {openGroupedCase && canLink && <button type="button" disabled={busy}
+                {openGroupedCase && !filtered && canLink && <button type="button" disabled={busy}
                   onClick={() => void groupCase(toLink)}>{cases.size ? "Link alerts to case" : "Open case for group"}{unassigned.length + Number(!!existing) > 50 && " (up to 50)"}</button>}
                 {openGroupedCase && !canLink && cases.size === 1 && existing?.case_id &&
                   <button type="button" onClick={() => openGroupedCase(existing.case_id!)}>View group case</button>}

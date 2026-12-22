@@ -57,6 +57,20 @@ export async function testAlertGroups({ page, tenant, otherTenant, secret, url, 
   await page.getByLabel("Workspace", { exact: true }).selectOption(tenant);
   await page.getByRole("button", { name: "Events", exact: true }).click();
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
+  const filters = page.getByRole("form", { name: "Queue filters" });
+  const queue = page.getByRole("region", { name: "Alert queue", exact: true });
+  await filters.getByLabel("Severity").selectOption(alerts[0].severity);
+  await filters.getByRole("button", { name: "Apply filters" }).click();
+  await queue.getByText("Clear filters to link an alert group to a case.").waitFor();
+  const match = queue.getByRole("button", { name: /Failed sign-in/ }).first();
+  await match.focus();
+  await match.press("Enter");
+  const detail = page.getByRole("region", { name: "Investigation details" });
+  assert(await detail.evaluate((element) => element === document.activeElement));
+  await detail.press("Escape");
+  await detail.waitFor({ state: "hidden" });
+  assert(await match.evaluate((element) => element === document.activeElement));
+  await filters.getByRole("button", { name: "Clear filters" }).click();
   const group = page.locator("details").filter({ has: page.getByText("2 related alerts · " + actor, { exact: true }) });
   await group.getByText("2 related alerts · " + actor, { exact: true }).click();
   await group.getByRole("button", { name: /Failed sign-in/ }).click();
@@ -98,6 +112,21 @@ export async function testAlertGroups({ page, tenant, otherTenant, secret, url, 
   await page.getByRole("button", { name: "Save disposition", exact: true }).click();
   await activity.getByText("Disposition updated", { exact: true }).first().waitFor();
 
+  await filters.getByLabel("Case status").selectOption("confirmed");
+  await filters.getByLabel("Assignment").selectOption("unassigned");
+  await filters.getByRole("button", { name: "Apply filters" }).click();
+  const caseQueue = page.getByRole("region", { name: "Case queue", exact: true });
+  await caseQueue.getByRole("button", { name: /Failed sign-in.*Confirmed/ }).first().waitFor();
+  await filters.getByLabel("Assignment").selectOption("mine");
+  await filters.getByRole("button", { name: "Apply filters" }).click();
+  const own = await api(tenant, "/cases?status=confirmed&assignee=mine");
+  assert.equal(own.status, 200);
+  assert(!(await own.json()).items.some(({ id }) => id === caseID));
+  assert.equal((await api(tenant, "/alerts?severity=unknown")).status, 400);
+  const foreign = await api(otherTenant, "/cases?status=confirmed");
+  assert.equal(foreign.status, 200);
+  assert(!(await foreign.json()).items.some(({ id }) => id === caseID));
+
   const result = await api(tenant, "/cases/" + caseID);
   assert.equal((await result.json()).status, "confirmed");
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
@@ -106,5 +135,5 @@ export async function testAlertGroups({ page, tenant, otherTenant, secret, url, 
   await existingGroup.getByRole("button", { name: "Link alerts to case", exact: true }).click();
   const reused = await page.getByRole("link", { name: "Permanent case link", exact: true }).getAttribute("href");
   assert.equal(new URL(reused, url).searchParams.get("id"), originalCase);
-  console.log("Grouped alert triage passed: investigation, atomic case creation, idempotent retries, audit, disposition, and workspace isolation");
+  console.log("Grouped alert triage passed: investigation, atomic case creation, idempotent retries, audit, disposition, workspace isolation, server-side filters, and keyboard focus");
 }

@@ -458,11 +458,16 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 	if !ok {
 		return
 	}
+	severity := r.URL.Query().Get("severity")
+	if !slices.Contains([]string{"", "low", "medium", "high", "critical"}, severity) {
+		problem(w, http.StatusBadRequest, "Invalid queue severity.")
+		return
+	}
 	result := page[alertRow]{Items: []alertRow{}}
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `WITH queued AS (
-				SELECT * FROM omnitrix.alerts WHERE tenant=$1 AND ($2='' OR (created_at,id) <
+				SELECT * FROM omnitrix.alerts WHERE tenant=$1 AND ($4='' OR severity=$4) AND ($2='' OR (created_at,id) <
 					(SELECT created_at,id FROM omnitrix.alerts WHERE tenant=$1 AND id=nullif($2,'')::uuid))
 				ORDER BY created_at DESC,id DESC LIMIT $3
 			)
@@ -470,7 +475,7 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 				e.id::text,e.source,coalesce(e.normalized->>'actor',''),(e.normalized->>'class_uid')::bigint,e.received_at
 			FROM queued a JOIN omnitrix.events e ON (e.tenant,e.id)=(a.tenant,a.event_id)
 			LEFT JOIN omnitrix.cases c ON (a.tenant,a.id)=(c.tenant,c.alert_id)
-			ORDER BY a.created_at DESC,a.id DESC`, p.Tenant, after, pageSize+1)
+			ORDER BY a.created_at DESC,a.id DESC`, p.Tenant, after, pageSize+1, severity)
 		if err != nil {
 			return err
 		}
@@ -560,12 +565,25 @@ func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
 	if !ok {
 		return
 	}
+	severity := r.URL.Query().Get("severity")
+	if !slices.Contains([]string{"", "low", "medium", "high", "critical"}, severity) {
+		problem(w, http.StatusBadRequest, "Invalid queue severity.")
+		return
+	}
+	status, assignee := r.URL.Query().Get("status"), r.URL.Query().Get("assignee")
+	if !slices.Contains([]string{"", "open", "investigating", "confirmed", "benign"}, status) ||
+		!slices.Contains([]string{"", "mine", "unassigned"}, assignee) {
+		problem(w, http.StatusBadRequest, "Invalid case status or assignee filter.")
+		return
+	}
 	result := page[caseRow]{Items: []caseRow{}}
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, caseSelect+` WHERE c.tenant = $1 AND ($2 = '' OR (c.created_at, c.id) <
+		rows, err := tx.Query(ctx, caseSelect+` WHERE c.tenant = $1 AND ($4='' OR a.severity=$4) AND ($5='' OR c.status=$5)
+			AND ($6='' OR ($6='mine' AND c.assigned_to=$7) OR ($6='unassigned' AND c.assigned_to IS NULL))
+			AND ($2 = '' OR (c.created_at, c.id) <
 			(SELECT created_at, id FROM omnitrix.cases WHERE tenant = $1 AND id = nullif($2, '')::uuid))
-			ORDER BY c.created_at DESC, c.id DESC LIMIT $3`, p.Tenant, after, pageSize+1)
+			ORDER BY c.created_at DESC, c.id DESC LIMIT $3`, p.Tenant, after, pageSize+1, severity, status, assignee, p.Subject)
 		if err != nil {
 			return err
 		}
