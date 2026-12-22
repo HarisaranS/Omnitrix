@@ -13,6 +13,7 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   const tasksPath = casePath + "/tasks";
   const title = "Validate the matching sign-in records";
   await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "case", id: caseID }));
+  await page.getByRole("tab", { name: "Response actions", exact: true }).click();
   await page.getByText("Investigation tasks", { exact: true }).click();
   const checklist = page.getByRole("region", { name: "Case investigation tasks", exact: true });
   await checklist.getByRole("button", { name: "Add task", exact: true }).click();
@@ -60,6 +61,7 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
     headers: { ...uploadHeaders, "X-Omnitrix-Evidence-SHA256": "0".repeat(64) } });
   assert.equal(mismatch.status, 400);
 
+  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
   await page.getByText("Forensic evidence", { exact: true }).click();
   const artifacts = page.getByRole("region", { name: "Case forensic evidence", exact: true });
   await artifacts.getByLabel("Evidence file", { exact: true }).setInputFiles({ name: filename, mimeType: "application/json", buffer: content });
@@ -105,6 +107,7 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
     closure_report: { findings: fields.findings } }, "browser-analyst", tenant, "PATCH");
   assert.equal(incomplete.status, 400);
 
+  await page.getByRole("tab", { name: "Response actions", exact: true }).click();
   await page.getByLabel("Disposition", { exact: true }).selectOption("benign");
   await page.getByLabel("Analyst notes", { exact: true }).fill("Completed investigation checklist and reviewed the linked events.");
   await page.getByLabel("File a closure report", { exact: true }).check();
@@ -113,6 +116,7 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
     await page.getByLabel(label, { exact: true }).fill(fields[field]);
   }
   await page.getByRole("button", { name: "Save disposition", exact: true }).click();
+  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
   await page.getByText("Closure reports", { exact: true }).click();
   const history = page.getByRole("region", { name: "Case closure reports", exact: true });
   await history.getByText(fields.findings, { exact: true }).waitFor();
@@ -139,11 +143,13 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   const staleClosure = await api(casePath, { status: "benign", note: "Stale closure", revision: before.revision,
     closure_report: fields }, "browser-analyst", tenant, "PATCH");
   assert.equal(staleClosure.status, 409);
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.getByText("Activity timeline", { exact: true }).click();
   const timeline = page.getByRole("region", { name: "Case activity timeline", exact: true });
   for (const label of ["Task added", "Task completed", "Task reopened", "Task updated", "Closure report filed", "Disposition updated"]) {
     await timeline.getByText(label, { exact: true }).first().waitFor();
   }
+  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
   await links.getByRole("link", { name: "reopened-live-identity-start", exact: true }).click();
   await page.getByRole("heading", { name: "reopened-live-identity-start", exact: true }).waitFor();
 
@@ -159,6 +165,7 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   assert.equal(historyCheck.length, 2);
   assert.deepEqual(historyCheck[1], saved);
   await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "case", id: caseID }));
+  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
   await page.getByText("Closure reports", { exact: true }).click();
   const exportDownload = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download case evidence ZIP", exact: true }).click();

@@ -213,6 +213,8 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
     await evidence.getByRole("link", { name: trigger, exact: true }).waitFor();
     assert.deepEqual(await evidence.getByRole("link").allTextContents(), [earlier, trigger]);
     await page.getByRole("button", { name: "Open case", exact: true }).click();
+    await page.getByRole("link", { name: "Permanent case link", exact: true }).waitFor();
+    await page.getByRole("tab", { name: "Timeline", exact: true }).click();
     await page.getByText("Activity timeline", { exact: true }).click();
     await page.getByRole("region", { name: "Case activity timeline" }).getByRole("link", { name: earlier, exact: true }).click();
     await page.getByRole("heading", { name: earlier, exact: true }).waitFor();
@@ -272,6 +274,8 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   await page.getByRole("region", { name: "Matching event sequence", exact: true })
     .getByRole("link", { name: "reopened-live-identity-start", exact: true }).waitFor();
   await page.getByRole("button", { name: "Open case", exact: true }).click();
+  await page.getByRole("link", { name: "Permanent case link", exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.getByText("Activity timeline", { exact: true }).click();
   await page.getByRole("region", { name: "Case activity timeline", exact: true })
     .getByRole("link", { name: "reopened-live-identity-start", exact: true }).click();
@@ -339,6 +343,7 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
     ["suggest-identity-trigger", "suggest-live-identity-trigger"]);
 
   await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "case", id: caseID }));
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.getByText("Activity timeline", { exact: true }).click();
   const persistedLink = page.getByRole("region", { name: "Case activity timeline", exact: true })
     .getByRole("link", { name: "reopened-live-identity-start", exact: true });
@@ -380,6 +385,7 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   await page.getByText("Investigation graph", { exact: true }).click();
   const graph = page.getByRole("region", { name: "Investigation graph", exact: true });
   await graph.getByRole("button", { name: /Event reopened-live-identity-start/ }).waitFor();
+  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
   await page.getByText("SOC Copilot", { exact: true }).click();
   await page.getByRole("button", { name: "Generate summary", exact: true }).click();
   await page.getByText(/matched a detection sequence linked to this case/).waitFor();

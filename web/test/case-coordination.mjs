@@ -23,6 +23,10 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   const item = (await queue.json()).items.find((entry) => entry.title === title);
   assert(item);
   assert.equal(item.sla_status, "within_sla");
+  assert.equal(item.triage_priority.score, 70);
+  assert.deepEqual(item.triage_priority.factors, [
+    { label: "High severity", points: 60 }, { label: "SLA due within one hour", points: 10 },
+  ]);
   assert(Math.abs(Date.parse(item.sla_deadline) - Date.parse(item.updated_at) - 60_000) < 1000);
   const casePath = workspace + "/cases/" + item.id;
   const assignment = casePath + "/assignment";
@@ -38,7 +42,15 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
 
   await page.goto(caseURL);
   await page.getByRole("heading", { name: title, exact: true }).waitFor();
-  await page.getByText("Assignment and handoffs", { exact: true }).click();
+  const row = page.getByRole("region", { name: "Case queue", exact: true }).getByRole("listitem")
+    .filter({ has: page.getByRole("button", { name: /Unexpected cloud API activity/ }) }).first();
+  await row.getByText("Owner: Unassigned", { exact: true }).waitFor();
+  await row.getByText("Next: Assign an owner", { exact: true }).waitFor();
+  assert.equal(await row.locator("time.queue-deadline").getAttribute("datetime"), item.sla_deadline);
+  await row.getByText("Priority 70/100", { exact: true }).click();
+  await row.getByText("SLA due within one hour · +10", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Response actions", exact: true }).click();
+  await page.getByRole("button", { name: "Assign an owner", exact: true }).click();
   const select = page.getByLabel("Case assignee");
   await select.locator("option", { hasText: owner }).waitFor({ state: "attached" });
   assert(!((await select.locator("option").allTextContents()).includes("foreign-only")));
@@ -68,6 +80,7 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   await handoff.getByText(/· Read$/).waitFor();
   await handoff.getByRole("button", { name: title, exact: true }).click();
   await reviewer.getByRole("heading", { name: title, exact: true }).waitFor();
+  await reviewer.getByRole("tab", { name: "Response actions", exact: true }).click();
   await reviewer.getByText("Assignment and handoffs", { exact: true }).click();
   await reviewer.getByText(note, { exact: true }).waitFor();
 
@@ -87,11 +100,53 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   const breach = reviewer.getByRole("listitem").filter({ hasText: "SLA deadline missed" }).filter({ hasText: title });
   await breach.waitFor();
   await breach.getByRole("button", { name: title, exact: true }).click();
+  await reviewer.getByRole("tab", { name: "Response actions", exact: true }).click();
   await reviewer.getByText(/· SLA overdue$/).waitFor();
+  const detail = reviewer.getByRole("region", { name: "Investigation details" });
+  await detail.getByText("Priority 75/100", { exact: true }).click();
+  await detail.getByText("SLA overdue · +15", { exact: true }).waitFor();
+  await detail.getByRole("button", { name: "Review disposition" }).click();
+  assert(await reviewer.getByLabel("Disposition").evaluate((field) => field === document.activeElement));
   await reviewer.getByLabel("Disposition").selectOption("benign");
   await reviewer.getByLabel("Analyst notes").fill("Reviewed after the handoff.");
+  await reviewer.getByLabel("File a closure report").check();
+  await reviewer.getByLabel("Findings", { exact: true }).fill("The service owner confirmed this was authorized activity.");
+  await reviewer.getByLabel("Actions taken", { exact: true }).fill("Reviewed the cloud events and documented the handoff.");
   await reviewer.getByRole("button", { name: "Save disposition", exact: true }).click();
   await reviewer.getByText(/· SLA missed$/).waitFor();
+  await page.getByRole("button", { name: "Cases", exact: true }).click();
+  const filters = page.getByRole("form", { name: "Queue filters" });
+  await page.getByRole("button", { name: "Dashboards", exact: true }).click();
+  await page.getByRole("button", { name: /^Active cases / }).click();
+  if (await filters.getByRole("button", { name: "Filters", exact: true }).getAttribute("aria-expanded") === "false") await filters.getByRole("button", { name: "Filters", exact: true }).click();
+  assert.equal(await filters.getByLabel("Case status").inputValue(), "active");
+  assert.equal(await filters.getByLabel("Sort by").inputValue(), "priority");
+  const activeQueue = page.getByRole("region", { name: "Case queue", exact: true });
+  await activeQueue.waitFor();
+  assert.equal(await activeQueue.getByRole("button", { name: /Unexpected cloud API activity.*Benign/ }).count(), 0);
+  await page.getByRole("button", { name: /^Needs an owner / }).click();
+  assert.equal(await filters.count(), 1, "Switching workload filters must replace the previous controls");
+  if (await filters.getByRole("button", { name: "Filters", exact: true }).getAttribute("aria-expanded") === "false") await filters.getByRole("button", { name: "Filters", exact: true }).click();
+  assert.equal(await filters.getByLabel("Assignment").inputValue(), "unassigned");
+  await filters.getByRole("button", { name: "Clear filters" }).click();
+  assert.equal(await filters.getByLabel("Case status").inputValue(), "");
+  await filters.getByLabel("Sort by").selectOption("priority");
+  await filters.getByLabel("SLA filter").selectOption("missed");
+  const [filtered] = await Promise.all([
+    page.waitForResponse((response) => {
+      const request = new URL(response.url());
+      return request.pathname === "/api/v1/" + workspace + "/cases" &&
+        request.searchParams.get("sort") === "priority" && request.searchParams.get("sla") === "missed";
+    }),
+    filters.getByRole("button", { name: "Apply filters" }).click(),
+  ]);
+  assert.equal(filtered.status(), 200);
+  await page.getByRole("region", { name: "Case queue", exact: true }).getByRole("button", { name: /Unexpected cloud API activity.*Benign/ }).waitFor();
+
+  await detail.getByText("Priority 60/100", { exact: true }).waitFor();
+  await reviewer.getByRole("tab", { name: "Evidence", exact: true }).click();
+  await reviewer.getByText("Closure reports", { exact: true }).click();
+  await reviewer.getByText("The service owner confirmed this was authorized activity.", { exact: true }).waitFor();
 
   const exported = await api(workspace + "/compliance/reports", owner, "POST", { framework: "soc2", days: 1 });
   assert.equal(exported.status, 200);

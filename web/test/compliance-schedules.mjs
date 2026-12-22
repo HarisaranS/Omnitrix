@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setTimeout } from "node:timers/promises";
 
 export async function testComplianceSchedules({ page, url, tenant, otherTenant, secret }) {
+  await page.getByRole("button", { name: "Schedules", exact: true }).click();
   const panel = page.getByRole("region", { name: "Scheduled compliance reports" });
   const form = panel.getByRole("form", { name: "Compliance schedule editor" });
   const history = panel.getByRole("region", { name: "Scheduled report run history" });
@@ -51,6 +52,7 @@ export async function testComplianceSchedules({ page, url, tenant, otherTenant, 
     await panel.getByRole("button", { name: "Run history for " + schedule.name }).click();
     await history.getByRole("button", { name: "View report" }).click();
     await page.getByRole("heading", { name: (schedule.framework === "soc2" ? "SOC 2" : "ISO 27001") + " evidence report" }).waitFor();
+    await page.getByRole("button", { name: "Schedules", exact: true }).click();
   }
 
   const schedule = created[0];

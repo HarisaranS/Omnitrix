@@ -182,6 +182,7 @@ if (args[0] === "sts") {
     await page.getByRole("button", { name: "View alert evidence" }).waitFor();
     const caseHref = await page.getByRole("link", { name: "Permanent case link", exact: true }).getAttribute("href");
 
+    await page.getByRole("tab", { name: "Timeline", exact: true }).click();
     await page.getByText("Entity timeline", { exact: true }).click();
     const timeline = page.getByRole("list", { name: "Entity events, newest first" });
     await page.getByText("pilot-analyst", { exact: true }).waitFor();
@@ -200,15 +201,18 @@ if (args[0] === "sts") {
     await page.getByText(new RegExp(entraActor)).last().waitFor();
     await page.goto(url + caseHref);
     const note = "Confirmed after reviewing the CloudTrail event and related Entra sign-in.";
+    await page.getByRole("tab", { name: "Response actions", exact: true }).click();
     await page.getByLabel("Disposition", { exact: true }).selectOption("confirmed");
     await page.getByLabel("Analyst notes", { exact: true }).fill(note);
     await page.getByRole("button", { name: "Save disposition", exact: true }).click();
     const saved = page.getByRole("button", { name: /Failed sign-in Confirmed/i });
     await saved.waitFor();
     await page.reload();
+    await page.getByRole("tab", { name: "Timeline", exact: true }).click();
     await page.getByText("Activity timeline", { exact: true }).click();
     const activity = page.getByRole("region", { name: "Case activity timeline" });
     await activity.getByText("Disposition updated", { exact: true }).waitFor();
+    await page.getByRole("tab", { name: "Response actions", exact: true }).click();
     assert.equal(await page.getByLabel("Disposition", { exact: true }).inputValue(), "confirmed");
     assert.equal(await page.getByLabel("Analyst notes", { exact: true }).inputValue(), note);
 

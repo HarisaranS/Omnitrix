@@ -88,6 +88,8 @@ export async function testSequenceAliases({ page, reviewer, url, tenant, otherTe
     await evidence.getByRole("link", { name: ids.at(-1), exact: true }).waitFor();
     assert.deepEqual(await evidence.getByRole("link").allTextContents(), ids);
     await page.getByRole("button", { name: "Open case", exact: true }).click();
+    await page.getByRole("link", { name: "Permanent case link", exact: true }).waitFor();
+    await page.getByRole("tab", { name: "Timeline", exact: true }).click();
     await page.getByText("Activity timeline", { exact: true }).click();
     const timeline = page.getByRole("region", { name: "Case activity timeline", exact: true });
     await timeline.getByRole("link", { name: "Original event", exact: true }).waitFor();

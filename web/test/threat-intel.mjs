@@ -118,7 +118,7 @@ export async function testThreatIntelligence({ page, url, tenant, otherTenant, s
   const observed = page.getByRole("region", { name: "Matched indicators", exact: true });
   await observed.getByText("ioc.example", { exact: true }).waitFor();
   await observed.getByText(/fixture-intel · Confidence 94/).waitFor();
-  await page.getByText("Investigation graph", { exact: true }).click();
+  await page.getByRole("tab", { name: "Attack graph", exact: true }).click();
   const graph = page.getByRole("region", { name: "Investigation graph", exact: true });
   await graph.getByRole("button", { name: "Indicator ioc.example", exact: true }).click();
   await graph.getByRole("heading", { name: "ioc.example", exact: true }).waitFor();

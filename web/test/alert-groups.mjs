@@ -59,8 +59,11 @@ export async function testAlertGroups({ page, tenant, otherTenant, secret, url, 
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
   const filters = page.getByRole("form", { name: "Queue filters" });
   const queue = page.getByRole("region", { name: "Alert queue", exact: true });
+  await filters.getByRole("button", { name: "Filters", exact: true }).click();
   await filters.getByLabel("Severity").selectOption(alerts[0].severity);
   await filters.getByRole("button", { name: "Apply filters" }).click();
+  assert.equal(await filters.getByRole("button", { name: "Filters", exact: true }).getAttribute("aria-expanded"), "false");
+  await filters.getByText(alerts[0].severity, { exact: true }).waitFor();
   await queue.getByText("Clear filters to link an alert group to a case.").waitFor();
   const match = queue.getByRole("button", { name: /Failed sign-in/ }).first();
   await match.focus();
@@ -102,21 +105,26 @@ export async function testAlertGroups({ page, tenant, otherTenant, secret, url, 
       (label === "Opened case" || label === "Grouped into case")));
   }
 
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.getByText("Activity timeline", { exact: true }).click();
   const activity = page.getByRole("region", { name: "Case activity timeline" });
   await activity.getByText("Alert group linked", { exact: true }).waitFor();
   await activity.getByText("Alert linked", { exact: true }).waitFor();
   assert.equal(await activity.getByText("Alert linked", { exact: true }).count(), 1);
+  await page.getByRole("tab", { name: "Response actions", exact: true }).click();
   await page.getByLabel("Disposition", { exact: true }).selectOption("confirmed");
   await page.getByLabel("Analyst notes", { exact: true }).fill("Reviewed both related alerts.");
   await page.getByRole("button", { name: "Save disposition", exact: true }).click();
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await activity.getByText("Disposition updated", { exact: true }).first().waitFor();
 
+  await filters.getByRole("button", { name: "Filters", exact: true }).click();
   await filters.getByLabel("Case status").selectOption("confirmed");
   await filters.getByLabel("Assignment").selectOption("unassigned");
   await filters.getByRole("button", { name: "Apply filters" }).click();
   const caseQueue = page.getByRole("region", { name: "Case queue", exact: true });
   await caseQueue.getByRole("button", { name: /Failed sign-in.*Confirmed/ }).first().waitFor();
+  await filters.getByRole("button", { name: "Filters", exact: true }).click();
   await filters.getByLabel("Assignment").selectOption("mine");
   await filters.getByRole("button", { name: "Apply filters" }).click();
   const own = await api(tenant, "/cases?status=confirmed&assignee=mine");

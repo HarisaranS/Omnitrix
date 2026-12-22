@@ -15,6 +15,7 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
   async function open(workspace) {
     await dashboard.getByLabel("Workspace", { exact: true }).selectOption(workspace);
     await dashboard.getByRole("button", { name: "Dashboards", exact: true }).click();
+    await dashboard.getByRole("button", { name: "Analytics", exact: true }).click();
     await picker.waitFor();
   }
   const picker = dashboard.locator("summary").filter({ hasText: /^Dashboard preset · / });

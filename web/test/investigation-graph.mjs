@@ -4,6 +4,7 @@ export async function testInvestigationGraph({ page, url, tenant, otherTenant, s
   const caseLink = await page.getByRole("link", { name: "Permanent case link", exact: true }).getAttribute("href");
   const caseID = new URL(caseLink, url).searchParams.get("id");
   const graph = page.getByRole("region", { name: "Investigation graph", exact: true });
+  await page.getByRole("tab", { name: "Attack graph", exact: true }).click();
   await page.getByText("Investigation graph", { exact: true }).click();
 
   const pivot = (name) => graph.getByRole("button", { name, exact: true }).click();
@@ -57,6 +58,7 @@ export async function testInvestigationGraph({ page, url, tenant, otherTenant, s
   assert(projection.nodes.some(({ kind }) => kind === "identity"));
   assert(!projection.nodes.some(({ kind }) => kind === "alert" || kind === "case"));
   await page.getByText("Investigation graph", { exact: true }).click();
+  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
   await page.getByText("SOC Copilot", { exact: true }).click();
   await page.getByRole("button", { name: "Generate summary", exact: true }).click();
   await page.getByText(/was correlated through configured identity or device aliases/).first().waitFor();

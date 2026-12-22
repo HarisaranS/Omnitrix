@@ -6,9 +6,10 @@ const consolePages = [
   ["Cases", "Cases", "/cases"],
   ["Events", "Event search", "/events"],
   ["Assets", "Asset inventory", "/assets"],
+  ["Automation", "SOAR automation", "/playbooks"],
   ["Rules", "Detection rules", "/rules"],
   ["Setup", "Workspace setup", "/setup"],
-  ["Dashboards", "Ingestion and detection", "/dashboard"],
+  ["Dashboards", "Command center", "/dashboard"],
   ["Threat intel", "Threat intelligence", "/threat-intel"],
   ["Operations", "Ingestion operations", "/operations"],
   ["Compliance", "Compliance evidence"],
@@ -35,7 +36,9 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
     await nav.waitFor();
     assert.equal(await nav.getByRole("button").count(), consolePages.length);
 
-    for (const width of [1280, 390, 320]) {
+    for (const width of [1280, 390, 1440, 320]) {
+      if (width === 1440) await page.locator(".theme-toggle").click();
+      const activate = (tab) => width === 320 || width === 1280 ? tab.press("Enter") : tab.click();
       await page.setViewportSize({ width, height: 844 });
       for (const [label, heading, route] of consolePages) {
         const tab = nav.getByRole("button", { name: new RegExp("^" + label + "(?: \\d+)?$") });
@@ -43,12 +46,12 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
         if (route && current !== "page") {
           const request = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/tenants/" + tenant + route,
             { timeout: 8000 });
-          await tab.press("Enter");
+          await activate(tab);
           const response = await request;
           assert.equal(response.status(), 200, label + " data");
           await response.finished();
         } else {
-          await tab.press("Enter");
+          await activate(tab);
         }
         await page.getByRole("heading", { name: heading, exact: true }).waitFor();
         assert.equal(await tab.getAttribute("aria-current"), "page");
@@ -62,6 +65,7 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
         assert(dimensions.width <= width, label + " at " + width + "px: " + JSON.stringify(dimensions));
       }
     }
+    await page.getByRole("button", { name: "Schedules", exact: true }).click();
     const panel = page.getByRole("region", { name: "Scheduled compliance reports" });
     await panel.getByRole("button", { name: "New schedule" }).click();
     const editor = panel.getByRole("form", { name: "Compliance schedule editor" });
@@ -127,5 +131,5 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
       await page.context().close();
     }
   }
-  console.log(browser.browserType().name() + " console page sweep passed: 11 sections at desktop and mobile widths, keyboard entry and evidence pivots, viewer and delegated navigation, scoped evidence links, schedule editor at 320px, and recovery after a failed request");
+  console.log(browser.browserType().name() + " console page sweep passed: 12 sections at desktop and mobile widths, keyboard entry and evidence pivots, viewer and delegated navigation, scoped evidence links, schedule editor at 320px, and recovery after a failed request");
 }

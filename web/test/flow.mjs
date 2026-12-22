@@ -1,3 +1,4 @@
+import { testHunts } from "./hunts.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
@@ -140,11 +141,12 @@ try {
   }), { mode: 0o600 });
   const listen = await listenAddress();
   const url = "http://" + listen;
+  const eventArchive = await mkdtemp(join(temp, "event-archive-"));
   function startAPI(address, keyFile, rotation = {}) {
     const instance = spawn(resolve(binary), [], {
       cwd: resolve(".."),
       env: { ...process.env, DATABASE_URL: database, OMNITRIX_CONFIG: config,
-        OMNITRIX_LISTEN: address, OMNITRIX_PROXY_SECRET: secret,
+        OMNITRIX_LISTEN: address, OMNITRIX_PROXY_SECRET: secret, OMNITRIX_EVENT_ARCHIVE_DIR: eventArchive,
         OMNITRIX_EVIDENCE_ISSUER: evidenceVerification.issuer, OMNITRIX_EVIDENCE_SIGNING_KEY_FILE: keyFile,
         OMNITRIX_EVIDENCE_TRUST_SIGNING_KEY_FILE: trustSigningKey, ...rotation },
       stdio: ["ignore", "ignore", "inherit"],
@@ -259,17 +261,44 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(url);
+  await page.getByRole("heading",{name:"Command center",exact:true}).waitFor();
+  const chart = page.getByRole("region",{name:"Security activity"});
+  await chart.locator("polyline").first().waitFor({state:"attached"});
+  assert.equal(await chart.locator("polyline").count(),2);
+  await chart.getByRole("button",{name:"Expand",exact:true}).click();
+  await chart.getByRole("button",{name:"Compact",exact:true}).click();
+  await chart.getByRole("button",{name:"Event volume"}).click();
+  assert.equal(await chart.locator("polyline").count(),1);
+  await chart.getByRole("button",{name:"Trend graph"}).click();
+  assert.equal(await chart.locator(".cc-bars button").count(),24);
+  await chart.locator(".cc-bars button").last().click();
+  await chart.getByRole("button",{name:/Explore receipts/}).click();
+  assert.equal(await page.getByLabel("Received during").inputValue(),"custom");
+  await page.getByRole("button",{name:"Dashboards",exact:true}).click();
+  await page.getByRole("button", { name: "Sources", exact: true }).click();
+  await page.getByRole("region", { name: "Alerts by source" }).getByRole("button", { name: /browser-fixture/ }).first().click();
+  assert.equal(await page.getByLabel("Source", { exact: true }).inputValue(), "browser-fixture");
+  assert.equal(await page.getByLabel("Received during").inputValue(), "custom");
+  await page.getByRole("button",{name:"Dashboards",exact:true}).click();
+  await page.getByRole("button", { name: "Sources", exact: true }).click();
+  await page.getByRole("region",{name:"Connector health"}).getByRole("button",{name:/Open operations/}).click();
+  await page.getByRole("heading",{name:"Ingestion operations"}).waitFor();
+  await page.getByRole("button",{name:"Alerts",exact:true}).click();
   const alert = page.getByRole("button", { name: /Failed sign-in/ });
   for (let attempts = 0; attempts < 20 && !(await alert.isVisible()); attempts++) {
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await setTimeout(200);
   }
+  const alertQueue = page.getByRole("region", { name: "Alert queue", exact: true });
+  await alertQueue.getByText("Next: Investigate and open a case", { exact: true }).first().waitFor();
+  await alertQueue.getByText("Priority 40/100", { exact: true }).first().click();
+  await alertQueue.getByText("Medium severity · +40", { exact: true }).first().waitFor();
   await alert.click();
   await page.getByText("browser-fixture", { exact: true }).waitFor();
   await page.getByText("Raw evidence", { exact: true }).click();
   await page.getByText(/<button>Untrusted markup/).waitFor();
   assert.equal(await page.getByRole("button", { name: "Untrusted markup" }).count(), 0);
-  await page.getByText("Entity timeline", { exact: true }).click();
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.getByRole("link", { name: /Earlier sign-in/ }).click();
   await page.getByRole("heading", { name: "related-browser-event" }).waitFor();
   const linkedEventURL = await page.getByRole("link", { name: "Permanent event link", exact: true }).getAttribute("href");
@@ -278,6 +307,7 @@ try {
   await page.getByRole("button", { name: "Search last 24 hours" }).click();
   await page.getByRole("button", { name: /Earlier sign-in/ }).waitFor();
   assert.equal(await page.getByRole("button", { name: /Sign-in fixture/ }).count(), 0);
+  await testHunts({page,url,tenant,otherTenant,secret});
   await page.getByRole("button", { name: "Operations", exact: true }).click();
   await page.getByRole("heading", { name: "Ingestion operations" }).waitFor();
   await page.getByText("browser-fixture", { exact: true }).waitFor();
@@ -286,6 +316,40 @@ try {
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
   await alert.click();
   await page.getByRole("button", { name: "Open case" }).click();
+  await page.getByRole("link", { name: "Permanent case link", exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Response actions", exact: true }).click();
+  await page.getByLabel("Disposition",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Dashboards",exact:true}).click();
+  await page.keyboard.press("Control+k");
+  const toolsDialog=page.getByRole("dialog",{name:"Find a tool"});
+  await toolsDialog.getByLabel("Search tools").fill("hunting");
+  await toolsDialog.getByRole("button",{name:/Events/}).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:/Shift handover/}).click();
+  await page.getByRole("dialog",{name:"Shift handover"}).getByRole("button",{name:/Failed sign-in/}).click();
+  await page.getByRole("tab", { name: "Response actions", exact: true }).click();
+  await page.getByLabel("Disposition",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Dashboards",exact:true}).click();
+  await page.getByRole("region",{name:"Priority incidents"}).getByRole("button",{name:/Failed sign-in/}).click();
+  const board = page.getByRole("region", {name:"Incident investigation"});
+  await board.getByRole("link",{name:"Inspect event ↗"}).waitFor();
+  const rows = board.locator("ol li");
+  const graphTab = page.getByRole("tab", { name: "Attack graph", exact: true });
+  await graphTab.press("ArrowRight");
+  await page.getByRole("tabpanel", { name: "Timeline", exact: true }).waitFor();
+  assert.equal(await rows.count(), 2);
+  assert.match(await rows.first().innerText(), /Earlier sign-in/);
+  await board.getByLabel("Linked only").check();
+  assert.equal(await rows.count(),1);
+  assert.equal(await rows.locator("a").getAttribute("href"), await board.locator(".incident-focus a").getAttribute("href"));
+  await board.getByLabel("Linked only").uncheck();
+  await rows.filter({hasText:"related-browser-event"}).getByRole("button").click();
+  await board.locator(".incident-focus").filter({hasText:"related-browser-event"}).waitFor();
+  await board.getByRole("button",{name:"Case links"}).click();
+  await board.locator(".incident-branches button").filter({hasText:"Opened case"}).first().click();
+  await board.getByRole("link",{name:"Inspect alert ↗"}).waitFor();
+  await board.getByRole("button",{name:"Previous node"}).click();
+  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
   await page.getByText("SOC Copilot", { exact: true }).click();
   await page.getByRole("button", { name: "Generate summary" }).click();
   await page.getByText("Failed sign-in triggered the alert associated with this case.").waitFor();
@@ -295,11 +359,13 @@ try {
   await page.getByRole("heading", { name: "Failed sign-in", exact: true }).waitFor();
   const evidencePane = page.getByRole("region", { name: "Investigation details" });
   assert(await evidencePane.evaluate((pane) => pane === document.activeElement));
+  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
   await page.getByText("SOC Copilot", { exact: true }).click();
   await page.getByLabel("Summary rating").selectOption("helpful");
   await page.getByLabel("Feedback note").fill("Source events corroborate the chronology.");
   await page.getByRole("button", { name: "Submit feedback" }).click();
   await page.getByText("Feedback recorded · Helpful", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Response actions", exact: true }).click();
   await page.getByText("Response playbooks", { exact: true }).click();
   await page.getByRole("button", { name: "New playbook", exact: true }).click();
   const authoring = page.getByRole("form", { name: "New playbook", exact: true });
@@ -356,6 +422,7 @@ try {
   await reviewer.goto(url);
   await reviewer.getByRole("button", { name: "Cases", exact: true }).click();
   await reviewer.getByRole("button", { name: /Failed sign-in Open/i }).click();
+  await reviewer.getByRole("tab", { name: "Response actions", exact: true }).click();
   await reviewer.getByText("Response playbooks", { exact: true }).click();
   await reviewer.getByRole("button", { name: "Approve and execute" }).click();
   await reviewer.getByText("Disposition hold active", { exact: true }).waitFor();
@@ -432,9 +499,10 @@ try {
   await page.reload();
   await page.getByRole("button", { name: "Cases", exact: true }).click();
   await page.getByRole("button", { name: /Failed sign-in Benign/i }).click();
+  await page.getByRole("tab", { name: "Response actions", exact: true }).click();
   assert.equal(await page.getByLabel("Analyst notes").inputValue(), "Reviewed the source event in the browser flow.");
 
-  await page.getByText("Activity timeline", { exact: true }).click();
+  await page.getByRole("tab", { name: "Notes", exact: true }).click();
   const activity = page.getByRole("region", { name: "Case activity timeline" });
   for (const title of ["Case opened", "Playbook executed", "Playbook rolled back", "Disposition note"]) {
     await activity.getByText(title, { exact: true }).first().waitFor();
@@ -442,10 +510,21 @@ try {
   await activity.getByRole("link", { name: "Opening alert" }).waitFor();
   await activity.getByRole("link", { name: "Original event" }).waitFor();
   await activity.getByLabel("Activity note", { exact: true }).fill("Timeline observation from the analyst.");
+  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
+  await page.getByRole("tab", { name: "Notes", exact: true }).click();
+  assert.equal(await activity.getByRole("textbox", { name: "Activity note", exact: true }).inputValue(), "Timeline observation from the analyst.");
   await activity.getByRole("button", { name: "Add note", exact: true }).click();
   await activity.getByText("Note saved.", { exact: true }).waitFor();
   await activity.getByRole("list", { name: "Case activity, newest first" })
     .getByText("Timeline observation from the analyst.", { exact: true }).waitFor();
+  await page.getByRole("button",{name:"Case discussion"}).click();
+  const chat=page.getByRole("dialog",{name:"Case discussion"});
+  await chat.getByText("Timeline observation from the analyst.",{exact:true}).waitFor();
+  await chat.getByLabel("Message",{exact:true}).fill("Please review the linked evidence before handover.");
+  await chat.getByLabel("Message",{exact:true}).press("Control+Enter");
+  await chat.getByText("Please review the linked evidence before handover.").waitFor();
+  await chat.getByRole("button",{name:"Close"}).click();
+  await activity.getByText("Please review the linked evidence before handover.").waitFor();
   await activity.getByLabel("Activity type").selectOption("event");
   await activity.getByLabel("Evidence link or UUID").fill(linkedEventURL);
   const [linkedResponse] = await Promise.all([
@@ -458,6 +537,10 @@ try {
   const linkedEvent = activity.getByRole("link", { name: "related-browser-event", exact: true });
   await linkedEvent.waitFor();
   assert.equal(await linkedEvent.getAttribute("href"), linkedEventURL);
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
+  await board.getByLabel("Linked only").check();
+  await rows.filter({hasText:"related-browser-event"}).waitFor();
+  assert.equal(await rows.count(),2);
 
   await page.getByRole("button", { name: "Compliance", exact: true }).click();
   await page.getByRole("button", { name: "Generate report" }).click();
@@ -474,6 +557,7 @@ try {
   assert.equal(download.suggestedFilename(), "omnitrix-soc2-evidence.html");
   const html = await readFile(await download.path(), "utf8");
   assert(html.includes("CC7.2") && html.includes(url + "/?evidence=audit"));
+  await page.getByRole("button", { name: "Generate", exact: true }).click();
   await page.getByLabel("Framework").selectOption("iso27001");
   await page.getByRole("button", { name: "Generate report" }).click();
   await page.getByRole("heading", { name: "ISO 27001 evidence report" }).waitFor();
@@ -503,6 +587,7 @@ try {
     assert(scrollWidth <= width, `Console content is ${scrollWidth}px wide on a ${width}px viewport`);
   }
   await page.getByLabel("Workspace").selectOption(otherTenant);
+  await page.getByRole("button",{name:"Alerts",exact:true}).click();
   await page.getByText("No alerts yet.").waitFor();
   assert.equal(await alert.count(), 0);
   const delegated = await browser.newPage({
@@ -543,16 +628,19 @@ try {
   await page.getByLabel("Workspace").selectOption(tenant);
   await page.getByRole("button", { name: "Cases", exact: true }).click();
   await page.getByRole("button", { name: /Unexpected cloud API activity/ }).click();
+  await page.getByRole("tab", { name: "Response actions", exact: true }).click();
   await page.getByText("Slack and Jira", { exact: true }).click();
   await page.getByRole("button", { name: "Create Jira ticket", exact: true }).click();
   await page.getByText("Jira · Delivery failed", { exact: true }).waitFor({ timeout: 15000 });
   await page.getByText("Integration credential needs attention", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.getByText("Activity timeline", { exact: true }).click();
   const deliveryActivity = page.getByRole("region", { name: "Case activity timeline" });
   await deliveryActivity.getByText("Jira ticket queued", { exact: true }).waitFor();
   await deliveryActivity.getByText("Jira ticket creation failed", { exact: true }).waitFor();
   await deliveryActivity.getByText("SLA escalated", { exact: true }).waitFor();
   await deliveryActivity.getByText("Analyst handoff", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Response actions", exact: true }).click();
   assert.equal(await page.getByRole("button", { name: "Create Jira ticket", exact: true }).count(), 0);
   const jiraCommentRequests = [];
   await page.route("**/cases/*/integrations", (route) => route.fulfill({ json: {
@@ -577,7 +665,10 @@ try {
   await page.unroute("**/integrations/jira/comments");
   await testSetup({ page, reviewer, url, tenant, otherTenant, secret });
   await page.getByRole("button", { name: "Dashboards", exact: true }).click();
-  await page.getByRole("heading", { name: "Ingestion and detection", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Command center", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Overview", exact: true }).getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator(".dashboard-widget").count(), 0);
+  await page.getByRole("button", { name: "Analytics", exact: true }).click();
   await page.getByRole("heading", { name: "Detection", exact: true }).waitFor();
   await page.getByLabel("Dashboard period").selectOption("7d");
   await page.getByRole("heading", { name: "Ingestion", exact: true }).waitFor();
@@ -634,6 +725,8 @@ try {
   await page.getByText("endpoint-latest", { exact: true }).waitFor();
   assert.equal(await page.getByRole("region", { name: "Defender observations" }).getByRole("link").count(), 2);
   await page.getByRole("button", { name: "Open case" }).click();
+  await page.getByRole("link", { name: "Permanent case link", exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
   await page.getByText("Endpoint evidence", { exact: true }).click();
   await page.getByText("endpoint-latest", { exact: true }).waitFor();
   await page.getByRole("region", { name: "Defender observations" }).getByRole("link").first().click();
@@ -649,6 +742,7 @@ try {
   assert.equal((await sendEndpoint("mde-old", providerTenant, "old-endpoint", endpointTime - 32 * 60000, {
     finding: "mde-old-finding", title: "Outside correlation window",
   })).status, "accepted");
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.getByText("Entity timeline", { exact: true }).click();
   const unified = page.getByRole("list", { name: "Entity events, newest first" });
   await unified.getByRole("link", { name: "Entra sign-in", exact: true }).waitFor();
@@ -656,6 +750,7 @@ try {
   assert.deepEqual(timelineLinks, ["Defender browser fixture", "Defender browser fixture", "signin.amazonaws.com ConsoleLogin", "Entra sign-in"]);
   await unified.getByText(/endpoint-latest · endpoint-01/).waitFor();
   await testInvestigationGraph({ page, url, tenant, otherTenant, secret, entraActor });
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   const cloudLink = unified.getByRole("link", { name: "signin.amazonaws.com ConsoleLogin", exact: true });
   const cloudID = new URL(await cloudLink.getAttribute("href"), url).searchParams.get("id");
   const headers = { "X-Omnitrix-Proxy-Secret": secret, "X-Omnitrix-Subject": "browser-analyst" };

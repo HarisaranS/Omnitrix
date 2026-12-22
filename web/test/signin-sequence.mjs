@@ -69,6 +69,8 @@ export async function testSigninSequence({ page, url, tenant, token, secret, oth
   const labels = [...failures, success].map((item) => item.id);
   assert.deepEqual(await sequence.getByRole("link").allTextContents(), labels);
   await page.getByRole("button", { name: "Open case", exact: true }).click();
+  await page.getByRole("link", { name: "Permanent case link", exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.getByText("Activity timeline", { exact: true }).click();
   const timeline = page.getByRole("region", { name: "Case activity timeline" });
   await timeline.getByRole("link", { name: "Original event", exact: true }).waitFor();

@@ -195,7 +195,7 @@ export async function testMISP({ page, url, tenant, otherTenant, token, secret, 
     assert.deepEqual(alert.ioc_matches.map(({ value, feed }) => [value, feed]), [["synced.example", feed]]);
     await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "alert", id: alert.id }));
     await page.getByRole("region", { name: "Matched indicators" }).getByText("synced.example", { exact: true }).waitFor();
-    await page.getByText("Investigation graph", { exact: true }).click();
+    await page.getByRole("tab", { name: "Attack graph", exact: true }).click();
     const graph = page.getByRole("region", { name: "Investigation graph", exact: true });
     await graph.getByRole("button", { name: "Indicator synced.example", exact: true }).click();
     await graph.getByRole("button", { name: "Event MISP DNS fixture", exact: true }).waitFor();

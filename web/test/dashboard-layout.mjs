@@ -12,6 +12,7 @@ export async function testDashboardLayout({ page, url, secret, tenant, otherTena
   async function openDashboard(workspace) {
     await page.getByLabel("Workspace", { exact: true }).selectOption(workspace);
     await page.getByRole("button", { name: "Dashboards", exact: true }).click();
+    await page.getByRole("button", { name: "Analytics", exact: true }).click();
     await page.locator(".dashboard-widget").first().waitFor();
   }
   const owner = "browser-analyst";

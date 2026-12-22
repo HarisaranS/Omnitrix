@@ -94,6 +94,8 @@ export async function testManagedSequence({ page, reviewer, url, tenant, otherTe
   assert.deepEqual(await evidence.getByRole("link").allTextContents(),
     ["managed-live-1", "managed-live-2", "managed-live-3", "managed-live-4"]);
   await page.getByRole("button", { name: "Open case", exact: true }).click();
+  await page.getByRole("link", { name: "Permanent case link", exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.getByText("Activity timeline", { exact: true }).click();
   await page.getByRole("region", { name: "Case activity timeline" }).getByRole("link", { name: late.id, exact: true }).click();
   await page.getByRole("heading", { name: late.id, exact: true }).waitFor();

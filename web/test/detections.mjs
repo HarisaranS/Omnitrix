@@ -68,7 +68,11 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await page.getByLabel("Event class").selectOption("6003");
   await page.getByLabel("Status ID", { exact: true }).fill("2");
   await page.getByLabel("Exact source (optional)").fill("browser-fixture");
-  await page.getByLabel("MITRE ATT&CK technique IDs").fill("T1078.004");
+  await page.getByRole("combobox",{name:"Tactic",exact:true}).selectOption("initial-access");
+  await page.getByLabel("Find technique").fill("Cloud Accounts");
+  await page.getByRole("button",{name:/^T1078.004 · Cloud Accounts/}).click();
+  assert.equal(await page.getByLabel("MITRE ATT&CK technique IDs").inputValue(),"T1078.004");
+  await page.getByRole("group",{name:"Detection logic"}).getByText("API activity",{exact:true}).waitFor();
   await page.getByLabel("Suppression minutes (0 disables)").fill("1440");
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
   await page.getByRole("button", { name: title + " · v1 draft", exact: true }).waitFor();
@@ -100,6 +104,8 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   assert.equal((await managedAlerts(rule.id)).length, 0);
 
   await reviewer.getByRole("button", { name: "Rules", exact: true }).click();
+  await reviewer.getByRole("button",{name:/^Awaiting review ·/}).click();
+  await reviewer.getByLabel("Search rules").fill("T1078.004");
   await reviewer.getByRole("button", { name: title + " · v1 draft", exact: true }).click();
   await reviewer.getByText(/1 match in \d+ events? before suppression/).waitFor();
   await reviewer.getByRole("button", { name: "Approve and publish", exact: true }).click();
@@ -108,9 +114,11 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await coverage(tenant, [1]);
   await coverage(otherTenant, []);
   await page.getByRole("button", { name: "Dashboards", exact: true }).click();
+  await page.getByRole("button", { name: "Analytics", exact: true }).click();
   await page.getByText("Detection and resolution times", { exact: true }).click();
   await page.getByText("Mean time to detect", { exact: true }).waitFor();
   await page.getByText("Mean time to case disposition", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Coverage", exact: true }).click();
   const heatmap = page.getByRole("group", { name: "Tactic coverage heatmap" });
   await heatmap.getByRole("button", { name: /^Initial Access / }).click();
   const techniqueTable = page.getByRole("region", { name: "ATT&CK techniques" });
@@ -129,6 +137,8 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await technique.waitFor();
   await page.getByLabel("Workspace").selectOption(otherTenant);
   await page.getByRole("button", { name: "Dashboards", exact: true }).click();
+  await page.getByRole("button", { name: "Analytics", exact: true }).click();
+  await page.getByRole("button", { name: "Coverage", exact: true }).click();
   await heatmap.getByRole("button", { name: /^Initial Access / }).click();
   await page.getByLabel("Technique coverage", { exact: true }).selectOption("uncovered");
   await cloudRow.getByText("Uncovered", { exact: true }).waitFor();
@@ -142,11 +152,50 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   assert.equal(firstAlerts.length, 2);
   assert(firstAlerts.every((alert) => alert.rule_version === 1));
 
+  const button=(tab,name)=>tab.getByRole("button",{name,exact:true});
+  await button(page,"Automation").click();
+  await button(page,"New playbook").click();
+  const builder=page.getByRole("form",{name:"New playbook"});
+  await builder.getByLabel("Playbook name").fill("Cloud escalation");
+  await builder.getByLabel("Defensive action").selectOption("priority_review");
+  await builder.getByLabel("Alert severity").selectOption("high");
+  await button(builder,"Add step").click();
+  const second=builder.getByRole("group",{name:"Step 2"});
+  await second.getByLabel("Defensive action").selectOption("hold_disposition");
+  await second.getByLabel("Case status").selectOption("investigating");
+  await button(builder,"Save playbook").click();
+  await button(page.getByRole("article").filter({hasText:"Cloud escalation"}),"Configure trigger").click();
+  await button(page,"Enable trigger").click();
+  await button(page,"Remove trigger").waitFor();
+  assert.deepEqual(await (await call(owner,otherTenant+"/automation/triggers")).json(),[]);
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
   await page.getByRole("button", { name: new RegExp(title) }).first().click();
   await page.getByRole("button", { name: "Open case", exact: true }).click();
   await page.getByText("Case details", { exact: true }).waitFor();
   await page.getByRole("heading", { name: title, exact: true }).waitFor();
+
+  const pending=await (await call(owner,tenant+"/automation?state=pending")).json();
+  const triggered=pending.items.filter(r=>r.authored_title==="Cloud escalation");
+  assert.equal(triggered.length,1);
+  const run=triggered[0];
+  assert.deepEqual(run.steps.map(s=>s.matches),[true,false]);
+  const casePath=tenant+"/cases/"+run.case_id;
+  assert.equal((await call(owner,casePath+"/responses/"+run.id+"/approve",{})).status,403);
+  assert.equal((await (await call(owner,casePath)).json()).priority_review,false);
+  await button(reviewer,"Automation").click();
+  const record=reviewer.getByRole("article").filter({hasText:"Cloud escalation"});
+  await button(record,"Approve and execute").click();
+  await reviewer.getByRole("status").filter({hasText:"Active"}).waitFor();
+  assert.equal((await (await call(owner,casePath)).json()).priority_review,true);
+  await button(reviewer,"Execution history").click();
+  await button(record,"Rollback").click();
+  await record.getByText(/Cloud escalation · Rolled back/).waitFor();
+  assert.equal((await (await call(owner,casePath)).json()).priority_review,false);
+  await button(page,"Automation").click();
+  await button(page,"Triggers").click();
+  await button(page,"Remove trigger").click();
+  await page.getByText("No automatic triggers enabled.").waitFor();
+  console.log("Automation passed: case trigger, skipped condition, separate approval, execution, rollback, isolation and removal");
 
   await page.getByRole("button", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: title + " · v1 published", exact: true }).click();
@@ -156,6 +205,8 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
   await page.getByRole("button", { name: title + " · v2 draft", exact: true }).waitFor();
 
+  await page.getByRole("region",{name:"Version comparison"}).getByText("Disabled",{exact:true}).waitFor();
+  await page.locator(".rule-row").filter({hasText:title}).getByText("v1 active").waitFor();
   await coverage(tenant, [1]);
   await intake([["before-disable", "new-actor"]]);
   await drain();

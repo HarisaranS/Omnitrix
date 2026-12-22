@@ -11,6 +11,29 @@ type Receipt = {
   result: "verified" | "failed";
 };
 type Completion = { receipt: Receipt; error?: string };
+type Theme = "light" | "dark";
+
+const THEME_STORAGE_KEY = "omnitrix-theme";
+
+function readTheme(): Theme {
+  if (typeof document !== "undefined") {
+    const attribute = document.documentElement.dataset.theme;
+    if (attribute === "light" || attribute === "dark") return attribute;
+  }
+  try {
+    return localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function SunGlyph() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></svg>;
+}
+
+function MoonGlyph() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z" /></svg>;
+}
 
 const fileFields = [
   { name: "evidence", title: "Case evidence ZIP", accept: ".zip,application/zip", limit: 80 * 1024 * 1024, size: "80 MiB" },
@@ -53,10 +76,18 @@ function startVerifier(): Worker {
 
 function OfflineVerifier() {
   const worker = useRef<Worker | null>(null);
+  const [theme, setTheme] = useState<Theme>(readTheme);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const [busy, setBusy] = useState(false);
   const [completion, setCompletion] = useState<Completion>();
   const [inputError, setInputError] = useState("");
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem(THEME_STORAGE_KEY, theme); } catch { /* storage unavailable */ }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#0a0f1c" : "#efedf3");
+  }, [theme]);
 
   useEffect(() => {
     let instance: Worker;
@@ -124,15 +155,41 @@ function OfflineVerifier() {
     }
   }
 
+  const brandContent = (
+    <>
+      <span className="brand-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m12 8 .9 2.2L15 11l-2.1.8L12 14l-.9-2.2L9 11l2.1-.8L12 8z" />
+        </svg>
+      </span>
+      <span className="brand-text"><strong>Omnitrix</strong><small>Offline Verifier</small></span>
+    </>
+  );
+
   return <>
-    <header className="topbar">{standalone ? <span className="brand">Omnitrix</span> : <a className="brand" href="/">Omnitrix</a>}</header>
+    <header className="topbar">
+      {standalone ? <span className="brand">{brandContent}</span> : <a className="brand" href="/">{brandContent}</a>}
+      <div className="topbar-actions">
+        <button
+          type="button"
+          className="theme-toggle"
+          onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+          aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+          title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+        >
+          {theme === "light" ? <MoonGlyph /> : <SunGlyph />}
+        </button>
+      </div>
+    </header>
     <main className="offline-verifier">
       <header className="offline-intro">
+        <p className="eyebrow">Audit handoff <span>/</span> Offline verification</p>
         <h1>Offline evidence verifier</h1>
-        <p className="muted">Verify a signed case export and save a JSON receipt. The selected files stay in this browser.</p>
+        <p className="page-subtitle">Verify a signed case export and save a JSON receipt. The selected files stay in this browser.</p>
         {status === "loading" && <p role="status">Loading local verifier…</p>}
         {status === "ready" && <p role="status" className="offline-ready">Ready for offline verification</p>}
-        {status === "unavailable" && <p role="alert">The verifier could not start. {standalone ? "Open the downloaded HTML in a browser with WebAssembly and Worker support." : "Open this page while connected in a browser with WebAssembly support."}</p>}
+        {status === "unavailable" && <p role="alert" className="inline-alert">The verifier could not start. {standalone ? "Open the downloaded HTML in a browser with WebAssembly and Worker support." : "Open this page while connected in a browser with WebAssembly support."}</p>}
       </header>
       <form className="panel offline-form" onSubmit={verify} onChange={clearResult}>
         <fieldset disabled={busy}>
@@ -152,19 +209,24 @@ function OfflineVerifier() {
           <button type="submit" className="primary" disabled={status !== "ready" || busy}>Verify case evidence</button>
           {busy && <span role="status">Checking signatures and evidence…</span>}
         </div>
-        {inputError && <p role="alert">{inputError}</p>}
+        {inputError && <p role="alert" className="form-alert">{inputError}</p>}
       </form>
       {completion && <section className="panel offline-result" aria-label="Verification result">
+        <p><span className={"audit-result audit-result-" + completion.receipt.result}>
+          {completion.receipt.result === "verified" ? "Verified" : "Verification failed"}
+        </span></p>
         <h2 className={completion.receipt.result === "verified" ? "offline-ready" : undefined}>
           {completion.receipt.result === "verified" ? "Case evidence verified" : "Verification failed"}
         </h2>
-        {completion.error && <p role="alert">{completion.error}</p>}
+        {completion.error && <p role="alert" className="inline-alert">{completion.error}</p>}
         <dl className="audit-fields">
           <div><dt>Export ID</dt><dd>{completion.receipt.export_id ?? "Unavailable"}</dd></div>
           <div><dt>Auditor package SHA-256</dt><dd><code>{completion.receipt.auditor_package_sha256 ?? "Unavailable"}</code></dd></div>
           <div><dt>Evidence signing key ID</dt><dd><code>{completion.receipt.signing_key_id ?? "Unavailable"}</code></dd></div>
         </dl>
-        <button type="button" onClick={() => downloadReceipt(completion.receipt)}>Download JSON receipt</button>
+        <div className="form-actions">
+          <button type="button" className="btn-secondary" onClick={() => downloadReceipt(completion.receipt)}>Download JSON receipt</button>
+        </div>
       </section>}
     </main>
   </>;
