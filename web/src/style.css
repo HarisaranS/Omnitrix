@@ -263,3 +263,5 @@ textarea { width: 100%; resize: vertical; }
 .saml-signin input { width: 100%; font: inherit; color: inherit; background: #18233a; border: 1px solid var(--line); border-radius: 6px; padding: .55rem .65rem; }
 
 .queue-workspace { display: grid; gap: .75rem; min-width: 0; }
+
+.playbook-step { display: grid; min-width: 0; gap: .55rem; grid-column: 1 / -1; border: 1px solid var(--line); }

@@ -3184,6 +3184,9 @@ const caseActivityLabels: Record<string, string> = {
   "response.requested": "Playbook requested", "response.approved": "Playbook approved",
   "response.executed": "Playbook executed", "response.rejected": "Playbook rejected",
   "response.rolled_back": "Playbook rolled back", "response.expired": "Playbook expired",
+  "response.failed": "Playbook failed", "response.step_conflict": "Playbook step failed",
+  "response.step_rolled_back": "Playbook step rolled back", "response.step_applied": "Playbook step applied",
+  "response.step_skipped": "Playbook step skipped",
   "integration.slack_queued": "Slack escalation queued", "integration.slack_retrying": "Slack retry scheduled",
   "integration.slack_delivered": "Slack escalation delivered", "integration.slack_failed": "Slack escalation failed",
   "integration.jira_queued": "Jira ticket queued", "integration.jira_retrying": "Jira retry scheduled",
@@ -3225,7 +3228,7 @@ function CaseActivityFeed({ path, casePath, membership, refresh, writable, chang
           <strong>{caseActivityLabels[item.kind] ?? "Case activity"}</strong>
           <time dateTime={item.created_at}>{formatDate(item.created_at)}{item.actor ? " · " + item.actor : ""}</time>
           {(detail.previous_owner || detail.new_owner) && <span>{detail.previous_owner || "Unassigned"} → {detail.new_owner || "Unassigned"}</span>}
-          {detail.playbook && <span>{detail.playbook === "hold_disposition" ? "Hold disposition" : "Priority review"}</span>}
+          {detail.playbook && <span>{detail.playbook === "hold_disposition" ? "Hold disposition" : detail.playbook === "priority_review" ? "Priority review" : "Case-local sequence"}</span>}
           {detail.run_id && <span>Run {detail.run_id}</span>}
           {detail.task_title && <span>{detail.task_title} · {detail.task_owner || "Unassigned"}</span>}
           {detail.note && <p className="activity-note">{detail.note}</p>}
@@ -3721,17 +3724,22 @@ const playbooks = {
   hold_disposition: "Hold disposition",
   priority_review: "Priority review",
 };
+type StepAction = keyof typeof playbooks;
+type PlaybookStep = { action: StepAction; duration_minutes: number; case_status?: CaseStatus; severity?: string };
+type StepPreview = PlaybookStep & { matches: boolean; result?: "applied" | "rolled_back" | "conflict" | "skipped" };
+type ResponsePreview = ResponsePlan & { effect: string; steps?: StepPreview[] };
 type ResponsePlan = {
-  id: string; playbook: keyof typeof playbooks; version: number; case_revision: number; duration_minutes: number; authored_playbook_id?: string;
+  id: string; playbook: StepAction | "sequence"; version: number; case_revision: number; duration_minutes: number; authored_playbook_id?: string;
 };
-type AuthoredPlaybook = { id: string; title: string; action: keyof typeof playbooks; duration_minutes: number };
+type AuthoredPlaybook = { id: string; title: string; action: StepAction | "sequence"; duration_minutes: number; steps?: PlaybookStep[] };
 type ResponseRun = ResponsePlan & {
   authored_title?: string;
-  reason: string; requester: string; reviewer?: string; state: "pending" | "active" | "rejected" | "expired" | "rolled_back";
+  steps?: StepPreview[];
+  reason: string; requester: string; reviewer?: string; state: "pending" | "active" | "rejected" | "expired" | "rolled_back" | "failed";
   approval_deadline: string; active_until?: string;
 };
 const responseLabels = {
-  pending: "Pending approval", active: "Active", rejected: "Rejected", expired: "Expired", rolled_back: "Rolled back",
+  pending: "Pending approval", active: "Active", rejected: "Rejected", expired: "Expired", rolled_back: "Rolled back", failed: "Failed · changes rolled back",
 };
 
 function ResponsePanel({ path, refresh, membership, changed }: {
@@ -3750,7 +3758,7 @@ function ResponseActions({ path, refresh, membership, changed }: {
   path: string; refresh: number; membership: Membership; changed: () => void;
 }) {
   const { data, error } = useRecord<ResponseRun[]>(path, refresh);
-  const [preview, setPreview] = useState<ResponsePlan & { effect: string }>();
+  const [preview, setPreview] = useState<ResponsePreview>();
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const canRequest = membership.scopes.includes("response:request");
@@ -3760,6 +3768,7 @@ function ResponseActions({ path, refresh, membership, changed }: {
   const catalog = useRecord<AuthoredPlaybook[]>(canRequest ? catalogPath : "", catalogRevision);
   const [choice, setChoice] = useState("hold_disposition");
   const [authoring, setAuthoring] = useState(false);
+  const [stepCount, setStepCount] = useState(1);
   const authored = catalog.data?.find((entry) => entry.id === choice);
 
   async function send<T>(endpoint: string, body: object, onSuccess: (result: T) => void) {
@@ -3777,7 +3786,7 @@ function ResponseActions({ path, refresh, membership, changed }: {
   function dryRun(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    void send<ResponsePlan & { effect: string }>(path + "/preview", authored ? {
+    void send<ResponsePreview>(path + "/preview", authored ? {
       authored_playbook_id: authored.id,
     } : { playbook: choice, duration_minutes: Number(fields.get("duration")) }, setPreview);
   }
@@ -3785,13 +3794,18 @@ function ResponseActions({ path, refresh, membership, changed }: {
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    void send<AuthoredPlaybook>(catalogPath, {
-      title: fields.get("title"), action: fields.get("action"), duration_minutes: Number(fields.get("duration")),
-    }, (item) => {
+    const steps = Array.from({ length: stepCount }, (_, index) => ({
+      action: fields.get("action-" + index),
+      duration_minutes: Number(fields.get("duration-" + index)),
+      case_status: fields.get("status-" + index),
+      severity: fields.get("severity-" + index),
+    }));
+    void send<AuthoredPlaybook>(catalogPath, { title: fields.get("title"), steps }, (item) => {
       catalog.setData((items) => [...(items ?? []), item]);
       refreshCatalog((value) => value + 1);
       setChoice(item.id);
       setAuthoring(false);
+      setStepCount(1);
       setPreview(undefined);
     });
   }
@@ -3799,7 +3813,7 @@ function ResponseActions({ path, refresh, membership, changed }: {
   function request(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!preview) return;
-    const { effect, ...plan } = preview;
+    const { effect, steps, ...plan } = preview;
     const fields = new FormData(event.currentTarget);
     void send<ResponseRun>(path, { ...plan, reason: fields.get("reason") }, () => { setPreview(undefined); changed(); });
   }
@@ -3810,10 +3824,23 @@ function ResponseActions({ path, refresh, membership, changed }: {
         <button type="button" aria-expanded={authoring} disabled={busy} onClick={() => setAuthoring(!authoring)}>New playbook</button>
         {authoring && <form className="search-form" aria-label="New playbook" onSubmit={create}>
           <label>Playbook name<input name="title" required maxLength={100} disabled={busy} /></label>
-          <label>Defensive action<select name="action" disabled={busy}>
-            {Object.entries(playbooks).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-          </select></label>
-          <label>Action duration (minutes)<input type="number" name="duration" min={1} max={60} defaultValue={15} required disabled={busy} /></label>
+          {Array.from({ length: stepCount }, (_, index) => <fieldset className="playbook-step" key={index}>
+            <legend>Step {index + 1}</legend>
+            <label>Defensive action<select name={"action-" + index} defaultValue={index === 0 ? "hold_disposition" : "priority_review"} disabled={busy}>
+              {Object.entries(playbooks).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+            </select></label>
+            <label>Action duration (minutes)<input type="number" name={"duration-" + index} min={1} max={60} defaultValue={15} required disabled={busy} /></label>
+            <label>Case status<select name={"status-" + index} disabled={busy}>
+              <option value="">Any status</option>
+              {Object.entries(statusLabels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
+            </select></label>
+            <label>Alert severity<select name={"severity-" + index} disabled={busy}>
+              <option value="">Any severity</option>
+              {["low", "medium", "high", "critical"].map((severity) => <option key={severity} value={severity}>{severity}</option>)}
+            </select></label>
+          </fieldset>)}
+          {stepCount < 2 ? <button disabled={busy} type="button" onClick={() => setStepCount(2)}>Add step</button>
+            : <button disabled={busy} type="button" onClick={() => setStepCount(1)}>Remove last step</button>}
           <button disabled={busy} type="submit">Save playbook</button>
         </form>}
         {catalog.error && <p role="alert">{catalog.error}</p>}
@@ -3827,7 +3854,7 @@ function ResponseActions({ path, refresh, membership, changed }: {
               {catalog.data.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
             </optgroup>}
           </select>
-          {authored ? <p>{playbooks[authored.action]} · {authored.duration_minutes} min</p> : <>
+          {authored ? <p>{authored.steps?.length ? authored.steps.length + " steps" : playbooks[authored.action as StepAction] + " · " + authored.duration_minutes + " min"}</p> : <>
             <label htmlFor="response-duration">Duration</label>
             <select id="response-duration" name="duration" defaultValue="15" disabled={busy}>
               {[1, 5, 15, 30, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
@@ -3838,10 +3865,11 @@ function ResponseActions({ path, refresh, membership, changed }: {
       </>}
       {preview && (
         <form onSubmit={request}>
-          <p role="status">{preview.effect} Duration {preview.duration_minutes} min. Case revision {preview.case_revision}.</p>
+          <p role="status">{preview.effect} Maximum duration {preview.duration_minutes} min. Case revision {preview.case_revision}.</p>
+          {preview.steps && <PlaybookSteps steps={preview.steps} />}
           <label htmlFor="response-reason">Response reason</label>
           <textarea id="response-reason" name="reason" rows={2} required maxLength={500} disabled={busy} />
-          <button className="primary" disabled={busy} type="submit">Request approval</button>
+          <button className="primary" disabled={busy || (preview.steps !== undefined && !preview.steps.some((step) => step.matches))} type="submit">Request approval</button>
         </form>
       )}
       {(actionError || error) && <p role="alert">{actionError || error}</p>}
@@ -3849,8 +3877,9 @@ function ResponseActions({ path, refresh, membership, changed }: {
       {data?.length === 0 && <p>No response requests.</p>}
       {data?.map((run) => (
         <article className="response-run" key={run.id}>
-          <strong>{run.authored_title || playbooks[run.playbook]} · {responseLabels[run.state]}</strong>
-          {run.authored_title && <p>Defensive action: {playbooks[run.playbook]}</p>}
+          <strong>{run.authored_title || (run.playbook === "sequence" ? "Playbook sequence" : playbooks[run.playbook])} · {responseLabels[run.state]}</strong>
+          {run.steps ? <PlaybookSteps steps={run.steps} /> : run.authored_title && run.playbook !== "sequence" && <p>Defensive action: {playbooks[run.playbook]}</p>}
+          {run.state === "failed" && <p>A step conflicted with an existing response. This run applied no case changes.</p>}
           <p>{run.reason}</p>
           <p className="muted">Requested by {run.requester} · {run.duration_minutes} min</p>
           {run.state === "pending" && <p className="muted">Approve by {formatDate(run.approval_deadline)}</p>}
@@ -3867,6 +3896,18 @@ function ResponseActions({ path, refresh, membership, changed }: {
       ))}
     </div>
   );
+}
+
+function PlaybookSteps({ steps }: { steps: StepPreview[] }) {
+  const labels = { applied: "Applied", rolled_back: "Rolled back", conflict: "Conflicted with an existing response", skipped: "Skipped" };
+  return <ol aria-label="Playbook step preview">
+    {steps.map((step) => <li key={step.action}>
+      <strong>{playbooks[step.action]}</strong> · {step.duration_minutes} min · {step.result ? labels[step.result] : step.matches ? "Condition matched" : "Skipped"}
+      {(step.case_status || step.severity) && <div className="muted">
+        {[step.case_status && statusLabels[step.case_status], step.severity && step.severity + " severity"].filter(Boolean).join(" and ")}
+      </div>}
+    </li>)}
+  </ol>;
 }
 
 function CaseEditor({ item, path, saved }: { item: Case; path: string; saved: (item: Case) => void }) {

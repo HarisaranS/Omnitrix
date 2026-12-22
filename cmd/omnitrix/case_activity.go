@@ -107,10 +107,10 @@ const activityQuery = `WITH target AS (
 			'integration.jira_sync_delayed','integration.jira_sync_recovered'))
 	UNION ALL
 	SELECT 'audit:'||log.evidence_id::text,log.created_at,log.action,log.actor,
-		jsonb_build_object('playbook',run.playbook,'run_id',run.id::text)
-	FROM target c JOIN omnitrix.responses run ON run.tenant=$1 AND run.case_id=c.id AND run.reason<>''
+		jsonb_build_object('playbook',run.playbook,'run_id',run.id::text,'playbook_title',nullif(run.authored_title,''))
+	FROM target c JOIN omnitrix.responses run ON run.tenant=$1 AND run.case_id=c.id AND run.reason<>'' AND run.parent_run IS NULL
 	JOIN omnitrix.audit log ON log.tenant=$1 AND log.resource=run.id::text
-	WHERE log.action IN ('response.requested','response.approved','response.executed','response.rejected','response.rolled_back','response.expired')
+	WHERE log.action IN ('response.requested','response.approved','response.executed','response.rejected','response.rolled_back','response.expired','response.failed','response.step_conflict','response.step_rolled_back','response.step_applied','response.step_skipped')
 	UNION ALL
 	SELECT 'legacy:note',coalesce((SELECT created_at FROM omnitrix.audit WHERE tenant=$1
 		AND resource=c.id::text AND action='case.updated' ORDER BY created_at DESC LIMIT 1),c.updated_at),'disposition_note',NULL,jsonb_build_object('note',c.note)

@@ -26,21 +26,22 @@ type responseRun struct {
 	ID            string `json:"id"`
 	AuthoredTitle string `json:"authored_title,omitempty"`
 	responsePlan
-	Reason    string     `json:"reason"`
-	State     string     `json:"state"`
-	Requester string     `json:"requester"`
-	Reviewer  *string    `json:"reviewer,omitempty"`
-	Deadline  time.Time  `json:"approval_deadline"`
-	Until     *time.Time `json:"active_until,omitempty"`
+	Steps     []playbookStepPreview `json:"steps,omitempty"`
+	Reason    string                `json:"reason"`
+	State     string                `json:"state"`
+	Requester string                `json:"requester"`
+	Reviewer  *string               `json:"reviewer,omitempty"`
+	Deadline  time.Time             `json:"approval_deadline"`
+	Until     *time.Time            `json:"active_until,omitempty"`
 }
 
 const responseFields = `id::text,playbook,version,case_revision,duration_minutes,
-	reason,state,requester,reviewer,approval_deadline,active_until,coalesce(authored_playbook_id::text,''),authored_title`
+	reason,state,requester,reviewer,approval_deadline,active_until,coalesce(authored_playbook_id::text,''),authored_title,step_preview`
 
 func scanResponse(row pgx.Row) (responseRun, error) {
 	var run responseRun
 	err := row.Scan(&run.ID, &run.Playbook, &run.Version, &run.Revision, &run.Minutes,
-		&run.Reason, &run.State, &run.Requester, &run.Reviewer, &run.Deadline, &run.Until, &run.AuthoredID, &run.AuthoredTitle)
+		&run.Reason, &run.State, &run.Requester, &run.Reviewer, &run.Deadline, &run.Until, &run.AuthoredID, &run.AuthoredTitle, &run.Steps)
 	return run, err
 }
 
@@ -67,7 +68,7 @@ func responseError(w http.ResponseWriter, err error) {
 		problem(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, errRevision):
 		problem(w, http.StatusConflict, "The case changed. Run a new preview.")
-	case errors.Is(err, errResponseState), errors.As(err, &pgErr) && pgErr.ConstraintName == "case_response_inflight":
+	case errors.Is(err, errResponseState), errors.As(err, &pgErr) && (pgErr.ConstraintName == "case_response_inflight" || pgErr.ConstraintName == "case_sequence_inflight"):
 		problem(w, http.StatusConflict, "The playbook already has an open run, or this decision is no longer available.")
 	default:
 		dbError(w, err)
@@ -97,20 +98,29 @@ func (s server) previewResponse(w http.ResponseWriter, r *http.Request, p sessio
 	plan := responsePlan{Playbook: input.Playbook, AuthoredID: input.AuthoredID, Version: responseVersion, Minutes: input.Minutes}
 	id, ctx := r.PathValue("id"), r.Context()
 	var previewID, title string
+	steps := []playbookStepPreview{}
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT revision FROM omnitrix.cases WHERE tenant=$1 AND id=$2`, p.Tenant, id).Scan(&plan.Revision); err != nil {
+		var caseStatus, severity string
+		if err := tx.QueryRow(ctx, `SELECT c.revision,c.status,a.severity FROM omnitrix.cases c
+			JOIN omnitrix.alerts a ON (a.tenant,a.id)=(c.tenant,c.alert_id)
+			WHERE c.tenant=$1 AND c.id=$2`, p.Tenant, id).Scan(&plan.Revision, &caseStatus, &severity); err != nil {
 			return err
 		}
 		if plan.AuthoredID != "" {
-			if err := tx.QueryRow(ctx, `SELECT title,action,duration_minutes FROM omnitrix.authored_playbooks
-				WHERE tenant=$1 AND id=$2`, p.Tenant, plan.AuthoredID).Scan(&title, &plan.Playbook, &plan.Minutes); err != nil {
+			var definition []playbookStep
+			if err := tx.QueryRow(ctx, `SELECT title,action,duration_minutes,steps FROM omnitrix.authored_playbooks
+				WHERE tenant=$1 AND id=$2`, p.Tenant, plan.AuthoredID).Scan(&title, &plan.Playbook, &plan.Minutes, &definition); err != nil {
 				return err
+			}
+			for _, step := range definition {
+				steps = append(steps, playbookStepPreview{playbookStep: step,
+					Matches: (step.Status == "" || step.Status == caseStatus) && (step.Severity == "" || step.Severity == severity)})
 			}
 		}
 		run, err := scanResponse(tx.QueryRow(ctx, `INSERT INTO omnitrix.responses
-            (tenant,case_id,playbook,version,case_revision,duration_minutes,requester,authored_playbook_id,authored_title)
-            VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,'')::uuid,$9) RETURNING `+responseFields,
-			p.Tenant, id, plan.Playbook, plan.Version, plan.Revision, plan.Minutes, p.Subject, plan.AuthoredID, title))
+            (tenant,case_id,playbook,version,case_revision,duration_minutes,requester,authored_playbook_id,authored_title,step_preview)
+            VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,'')::uuid,$9,$10) RETURNING `+responseFields,
+			p.Tenant, id, plan.Playbook, plan.Version, plan.Revision, plan.Minutes, p.Subject, plan.AuthoredID, title, steps))
 		if err != nil {
 			return err
 		}
@@ -123,9 +133,10 @@ func (s server) previewResponse(w http.ResponseWriter, r *http.Request, p sessio
 	}
 	reply(w, http.StatusOK, struct {
 		responsePlan
-		ID     string `json:"id"`
-		Effect string `json:"effect"`
-	}{plan, previewID, responseEffect(plan.Playbook)})
+		ID     string                `json:"id"`
+		Effect string                `json:"effect"`
+		Steps  []playbookStepPreview `json:"steps,omitempty"`
+	}{plan, previewID, responseEffect(plan.Playbook), steps})
 }
 
 func (s server) requestResponse(w http.ResponseWriter, r *http.Request, p session) {
@@ -138,7 +149,7 @@ func (s server) requestResponse(w http.ResponseWriter, r *http.Request, p sessio
 		return
 	}
 	input.Reason = strings.TrimSpace(input.Reason)
-	if !uuidPattern.MatchString(input.ID) || responseEffect(input.Playbook) == "" || input.Version != responseVersion ||
+	if !uuidPattern.MatchString(input.ID) || (responseEffect(input.Playbook) == "" && input.Playbook != "sequence") || input.Version != responseVersion ||
 		input.Revision < 1 || input.Minutes < 1 || input.Minutes > 60 || len([]rune(input.Reason)) < 1 ||
 		len([]rune(input.Reason)) > 500 || strings.ContainsRune(input.Reason, 0) {
 		problem(w, http.StatusBadRequest, "Provide a valid response plan, request ID and reason.")
@@ -153,11 +164,11 @@ func (s server) requestResponse(w http.ResponseWriter, r *http.Request, p sessio
 			return err
 		}
 		run, err = scanResponse(tx.QueryRow(ctx, `SELECT `+responseFields+` FROM omnitrix.responses
-            WHERE tenant=$1 AND id=$2 AND case_id=$3 FOR UPDATE`, p.Tenant, input.ID, id))
+            WHERE tenant=$1 AND id=$2 AND case_id=$3 AND parent_run IS NULL FOR UPDATE`, p.Tenant, input.ID, id))
 		if err != nil {
 			return err
 		}
-		if run.Requester != p.Subject || run.responsePlan != input.responsePlan {
+		if run.Requester != p.Subject || run.responsePlan != input.responsePlan || !canSubmitSequence(run) {
 			return errResponseState
 		}
 		if run.State != "previewed" {
@@ -191,7 +202,7 @@ func (s server) requestResponse(w http.ResponseWriter, r *http.Request, p sessio
 
 func logResponse(ctx context.Context, tx pgx.Tx, tenant, actor, action, caseID string, run responseRun) error {
 	return audit(ctx, tx, tenant, actor, "response."+action, run.ID, map[string]any{
-		"case_id": caseID, "plan": run.responsePlan, "state": run.State, "active_until": run.Until, "authored_title": run.AuthoredTitle,
+		"case_id": caseID, "plan": run.responsePlan, "state": run.State, "active_until": run.Until, "authored_title": run.AuthoredTitle, "steps": run.Steps,
 	})
 }
 
@@ -206,7 +217,7 @@ func (s server) responses(w http.ResponseWriter, r *http.Request, p session) {
 		if !found {
 			return pgx.ErrNoRows
 		}
-		rows, err := tx.Query(ctx, `SELECT `+responseFields+` FROM omnitrix.responses WHERE tenant=$1 AND case_id=$2 AND reason<>''
+		rows, err := tx.Query(ctx, `SELECT `+responseFields+` FROM omnitrix.responses WHERE tenant=$1 AND case_id=$2 AND reason<>'' AND parent_run IS NULL
 			ORDER BY (state IN ('pending','active')) DESC,created_at DESC,id DESC LIMIT 50`, p.Tenant, id)
 		if err != nil {
 			return err
@@ -238,7 +249,7 @@ func (s server) decideResponse(w http.ResponseWriter, r *http.Request, p session
 			return err
 		}
 		run, err = scanResponse(tx.QueryRow(ctx, `SELECT `+responseFields+` FROM omnitrix.responses
-			WHERE tenant=$1 AND id=$2 AND case_id=$3 FOR UPDATE`, p.Tenant, runID, id))
+			WHERE tenant=$1 AND id=$2 AND case_id=$3 AND parent_run IS NULL FOR UPDATE`, p.Tenant, runID, id))
 		if err != nil {
 			return err
 		}
@@ -249,7 +260,7 @@ func (s server) decideResponse(w http.ResponseWriter, r *http.Request, p session
 				return errResponseSelfReview
 			}
 			if run.Reviewer != nil && *run.Reviewer == p.Subject &&
-				((decision == "approve" && run.State == "active") || (decision == "reject" && run.State == "rejected")) {
+				((decision == "approve" && (run.State == "active" || run.State == "failed")) || (decision == "reject" && run.State == "rejected")) {
 				return nil
 			}
 			if run.State != "pending" || !run.Deadline.After(time.Now()) {
@@ -261,6 +272,12 @@ func (s server) decideResponse(w http.ResponseWriter, r *http.Request, p session
 					return errRevision
 				}
 				next, action = "active", "executed"
+				if run.Playbook == "sequence" {
+					next, action, err = executeCaseSteps(ctx, tx, p, id, run)
+					if err != nil {
+						return err
+					}
+				}
 			}
 		case "rollback":
 			if run.State == "rolled_back" {
@@ -270,14 +287,22 @@ func (s server) decideResponse(w http.ResponseWriter, r *http.Request, p session
 				return errResponseState
 			}
 			next, action = "rolled_back", "rolled_back"
+			if run.Playbook == "sequence" {
+				if _, err := tx.Exec(ctx, `UPDATE omnitrix.responses SET state='rolled_back'
+					WHERE tenant=$1 AND parent_run=$2 AND state='active'`, p.Tenant, run.ID); err != nil {
+					return err
+				}
+			}
 		}
 		reviewer := run.Reviewer
 		if decision != "rollback" {
 			reviewer = &p.Subject
 		}
 		run, err = scanResponse(tx.QueryRow(ctx, `UPDATE omnitrix.responses SET state=$3, reviewer=$4,
-			active_until=CASE WHEN $3='active' THEN clock_timestamp()+duration_minutes*interval '1 minute' ELSE active_until END
-			WHERE tenant=$1 AND id=$2 AND (state<>'pending' OR approval_deadline>clock_timestamp())
+			active_until=CASE WHEN $3='active' AND playbook='sequence' THEN
+				(SELECT max(child.active_until) FROM omnitrix.responses child WHERE child.tenant=$1 AND child.parent_run=$2)
+				WHEN $3='active' THEN clock_timestamp()+duration_minutes*interval '1 minute' ELSE active_until END
+			WHERE tenant=$1 AND id=$2 AND (state<>'pending' OR approval_deadline>statement_timestamp())
 			RETURNING `+responseFields, p.Tenant, runID, next, reviewer))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errResponseState

@@ -318,10 +318,11 @@ try {
     page.getByRole("button", { name: "Dry run", exact: true }).click(),
   ]);
   assert.equal(dryRun.status(), 200);
-  const { effect, ...plan } = await dryRun.json();
+  const { effect, steps, ...plan } = await dryRun.json();
+  assert.equal(steps[0].matches, true);
   assert.equal(plan.authored_playbook_id, playbook.id);
   assert.equal(plan.duration_minutes, 12);
-  await page.getByText(/Prevent changes to the case disposition/).waitFor();
+  await page.getByRole("list", { name: "Playbook step preview" }).getByText("Hold disposition", { exact: true }).waitFor();
   assert.equal(await page.getByText("Disposition hold active", { exact: true }).count(), 0);
   const altered = await fetch(responsePath, { method: "POST", headers: requestHeaders,
     body: JSON.stringify({ ...plan, duration_minutes: 60, reason: "Preserve the evidence." }) });
@@ -344,14 +345,76 @@ try {
   await reviewer.getByText("Response playbooks", { exact: true }).click();
   await reviewer.getByRole("button", { name: "Approve and execute" }).click();
   await reviewer.getByText("Disposition hold active", { exact: true }).waitFor();
-  await reviewer.getByRole("button", { name: "Rollback", exact: true }).click();
+  await page.getByRole("button", { name: "New playbook", exact: true }).click();
+  await authoring.getByLabel("Playbook name").fill("Prioritize and preserve");
+  await authoring.getByRole("group", { name: "Step 1" }).getByLabel("Defensive action").selectOption("priority_review");
+  await authoring.getByRole("button", { name: "Add step", exact: true }).click();
+  const secondStep = authoring.getByRole("group", { name: "Step 2" });
+  await secondStep.getByLabel("Defensive action").selectOption("hold_disposition");
+  await secondStep.getByLabel("Case status").selectOption("open");
+  await authoring.getByRole("button", { name: "Save playbook" }).click();
+  await authoring.waitFor({ state: "hidden" });
+  async function submitSequence() {
+    await page.getByRole("button", { name: "Dry run", exact: true }).click();
+    const preview = page.locator("form").filter({ has: page.getByRole("button", { name: "Request approval" }) })
+      .getByRole("list", { name: "Playbook step preview" });
+    await preview.getByText("Priority review", { exact: true }).waitFor();
+    assert.equal(await preview.getByText(/Condition matched/).count(), 2);
+    await page.getByLabel("Response reason").fill("Prioritize the investigation and preserve its disposition.");
+    const [submitted] = await Promise.all([
+      page.waitForResponse((response) => response.url() === responsePath && response.request().method() === "POST"),
+      page.getByRole("button", { name: "Request approval" }).click(),
+    ]);
+    assert.equal(submitted.status(), 201, await submitted.text());
+    await page.getByText("Prioritize and preserve · Pending approval", { exact: true }).waitFor();
+  }
+  async function approveSequence() {
+    await reviewer.getByRole("button", { name: "Refresh", exact: true }).click();
+    await reviewer.getByRole("article").filter({ hasText: "Prioritize and preserve · Pending approval" })
+      .getByRole("button", { name: "Approve and execute", exact: true }).click();
+  }
+  await submitSequence();
+  await approveSequence();
+  await reviewer.getByText("Prioritize and preserve · Failed · changes rolled back", { exact: true }).waitFor();
+  const currentCase = await fetch(catalogRoot + tenant + "/cases/" + responseCase, { headers: requestHeaders });
+  const afterFailure = await currentCase.json();
+  assert.equal(afterFailure.disposition_held, true);
+  assert.notEqual(afterFailure.priority_review, true);
+  const timelineResponse = await fetch(catalogRoot + tenant + "/cases/" + responseCase + "/timeline", { headers: requestHeaders });
+  assert.equal(timelineResponse.status, 200);
+  const events = (await timelineResponse.json()).items;
+  assert(events.some(({ kind, detail }) => kind === "response.step_rolled_back"));
+  assert(events.some(({ kind, detail }) => kind === "response.step_conflict"));
+  assert(events.some(({ kind }) => kind === "response.failed"));
+  const history = await fetch(responsePath, { headers: requestHeaders });
+  const failed = (await history.json()).find(({ state }) => state === "failed");
+  assert.deepEqual(failed.steps.map(({ result }) => result), ["rolled_back", "conflict"]);
+
+  await reviewer.getByRole("article").filter({ hasText: "Preserve investigation · Active" })
+    .getByRole("button", { name: "Rollback", exact: true }).click();
   await reviewer.getByText("Preserve investigation · Rolled back").waitFor();
+  await submitSequence();
+  await approveSequence();
+  const activeSequence = reviewer.getByRole("article").filter({ hasText: "Prioritize and preserve · Active" });
+  await activeSequence.waitFor();
+  await reviewer.getByText("Priority review active", { exact: true }).waitFor();
+  await reviewer.getByText("Disposition hold active", { exact: true }).waitFor();
+  await activeSequence.getByRole("button", { name: "Rollback", exact: true }).click();
+  await reviewer.getByText("Prioritize and preserve · Rolled back", { exact: true }).waitFor();
+  await reviewer.getByText("Priority review active", { exact: true }).waitFor({ state: "hidden" });
+  await reviewer.getByText("Disposition hold active", { exact: true }).waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.getByText("Preserve investigation · Rolled back").waitFor();
   await page.getByLabel("Disposition").selectOption("benign");
   await page.getByLabel("Analyst notes").fill("Reviewed the source event in the browser flow.");
   await page.getByRole("button", { name: "Save disposition" }).click();
   await page.getByRole("button", { name: /Failed sign-in Benign/i }).waitFor();
+  const savedCatalog = await fetch(catalogRoot + tenant + "/playbooks", { headers: requestHeaders });
+  const sequence = (await savedCatalog.json()).find(({ title }) => title === "Prioritize and preserve");
+  const skipPreview = await fetch(responsePath + "/preview", { method: "POST", headers: requestHeaders,
+    body: JSON.stringify({ authored_playbook_id: sequence.id }) });
+  assert.equal(skipPreview.status, 200);
+  assert.deepEqual((await skipPreview.json()).steps.map(({ matches }) => matches), [true, false]);
   await page.reload();
   await page.getByRole("button", { name: "Cases", exact: true }).click();
   await page.getByRole("button", { name: /Failed sign-in Benign/i }).click();
@@ -360,7 +423,7 @@ try {
   await page.getByText("Activity timeline", { exact: true }).click();
   const activity = page.getByRole("region", { name: "Case activity timeline" });
   for (const title of ["Case opened", "Playbook executed", "Playbook rolled back", "Disposition note"]) {
-    await activity.getByText(title, { exact: true }).waitFor();
+    await activity.getByText(title, { exact: true }).first().waitFor();
   }
   await activity.getByRole("link", { name: "Opening alert" }).waitFor();
   await activity.getByRole("link", { name: "Original event" }).waitFor();
