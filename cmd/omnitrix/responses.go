@@ -15,14 +15,16 @@ import (
 const responseVersion = 1
 
 type responsePlan struct {
-	Playbook string `json:"playbook"`
-	Version  int    `json:"version"`
-	Revision int    `json:"case_revision"`
-	Minutes  int    `json:"duration_minutes"`
+	Playbook   string `json:"playbook"`
+	AuthoredID string `json:"authored_playbook_id,omitempty"`
+	Version    int    `json:"version"`
+	Revision   int    `json:"case_revision"`
+	Minutes    int    `json:"duration_minutes"`
 }
 
 type responseRun struct {
-	ID string `json:"id"`
+	ID            string `json:"id"`
+	AuthoredTitle string `json:"authored_title,omitempty"`
 	responsePlan
 	Reason    string     `json:"reason"`
 	State     string     `json:"state"`
@@ -33,12 +35,12 @@ type responseRun struct {
 }
 
 const responseFields = `id::text,playbook,version,case_revision,duration_minutes,
-	reason,state,requester,reviewer,approval_deadline,active_until`
+	reason,state,requester,reviewer,approval_deadline,active_until,coalesce(authored_playbook_id::text,''),authored_title`
 
 func scanResponse(row pgx.Row) (responseRun, error) {
 	var run responseRun
 	err := row.Scan(&run.ID, &run.Playbook, &run.Version, &run.Revision, &run.Minutes,
-		&run.Reason, &run.State, &run.Requester, &run.Reviewer, &run.Deadline, &run.Until)
+		&run.Reason, &run.State, &run.Requester, &run.Reviewer, &run.Deadline, &run.Until, &run.AuthoredID, &run.AuthoredTitle)
 	return run, err
 }
 
@@ -80,28 +82,35 @@ func lockResponseCase(ctx context.Context, tx pgx.Tx, p session, id string) (int
 
 func (s server) previewResponse(w http.ResponseWriter, r *http.Request, p session) {
 	var input struct {
-		Playbook string `json:"playbook"`
-		Minutes  int    `json:"duration_minutes"`
+		Playbook   string `json:"playbook"`
+		AuthoredID string `json:"authored_playbook_id"`
+		Minutes    int    `json:"duration_minutes"`
 	}
 	if !readJSON(w, r, 1024, &input) {
 		return
 	}
-	effect := responseEffect(input.Playbook)
-	if effect == "" || input.Minutes < 1 || input.Minutes > 60 {
+	if (input.AuthoredID == "" && (responseEffect(input.Playbook) == "" || input.Minutes < 1 || input.Minutes > 60)) ||
+		(input.AuthoredID != "" && (!uuidPattern.MatchString(input.AuthoredID) || input.Playbook != "" || input.Minutes != 0)) {
 		problem(w, http.StatusBadRequest, "Choose a supported playbook and a duration from 1 to 60 minutes.")
 		return
 	}
-	plan := responsePlan{Playbook: input.Playbook, Version: responseVersion, Minutes: input.Minutes}
+	plan := responsePlan{Playbook: input.Playbook, AuthoredID: input.AuthoredID, Version: responseVersion, Minutes: input.Minutes}
 	id, ctx := r.PathValue("id"), r.Context()
-	var previewID string
+	var previewID, title string
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `SELECT revision FROM omnitrix.cases WHERE tenant=$1 AND id=$2`, p.Tenant, id).Scan(&plan.Revision); err != nil {
 			return err
 		}
+		if plan.AuthoredID != "" {
+			if err := tx.QueryRow(ctx, `SELECT title,action,duration_minutes FROM omnitrix.authored_playbooks
+				WHERE tenant=$1 AND id=$2`, p.Tenant, plan.AuthoredID).Scan(&title, &plan.Playbook, &plan.Minutes); err != nil {
+				return err
+			}
+		}
 		run, err := scanResponse(tx.QueryRow(ctx, `INSERT INTO omnitrix.responses
-            (tenant,case_id,playbook,version,case_revision,duration_minutes,requester)
-            VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING `+responseFields,
-			p.Tenant, id, plan.Playbook, plan.Version, plan.Revision, plan.Minutes, p.Subject))
+            (tenant,case_id,playbook,version,case_revision,duration_minutes,requester,authored_playbook_id,authored_title)
+            VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,'')::uuid,$9) RETURNING `+responseFields,
+			p.Tenant, id, plan.Playbook, plan.Version, plan.Revision, plan.Minutes, p.Subject, plan.AuthoredID, title))
 		if err != nil {
 			return err
 		}
@@ -116,7 +125,7 @@ func (s server) previewResponse(w http.ResponseWriter, r *http.Request, p sessio
 		responsePlan
 		ID     string `json:"id"`
 		Effect string `json:"effect"`
-	}{plan, previewID, effect})
+	}{plan, previewID, responseEffect(plan.Playbook)})
 }
 
 func (s server) requestResponse(w http.ResponseWriter, r *http.Request, p session) {
@@ -182,7 +191,7 @@ func (s server) requestResponse(w http.ResponseWriter, r *http.Request, p sessio
 
 func logResponse(ctx context.Context, tx pgx.Tx, tenant, actor, action, caseID string, run responseRun) error {
 	return audit(ctx, tx, tenant, actor, "response."+action, run.ID, map[string]any{
-		"case_id": caseID, "plan": run.responsePlan, "state": run.State, "active_until": run.Until,
+		"case_id": caseID, "plan": run.responsePlan, "state": run.State, "active_until": run.Until, "authored_title": run.AuthoredTitle,
 	})
 }
 

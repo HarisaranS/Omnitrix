@@ -123,3 +123,9 @@ Mount the verified IdP metadata as a read-only file on each API replica. The met
 Configure the provider to issue a persistent, immutable SAML NameID. Provision the exact NameID value as SCIM `externalId` and use the workspace SCIM role mapping for Analyst or Viewer. Each console request checks the current SCIM membership. SAML sign-in is restricted to the workspace selected at sign-in, and workspace administrators can continue to use the configured administrative identity path.
 
 Start sign-in from the Omnitrix console. Omnitrix validates signed responses against pinned metadata and supports SP-initiated SSO and local sign-out. Provider-initiated sign-in, encrypted assertions, signed AuthnRequests, and federated logout are outside this integration. Qualify the NameID and SCIM mappings with your live provider before rollout.
+
+## Defensive playbook authoring
+
+Apply [migration 044](../db/044_authored_playbooks.sql) before starting the API. Grant the existing `response:request` scope to analysts who can author and request workspace playbooks. Grant `response:review` to independent reviewers.
+
+From a case, open **Response playbooks → New playbook**. Set a name, choose a case-local defensive action, and set its duration from 1 to 60 minutes. Saved definitions are reusable and immutable. A dry run records the selected definition and the current case revision without applying the action. **Request approval** submits that preview with a reason. A different reviewer can approve and execute, reject, or roll back an active run. Active actions also expire automatically.

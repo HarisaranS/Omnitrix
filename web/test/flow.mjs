@@ -128,7 +128,7 @@ try {
       { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, tenant_admin: true, jira_ticket_creation: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
       { subject: "browser-reviewer", tenant, role: "analyst", detection_scopes: ["rules:review"], response_scopes: ["response:review"] },
       { subject: "foreign-only", tenant: otherTenant, role: "analyst", tenant_admin: true },
-      { subject: "browser-analyst", tenant: otherTenant, role: "analyst", detection_scopes: ["rules:author"] },
+      { subject: "browser-analyst", tenant: otherTenant, role: "analyst", response_scopes: ["response:request"], detection_scopes: ["rules:author"] },
     ],
     delegations: [{
       provider: "browser-mssp", subject: "browser-delegate", tenant,
@@ -287,11 +287,53 @@ try {
   await page.getByRole("button", { name: "Submit feedback" }).click();
   await page.getByText("Feedback recorded · Helpful", { exact: true }).waitFor();
   await page.getByText("Response playbooks", { exact: true }).click();
-  await page.getByRole("button", { name: "Dry run", exact: true }).click();
+  await page.getByRole("button", { name: "New playbook", exact: true }).click();
+  const authoring = page.getByRole("form", { name: "New playbook", exact: true });
+  await authoring.getByLabel("Playbook name").fill("Preserve investigation");
+  await authoring.getByLabel("Defensive action").selectOption("hold_disposition");
+  await authoring.getByLabel("Action duration (minutes)").fill("12");
+  const [createdPlaybook] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/playbooks") && response.request().method() === "POST"),
+    authoring.getByRole("button", { name: "Save playbook" }).click(),
+  ]);
+  assert.equal(createdPlaybook.status(), 201);
+  const playbook = await createdPlaybook.json();
+  const caseLink = await page.getByRole("link", { name: "Permanent case link" }).getAttribute("href");
+  const responseCase = new URL(caseLink, url).searchParams.get("id");
+  const requestHeaders = { "Content-Type": "application/json", "X-Omnitrix-Subject": "browser-analyst",
+    "X-Omnitrix-Proxy-Secret": secret, "X-Omnitrix-Request": "analyst-console" };
+  const catalogRoot = url + "/api/v1/tenants/";
+  const otherCatalog = await fetch(catalogRoot + otherTenant + "/playbooks", { headers: requestHeaders });
+  assert.equal(otherCatalog.status, 200);
+  assert.deepEqual(await otherCatalog.json(), []);
+  const memberCatalog = await fetch(catalogRoot + tenant + "/playbooks", { headers: requestHeaders });
+  assert((await memberCatalog.json()).some(({ id }) => id === playbook.id));
+  const duplicate = await fetch(catalogRoot + tenant + "/playbooks", { method: "POST", headers: requestHeaders,
+    body: JSON.stringify({ title: "preserve investigation", action: "priority_review", duration_minutes: 12 }) });
+  assert.equal(duplicate.status, 409);
+
+  const responsePath = catalogRoot + tenant + "/cases/" + responseCase + "/responses";
+  const [dryRun] = await Promise.all([
+    page.waitForResponse((response) => response.url() === responsePath + "/preview"),
+    page.getByRole("button", { name: "Dry run", exact: true }).click(),
+  ]);
+  assert.equal(dryRun.status(), 200);
+  const { effect, ...plan } = await dryRun.json();
+  assert.equal(plan.authored_playbook_id, playbook.id);
+  assert.equal(plan.duration_minutes, 12);
   await page.getByText(/Prevent changes to the case disposition/).waitFor();
+  assert.equal(await page.getByText("Disposition hold active", { exact: true }).count(), 0);
+  const altered = await fetch(responsePath, { method: "POST", headers: requestHeaders,
+    body: JSON.stringify({ ...plan, duration_minutes: 60, reason: "Preserve the evidence." }) });
+  assert.equal(altered.status, 409);
+
   await page.getByLabel("Response reason").fill("Preserve case disposition during review.");
   await page.getByRole("button", { name: "Request approval" }).click();
-  await page.getByText("Hold disposition · Pending approval").waitFor();
+  await page.getByText("Preserve investigation · Pending approval").waitFor();
+  const selfApproval = await fetch(responsePath + "/" + plan.id + "/approve", {
+    method: "POST", headers: requestHeaders, body: "{}",
+  });
+  assert.equal(selfApproval.status, 403);
   assert.equal(await page.getByRole("button", { name: "Approve and execute" }).count(), 0);
   const reviewer = await browser.newPage({
     extraHTTPHeaders: { "X-Omnitrix-Subject": "browser-reviewer", "X-Omnitrix-Proxy-Secret": secret },
@@ -303,9 +345,9 @@ try {
   await reviewer.getByRole("button", { name: "Approve and execute" }).click();
   await reviewer.getByText("Disposition hold active", { exact: true }).waitFor();
   await reviewer.getByRole("button", { name: "Rollback", exact: true }).click();
-  await reviewer.getByText("Hold disposition · Rolled back").waitFor();
+  await reviewer.getByText("Preserve investigation · Rolled back").waitFor();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await page.getByText("Hold disposition · Rolled back").waitFor();
+  await page.getByText("Preserve investigation · Rolled back").waitFor();
   await page.getByLabel("Disposition").selectOption("benign");
   await page.getByLabel("Analyst notes").fill("Reviewed the source event in the browser flow.");
   await page.getByRole("button", { name: "Save disposition" }).click();

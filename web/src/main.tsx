@@ -3722,9 +3722,11 @@ const playbooks = {
   priority_review: "Priority review",
 };
 type ResponsePlan = {
-  id: string; playbook: keyof typeof playbooks; version: number; case_revision: number; duration_minutes: number;
+  id: string; playbook: keyof typeof playbooks; version: number; case_revision: number; duration_minutes: number; authored_playbook_id?: string;
 };
+type AuthoredPlaybook = { id: string; title: string; action: keyof typeof playbooks; duration_minutes: number };
 type ResponseRun = ResponsePlan & {
+  authored_title?: string;
   reason: string; requester: string; reviewer?: string; state: "pending" | "active" | "rejected" | "expired" | "rolled_back";
   approval_deadline: string; active_until?: string;
 };
@@ -3753,6 +3755,12 @@ function ResponseActions({ path, refresh, membership, changed }: {
   const [actionError, setActionError] = useState("");
   const canRequest = membership.scopes.includes("response:request");
   const canReview = membership.scopes.includes("response:review");
+  const catalogPath = path.split("/cases/")[0] + "/playbooks";
+  const [catalogRevision, refreshCatalog] = useState(0);
+  const catalog = useRecord<AuthoredPlaybook[]>(canRequest ? catalogPath : "", catalogRevision);
+  const [choice, setChoice] = useState("hold_disposition");
+  const [authoring, setAuthoring] = useState(false);
+  const authored = catalog.data?.find((entry) => entry.id === choice);
 
   async function send<T>(endpoint: string, body: object, onSuccess: (result: T) => void) {
     setBusy(true);
@@ -3769,9 +3777,23 @@ function ResponseActions({ path, refresh, membership, changed }: {
   function dryRun(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    void send<ResponsePlan & { effect: string }>(path + "/preview", {
-      playbook: fields.get("playbook"), duration_minutes: Number(fields.get("duration")),
-    }, setPreview);
+    void send<ResponsePlan & { effect: string }>(path + "/preview", authored ? {
+      authored_playbook_id: authored.id,
+    } : { playbook: choice, duration_minutes: Number(fields.get("duration")) }, setPreview);
+  }
+
+  function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    void send<AuthoredPlaybook>(catalogPath, {
+      title: fields.get("title"), action: fields.get("action"), duration_minutes: Number(fields.get("duration")),
+    }, (item) => {
+      catalog.setData((items) => [...(items ?? []), item]);
+      refreshCatalog((value) => value + 1);
+      setChoice(item.id);
+      setAuthoring(false);
+      setPreview(undefined);
+    });
   }
 
   function request(event: FormEvent<HTMLFormElement>) {
@@ -3784,19 +3806,36 @@ function ResponseActions({ path, refresh, membership, changed }: {
 
   return (
     <div className="notice response-actions">
-      {canRequest && (
+      {canRequest && <>
+        <button type="button" aria-expanded={authoring} disabled={busy} onClick={() => setAuthoring(!authoring)}>New playbook</button>
+        {authoring && <form className="search-form" aria-label="New playbook" onSubmit={create}>
+          <label>Playbook name<input name="title" required maxLength={100} disabled={busy} /></label>
+          <label>Defensive action<select name="action" disabled={busy}>
+            {Object.entries(playbooks).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+          </select></label>
+          <label>Action duration (minutes)<input type="number" name="duration" min={1} max={60} defaultValue={15} required disabled={busy} /></label>
+          <button disabled={busy} type="submit">Save playbook</button>
+        </form>}
+        {catalog.error && <p role="alert">{catalog.error}</p>}
         <form onSubmit={dryRun} onChange={() => setPreview(undefined)}>
           <label htmlFor="response-playbook">Playbook</label>
-          <select id="response-playbook" name="playbook" disabled={busy}>
-            {Object.entries(playbooks).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+          <select id="response-playbook" name="playbook" value={choice} disabled={busy} onChange={(event) => setChoice(event.target.value)}>
+            <optgroup label="Built in">
+              {Object.entries(playbooks).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+            </optgroup>
+            {!!catalog.data?.length && <optgroup label="Workspace playbooks">
+              {catalog.data.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+            </optgroup>}
           </select>
-          <label htmlFor="response-duration">Duration</label>
-          <select id="response-duration" name="duration" defaultValue="15" disabled={busy}>
-            {[1, 5, 15, 30, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
-          </select>
+          {authored ? <p>{playbooks[authored.action]} · {authored.duration_minutes} min</p> : <>
+            <label htmlFor="response-duration">Duration</label>
+            <select id="response-duration" name="duration" defaultValue="15" disabled={busy}>
+              {[1, 5, 15, 30, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
+            </select>
+          </>}
           <button disabled={busy} type="submit">Dry run</button>
         </form>
-      )}
+      </>}
       {preview && (
         <form onSubmit={request}>
           <p role="status">{preview.effect} Duration {preview.duration_minutes} min. Case revision {preview.case_revision}.</p>
@@ -3810,7 +3849,8 @@ function ResponseActions({ path, refresh, membership, changed }: {
       {data?.length === 0 && <p>No response requests.</p>}
       {data?.map((run) => (
         <article className="response-run" key={run.id}>
-          <strong>{playbooks[run.playbook]} · {responseLabels[run.state]}</strong>
+          <strong>{run.authored_title || playbooks[run.playbook]} · {responseLabels[run.state]}</strong>
+          {run.authored_title && <p>Defensive action: {playbooks[run.playbook]}</p>}
           <p>{run.reason}</p>
           <p className="muted">Requested by {run.requester} · {run.duration_minutes} min</p>
           {run.state === "pending" && <p className="muted">Approve by {formatDate(run.approval_deadline)}</p>}
