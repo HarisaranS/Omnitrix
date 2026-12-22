@@ -251,3 +251,8 @@ textarea { width: 100%; resize: vertical; }
   .dashboard-widget-editor li { grid-template-columns: minmax(0, 1fr) auto; }
   .dashboard-widget-editor li > label:first-child { grid-column: 1 / -1; }
 }
+.dashboard-team-picker { margin-bottom: .75rem; }
+.dashboard-editor input[type="text"], .dashboard-editor input[aria-label="Preset name"] {
+  font: inherit; color: inherit; background: #18233a; border: 1px solid var(--line); border-radius: 6px;
+  padding: .45rem .55rem; max-width: 100%;
+}

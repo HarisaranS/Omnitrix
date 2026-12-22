@@ -30,12 +30,13 @@ type server struct {
 }
 
 type session struct {
-	Subject    string   `json:"subject"`
-	Tenant     string   `json:"tenant"`
-	Role       string   `json:"role"`
-	NativeOIDC bool     `json:"native_oidc,omitempty"`
-	Provider   string   `json:"provider,omitempty"`
-	Scopes     []string `json:"scopes"`
+	DashboardTeams []string `json:"dashboard_teams,omitempty"`
+	Subject        string   `json:"subject"`
+	Tenant         string   `json:"tenant"`
+	Role           string   `json:"role"`
+	NativeOIDC     bool     `json:"native_oidc,omitempty"`
+	Provider       string   `json:"provider,omitempty"`
+	Scopes         []string `json:"scopes"`
 }
 
 func reply(w http.ResponseWriter, status int, data any) {
@@ -143,6 +144,8 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/threat-intel", s.authorize(s.importIndicators, operationsRead, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/dashboard", s.authorize(s.dashboard, operationsRead))
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/dashboard/layout", s.authorize(s.saveDashboardLayout, operationsRead, tenantSetup))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/dashboard/teams/{team}/presets", s.authorize(s.dashboardPresets, operationsRead))
+	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/dashboard/teams/{team}/presets", s.authorize(s.dashboardPresets, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations", s.authorize(s.operations, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/health-history", s.authorize(s.connectorHistory, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/failed-records", s.authorize(s.failedRecords, operationsRead))

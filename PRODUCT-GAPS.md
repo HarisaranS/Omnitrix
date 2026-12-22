@@ -37,7 +37,7 @@ Use the connector matrix for feed coverage and the tables below to track capabil
 | Blueprint area | What remains |
 | --- | --- |
 | Assets and detections | Automatic asset discovery and enrichment, deeper ATT&CK mapping of provider rules, richer cross-event rules, behavior baselines, and additional native threat-intelligence providers |
-| Analyst workflow | Additional dashboard widget types and team-specific presets |
+| Analyst workflow | Additional dashboard widget types |
 | SOAR and Copilot | A playbook authoring interface, more approval-gated response integrations, read-only investigative tools, and measured analyst-confirmed triage quality |
 | Compliance and reporting | Additional evidence templates, scheduled reports, MTTD and MTTR across the full investigation lifecycle, and auditor validation |
 | Administration and APIs | SCIM and SAML, deployable customer connector jobs, MSSP branding, explicit data residency controls, and the blueprint's extensibility interfaces |
@@ -63,7 +63,7 @@ The workspace navigation is capability-scoped. The review below maps console sur
 | --- | --- | --- |
 | Alerts, cases, events, and assets | Group alerts, search and pivot to evidence, explore entity timelines and the investigation graph, assign cases and tasks, file closure reports, and inspect custody | Validate high-volume queue navigation and keyboard-only investigation with analysts. Automatic asset discovery and enrichment require backend support. |
 | Rules and threat intelligence | Edit and dry-run rule versions, publish through review, inspect MITRE ATT&CK tactic and rule coverage, import indicators, and monitor MISP | Broader correlation conditions and behavior baselines need backend capabilities before the console can manage them. |
-| Dashboard, operations, and setup | Inspect ingestion and detection with a saved workspace widget layout, onboard collectors and team members, inspect health and lag, and replay failed records | Team-specific presets and new widget types need additional product scope. Customer-operated connector deployment requires orchestration support. |
+| Dashboard, operations, and setup | Inspect ingestion and detection with a saved workspace widget layout, onboard collectors and team members, inspect health and lag, and replay failed records | Named team presets and defaults are available. New widget types need additional product scope. Customer-operated connector deployment requires orchestration support. |
 | Case response and reporting | Review predefined playbooks, submit approvals and rollbacks, link Slack and Jira activity, and generate linked SOC 2 and ISO 27001 reports | Playbook authoring, report scheduling, and additional frameworks require supported backend models and APIs. |
 | Auditor handoff | Download the signed case export and trust material, verify the downloadable verifier before opening, run it offline, and save or preview the verification receipt | Validate the handoff with independent auditors and the deployment’s trusted key distribution process. |
 

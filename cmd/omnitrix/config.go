@@ -118,26 +118,28 @@ const (
 )
 
 type configuration struct {
-	Integrations     *caseIntegrationConfig `json:"case_integrations,omitempty"`
-	caseIntegrations map[string]caseIntegration
-	jiraSubjects     map[string]map[string]bool
-	CaseSLAs         []caseSLAPolicy `json:"case_slas,omitempty"`
-	casePolicies     map[string]caseSLAPolicy
-	caseAnalysts     map[string][]string
-	Tenants          []string       `json:"tenants"`
-	Collectors       []collector    `json:"collectors"`
-	Memberships      []membership   `json:"memberships"`
-	Entities         []entityConfig `json:"entities,omitempty"`
-	entities         map[string]map[entityAlias]entityConfig
-	Delegations      []delegation `json:"delegations,omitempty"`
-	delegated        map[string]map[string]delegation
-	byDigest         map[[sha256.Size]byte]collector
-	sources          map[string][]sourcePolicy
-	bySubject        map[string]map[string]string
-	setupAdmins      map[string]map[string]bool
-	responseScopes   map[string]map[string][]string
-	detectionScopes  map[string]map[string][]string
-	compliance       map[string]map[string]bool
+	DashboardTeams       []dashboardTeam `json:"dashboard_teams,omitempty"`
+	dashboardMemberships map[string]map[string][]string
+	Integrations         *caseIntegrationConfig `json:"case_integrations,omitempty"`
+	caseIntegrations     map[string]caseIntegration
+	jiraSubjects         map[string]map[string]bool
+	CaseSLAs             []caseSLAPolicy `json:"case_slas,omitempty"`
+	casePolicies         map[string]caseSLAPolicy
+	caseAnalysts         map[string][]string
+	Tenants              []string       `json:"tenants"`
+	Collectors           []collector    `json:"collectors"`
+	Memberships          []membership   `json:"memberships"`
+	Entities             []entityConfig `json:"entities,omitempty"`
+	entities             map[string]map[entityAlias]entityConfig
+	Delegations          []delegation `json:"delegations,omitempty"`
+	delegated            map[string]map[string]delegation
+	byDigest             map[[sha256.Size]byte]collector
+	sources              map[string][]sourcePolicy
+	bySubject            map[string]map[string]string
+	setupAdmins          map[string]map[string]bool
+	responseScopes       map[string]map[string][]string
+	detectionScopes      map[string]map[string][]string
+	compliance           map[string]map[string]bool
 }
 
 func decodeStrict(r io.Reader, dst any) error {
@@ -408,6 +410,9 @@ func parseConfig(data []byte) (configuration, error) {
 		}
 		cfg.delegated[grant.Subject][grant.Tenant] = grant
 	}
+	if err := cfg.indexDashboardTeams(); err != nil {
+		return cfg, err
+	}
 	sort.Strings(cfg.Tenants)
 	return cfg, nil
 }
@@ -428,6 +433,7 @@ func (cfg configuration) access(subject, tenant string, now time.Time) session {
 	p := session{Subject: subject, Tenant: tenant, Role: cfg.bySubject[subject][tenant]}
 	if p.Role != "" {
 		p.Scopes = directRoleScopes(p.Role)
+		p.DashboardTeams = cfg.dashboardMemberships[subject][tenant]
 		if cfg.setupAdmins[tenant][subject] {
 			p.Scopes = append(p.Scopes, tenantSetup)
 		}

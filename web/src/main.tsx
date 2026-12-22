@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import "./style.css";
 import { AuditHandoff } from "./audit-handoff";
 
-type Membership = { subject: string; tenant: string; role: "analyst" | "viewer" | "delegated"; scopes: string[]; provider?: string; native_oidc?: boolean };
+type Membership = { subject: string; tenant: string; role: "analyst" | "viewer" | "delegated"; scopes: string[]; dashboard_teams?: string[]; provider?: string; native_oidc?: boolean };
 type Alert = {
   id: string;
   title: string;
@@ -106,6 +106,7 @@ function useRecord<T>(path: string, refresh: number) {
   const [error, setError] = useState("");
   const [login, setLogin] = useState<string>();
   useEffect(() => {
+    if (!path) return;
     const request = new AbortController();
     setError("");
     setLogin(undefined);
@@ -245,7 +246,7 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
         {section === "compliance" ? <CompliancePanel base={base} /> : section === "dashboard" ? (
-          <Dashboards base={base} refresh={refresh} canCustomize={membership.scopes.includes("tenant:setup")} />
+          <DashboardWorkspace base={base} refresh={refresh} membership={membership} />
         ) : section === "assets" ? (
           <AssetInventory base={base} membership={membership} />
         ) : section === "setup" ? (
@@ -1741,7 +1742,41 @@ type DashboardData = {
   rule_activity_limited: boolean;
 };
 
-function Dashboards({ base, refresh, canCustomize }: { base: string; refresh: number; canCustomize: boolean }) {
+type DashboardPreset = { name: string; layout: Omit<DashboardLayout, "revision"> };
+type PresetCatalog = { revision: number; default: string; presets: DashboardPreset[] };
+
+function dashboardPreference(key: string, value?: string) {
+  try {
+    if (value === undefined) return localStorage.getItem(key) ?? undefined;
+    localStorage.setItem(key, value);
+  } catch {
+    // The dashboard remains usable when browser storage is unavailable.
+  }
+}
+
+function DashboardWorkspace({ base, refresh, membership }: { base: string; refresh: number; membership: Membership }) {
+  const teams = membership.dashboard_teams ?? [];
+  const preference = "omnitrix.dashboard:" + JSON.stringify([membership.subject, membership.tenant]);
+  const [team, setTeam] = useState(() => {
+    const previous = dashboardPreference(preference);
+    return previous === "" || (previous && teams.includes(previous)) ? previous : teams[0] ?? "";
+  });
+  return <>
+    {teams.length > 0 && <div className="dashboard-toolbar dashboard-team-picker">
+      <label>Dashboard team <select aria-label="Dashboard team" value={team} onChange={(event) => {
+        setTeam(event.target.value);
+        dashboardPreference(preference, event.target.value);
+      }}>
+        <option value="">Workspace dashboard</option>
+        {teams.map((id) => <option key={id}>{id}</option>)}
+      </select></label>
+    </div>}
+    <Dashboards key={team} base={base} refresh={refresh} team={team} preference={preference + ":" + team}
+      canCustomize={membership.scopes.includes("tenant:setup")} />
+  </>;
+}
+
+function Dashboards({ base, refresh, canCustomize, team, preference }: { base: string; refresh: number; canCustomize: boolean; team: string; preference: string }) {
   const [range, setRange] = useState<DashboardRange>();
   const [reload, setReload] = useState(0);
   const [draft, setDraft] = useState<DashboardLayout>();
@@ -1749,7 +1784,41 @@ function Dashboards({ base, refresh, canCustomize }: { base: string; refresh: nu
   const [saveError, setSaveError] = useState("");
   const [saved, setSaved] = useState("");
   const path = base + "/dashboard";
-  const { data, error, login, setData } = useRecord<DashboardData>(path + (range ? "?range=" + range : ""), refresh + reload);
+  const presetPath = team ? path + "/teams/" + encodeURIComponent(team) + "/presets" : "";
+  const { data: catalog, error: catalogError, setData: setCatalog } = useRecord<PresetCatalog>(presetPath, refresh + reload);
+  const [selection, setSelection] = useState(() => dashboardPreference(preference));
+  const [presetName, setPresetName] = useState("");
+  const [presetRevision, setPresetRevision] = useState(0);
+  const selected = catalog?.presets.find(({ name }) => name === (selection ?? catalog?.default));
+  const effectiveRange = range ?? selected?.layout.default_range;
+  const { data, error, login, setData } = useRecord<DashboardData>(
+    path + (effectiveRange ? "?range=" + effectiveRange : ""), refresh + reload);
+  function choosePreset(name: string) {
+    setSelection(name);
+    dashboardPreference(preference, name);
+    setRange(undefined);
+    setSaved("");
+  }
+
+  async function setTeamDefault() {
+    if (!catalog || !selected || busy) return;
+    setBusy(true);
+    setSaveError("");
+    setSaved("");
+    try {
+      const next = await api<PresetCatalog>(presetPath, {
+        method: "PUT", body: JSON.stringify({ revision: catalog.revision, name: selected.name }),
+      });
+      setCatalog(next);
+      setSaved("Team default saved.");
+    } catch (failure) {
+      setSaveError(message(failure));
+      setReload((count) => count + 1);
+    } finally {
+      setBusy(false);
+    }
+  }
+
 
   function closeEditor() {
     setDraft(undefined);
@@ -1779,14 +1848,25 @@ function Dashboards({ base, refresh, canCustomize }: { base: string; refresh: nu
     setSaved("");
     try {
       const { revision, ...layout } = draft;
-      const next = await api<DashboardLayout>(path + "/layout", {
-        method: "PUT", body: JSON.stringify(reset ? { revision, reset: true } : { revision, layout }),
-      });
-      setData((current) => current && ({ ...current, layout: next }));
-      setRange(undefined);
-      setReload((count) => count + 1);
-      closeEditor();
-      setSaved(reset ? "Default dashboard restored." : "Dashboard layout saved.");
+      if (team) {
+        const name = presetName.trim();
+        const next = await api<PresetCatalog>(presetPath, {
+          method: "PUT", body: JSON.stringify({ revision: presetRevision, name, layout }),
+        });
+        setCatalog(next);
+        choosePreset(next.presets.find((preset) => preset.name.toLowerCase() === name.toLowerCase())?.name ?? name);
+        closeEditor();
+        setSaved("Team preset saved.");
+      } else {
+        const next = await api<DashboardLayout>(path + "/layout", {
+          method: "PUT", body: JSON.stringify(reset ? { revision, reset: true } : { revision, layout }),
+        });
+        setData((current) => current && ({ ...current, layout: next }));
+        setRange(undefined);
+        setReload((count) => count + 1);
+        closeEditor();
+        setSaved(reset ? "Default dashboard restored." : "Dashboard layout saved.");
+      }
     } catch (failure) {
       setSaveError(message(failure));
     } finally {
@@ -1796,25 +1876,39 @@ function Dashboards({ base, refresh, canCustomize }: { base: string; refresh: nu
 
   return <section className="panel notice">
     <div className="dashboard-toolbar">
-      <label>Dashboard period <select aria-label="Dashboard period" value={range ?? data?.range ?? ""} disabled={!data}
+      <label>Dashboard period <select aria-label="Dashboard period" value={effectiveRange ?? data?.range ?? ""} disabled={!data}
         onChange={(event) => setRange(event.target.value as DashboardRange)}>
         {!data && <option value="">Loading period…</option>}
         <option value="24h">24 hourly buckets</option>
         <option value="7d">7 daily buckets</option>
       </select></label>
-      {canCustomize && data && !draft && <button type="button" onClick={() => {
-        setDraft(data.layout);
+      {team && catalog && <label>Dashboard preset <select aria-label="Dashboard preset"
+        value={selected?.name ?? ""} disabled={busy || !!draft} onChange={(event) => choosePreset(event.target.value)}>
+        <option value="">Workspace layout</option>
+        {catalog.presets.map(({ name }) => <option key={name} value={name}>{name}{catalog.default === name ? " (team default)" : ""}</option>)}
+      </select></label>}
+      {team && selected && catalog?.default !== selected.name && !draft && <button type="button" disabled={busy}
+        onClick={() => void setTeamDefault()}>Set as team default</button>}
+      {data && !draft && (team ? !!catalog : canCustomize) && <button type="button" disabled={busy} onClick={() => {
+        setDraft(selected ? { ...selected.layout, revision: 0 } : data.layout);
+        setPresetName(selected?.name ?? "");
+        setPresetRevision(catalog?.revision ?? 0);
+        setSaveError("");
         setSaved("");
       }}>Customize dashboard</button>}
     </div>
+    {team && catalogError && <p role="alert">{catalogError}</p>}
+    {!draft && saveError && <p role="alert">{saveError}</p>}
     {saved && <p role="status">{saved}</p>}
     {draft && <form className="dashboard-editor" aria-label="Customize dashboard" onSubmit={(event) => {
       event.preventDefault();
       void save(false);
     }}>
       <fieldset disabled={busy}>
-        <legend>Workspace layout</legend>
-        <p className="muted">Changes apply to everyone who can view this workspace dashboard.</p>
+        <legend>{team ? "Team preset layout" : "Workspace layout"}</legend>
+        {team ? <label>Preset name <input aria-label="Preset name" required maxLength={60} value={presetName}
+          onChange={(event) => setPresetName(event.target.value)} /></label>
+          : <p className="muted">Changes apply to everyone who can view this workspace dashboard.</p>}
         <label>Default dashboard period <select aria-label="Default dashboard period" value={draft.default_range}
           onChange={(event) => setDraft({ ...draft, default_range: event.target.value as DashboardRange })}>
           <option value="24h">24 hourly buckets</option>
@@ -1841,9 +1935,9 @@ function Dashboards({ base, refresh, canCustomize }: { base: string; refresh: nu
         </ol>
         {!draft.widgets.some((widget) => widget.visible) && <p role="status">Keep at least one widget visible.</p>}
         <div className="dashboard-toolbar">
-          <button className="primary" disabled={!draft.widgets.some((widget) => widget.visible)}>Save layout</button>
+          <button className="primary" disabled={!draft.widgets.some((widget) => widget.visible) || (!!team && !presetName.trim())}>{team ? "Save team preset" : "Save layout"}</button>
           <button type="button" onClick={closeEditor}>Cancel</button>
-          <button type="button" onClick={() => void save(true)}>Restore default layout</button>
+          {!team && <button type="button" onClick={() => void save(true)}>Restore default layout</button>}
         </div>
       </fieldset>
       {saveError && <div>
@@ -1853,7 +1947,7 @@ function Dashboards({ base, refresh, canCustomize }: { base: string; refresh: nu
     </form>}
     {!data && <p role={error ? "alert" : "status"}>{error || "Loading dashboards…"}</p>}
     {login && <a href={login}>Sign in again</a>}
-    {data && <DashboardResults data={data} widgets={draft?.widgets ?? data.layout.widgets} />}
+    {data && <DashboardResults data={data} widgets={draft?.widgets ?? selected?.layout.widgets ?? data.layout.widgets} />}
   </section>;
 }
 

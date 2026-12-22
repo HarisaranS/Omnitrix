@@ -21,6 +21,7 @@ import { testAssets } from "./assets.mjs";
 import { testSetup } from "./setup.mjs";
 import { testConnectorLifecycle } from "./connector-lifecycle.mjs";
 import { testCaseCoordination } from "./case-coordination.mjs";
+import { testDashboardPresets } from "./dashboard-presets.mjs";
 import { testDashboardLayout } from "./dashboard-layout.mjs";
 import { testDetections } from "./detections.mjs";
 import { awsActor, entraActor, testCloudTrail } from "./cloudtrail.mjs";
@@ -114,7 +115,15 @@ try {
       project_key: "SOC", issue_type_id: "10001", token_file: join(temp, "unprovisioned-jira-token"),
     } }] },
     case_slas: [{ tenant, minutes_by_severity: { high: 1 }, escalation_recipients: ["browser-analyst"] }],
+    dashboard_teams: [
+      { tenant, id: "blue", members: ["preset-analyst", "preset-blue-only"] },
+      { tenant, id: "red", members: ["preset-analyst"] },
+      { tenant: otherTenant, id: "blue", members: ["preset-analyst"] },
+    ],
     memberships: [
+      { tenant, subject: "preset-analyst", role: "analyst" },
+      { tenant: otherTenant, subject: "preset-analyst", role: "analyst" },
+      { tenant, subject: "preset-blue-only", role: "analyst" },
       { subject: "browser-analyst", tenant, role: "analyst", compliance_exports: true, tenant_admin: true, jira_ticket_creation: true, detection_scopes: ["rules:author", "rules:review"], response_scopes: ["response:request", "response:review"] },
       { subject: "browser-reviewer", tenant, role: "analyst", detection_scopes: ["rules:review"], response_scopes: ["response:review"] },
       { subject: "foreign-only", tenant: otherTenant, role: "analyst", tenant_admin: true },
@@ -588,6 +597,7 @@ try {
   await testAliasSuggestions({ page, url, tenant, otherTenant, otherToken: otherBrowserToken,
     secret, providerTenant, suggestionCollectors, sendEndpoint, evidenceVerification });
   await testDashboardLayout({ page, url, secret, tenant, otherTenant });
+  await testDashboardPresets({ page, url, secret, tenant, otherTenant });
   assert.deepEqual(errors, []);
   console.log("Browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {
