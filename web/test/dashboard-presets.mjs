@@ -15,9 +15,26 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
   async function open(workspace) {
     await dashboard.getByLabel("Workspace", { exact: true }).selectOption(workspace);
     await dashboard.getByRole("button", { name: "Dashboards", exact: true }).click();
-    await dashboard.getByLabel("Dashboard preset", { exact: true }).waitFor();
+    await picker.waitFor();
   }
-  const select = dashboard.getByLabel("Dashboard preset", { exact: true });
+  const picker = dashboard.locator("summary").filter({ hasText: /^Dashboard preset · / });
+  const group = dashboard.getByRole("group", { name: "Dashboard presets" });
+  async function choose(name) {
+    await picker.press("Enter");
+    await group.getByRole("button", { name, exact: true }).press("Enter");
+    await group.waitFor({ state: "hidden" });
+  }
+  async function choices() {
+    await picker.press("Enter");
+    await group.waitFor();
+    const values = (await group.getByRole("button").allTextContents()).map((value) => value.trim());
+    await picker.press("Enter");
+    await group.waitFor({ state: "hidden" });
+    return values;
+  }
+  async function checkSelected(name) {
+    assert.equal(await picker.textContent(), "Dashboard preset · " + name);
+  }
   async function save(name, hide) {
     await dashboard.getByRole("button", { name: "Customize dashboard", exact: true }).click();
     const editor = dashboard.getByRole("form", { name: "Customize dashboard" });
@@ -32,19 +49,19 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
     await save("Triage", "Ingestion");
     await dashboard.getByRole("button", { name: "Set as team default", exact: true }).click();
     await dashboard.getByText("Team default saved.", { exact: true }).waitFor();
-    await select.selectOption("");
+    await choose("Workspace layout");
     await save("Investigation", "Detection");
     await dashboard.reload();
     await open(tenant);
-    assert.equal(await select.inputValue(), "Investigation");
+    await checkSelected("Investigation");
     await dashboard.locator('[data-widget="detection"]').waitFor({ state: "detached" });
 
     await dashboard.evaluate(() => localStorage.clear());
     await dashboard.reload();
     await open(tenant);
-    assert.equal(await select.inputValue(), "Triage");
+    await checkSelected("Triage (team default)");
     await dashboard.locator('[data-widget="ingestion"]').waitFor({ state: "detached" });
-    await select.selectOption("Investigation");
+    await choose("Investigation");
     await dashboard.locator('[data-widget="ingestion"]').waitFor();
 
     const stored = await (await presets(tenant, "blue")).json();
@@ -56,17 +73,17 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
     assert.equal((await presets(tenant, "blue", subject, { revision: 0, ...stored.presets[0] })).status, 409);
 
     await dashboard.getByRole("group", { name: "Dashboard team" }).getByRole("button", { name: "red", exact: true }).press("Enter");
-    await select.waitFor();
-    assert.deepEqual(await select.locator("option").allTextContents(), ["Workspace layout"]);
+    await picker.waitFor();
+    assert.deepEqual(await choices(), ["Workspace layout"]);
     await save("Escalations");
     await open(otherTenant);
-    assert.deepEqual(await select.locator("option").allTextContents(), ["Workspace layout"]);
+    assert.deepEqual(await choices(), ["Workspace layout"]);
     await save("Other workspace");
     await open(tenant);
     await dashboard.getByRole("group", { name: "Dashboard team" }).getByRole("button", { name: "blue", exact: true }).press("Enter");
-    await select.waitFor();
-    assert.deepEqual(await select.locator("option").allTextContents(), ["Workspace layout", "Triage (team default)", "Investigation"]);
-    await select.selectOption("Triage");
+    await picker.waitFor();
+    assert.deepEqual(await choices(), ["Workspace layout", "Triage (team default)", "Investigation"]);
+    await choose("Triage (team default)");
     assert.equal(await dashboard.getByRole("button", { name: "Delete preset", exact: true }).isDisabled(), true);
     await dashboard.getByRole("button", { name: "Rename preset", exact: true }).click();
     const rename = dashboard.getByRole("form", { name: "Rename preset", exact: true });
@@ -75,8 +92,7 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
     await dashboard.getByText("Preset renamed.", { exact: true }).waitFor();
     await dashboard.reload();
     await open(tenant);
-    assert.equal(await select.inputValue(), "Shift triage");
-    assert.equal(await select.locator("option:checked").textContent(), "Shift triage (team default)");
+    await checkSelected("Shift triage (team default)");
 
     await dashboard.getByRole("button", { name: "Duplicate preset", exact: true }).click();
     const duplicate = dashboard.getByRole("form", { name: "Duplicate preset", exact: true });
@@ -103,15 +119,15 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
 
     await dashboard.getByRole("button", { name: "Set as team default", exact: true }).click();
     await dashboard.getByText("Team default saved.", { exact: true }).waitFor();
-    await select.selectOption("Shift triage");
+    await choose("Shift triage");
     await dashboard.getByRole("button", { name: "Delete preset", exact: true }).click();
     await dashboard.getByRole("form", { name: "Delete preset", exact: true })
       .getByRole("button", { name: "Confirm deletion", exact: true }).click();
     await dashboard.getByText("Preset deleted.", { exact: true }).waitFor();
     await dashboard.reload();
     await open(tenant);
-    assert.equal(await select.inputValue(), "Shift backup");
-    assert.deepEqual(await select.locator("option").allTextContents(), ["Workspace layout", "Investigation", "Shift backup (team default)"]);
+    await checkSelected("Shift backup (team default)");
+    assert.deepEqual(await choices(), ["Workspace layout", "Investigation", "Shift backup (team default)"]);
     assert.deepEqual((await (await presets(tenant, "red")).json()).presets.map(({ name }) => name), ["Escalations"]);
     assert.deepEqual((await (await presets(otherTenant, "blue")).json()).presets.map(({ name }) => name), ["Other workspace"]);
     const exportedDownload = dashboard.waitForEvent("download");
@@ -141,7 +157,7 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
     assert.deepEqual(await (await presets(tenant, "red")).json(), red);
 
     await dashboard.getByRole("group", { name: "Dashboard team" }).getByRole("button", { name: "red", exact: true }).press("Enter");
-    await select.waitFor();
+    await picker.waitFor();
     async function importFile(file) {
       await dashboard.getByRole("button", { name: "Import preset JSON", exact: true }).click();
       const form = dashboard.getByRole("form", { name: "Import dashboard preset", exact: true });
@@ -155,7 +171,7 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
     await dashboard.getByText("Team preset imported.", { exact: true }).waitFor();
     await dashboard.reload();
     await open(tenant);
-    assert.equal(await select.inputValue(), "Shift backup");
+    await checkSelected("Shift backup");
     const redAfter = await (await presets(tenant, "red")).json();
     assert.equal(redAfter.default, red.default);
     assert.deepEqual(redAfter.presets.find(({ name }) => name === "Shift backup"), transfer.preset);

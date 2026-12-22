@@ -2031,11 +2031,23 @@ function Dashboards({ base, refresh, canCustomize, team, preference }: { base: s
         <option value="24h">24 hourly buckets</option>
         <option value="7d">7 daily buckets</option>
       </select></label>
-      {team && catalog && <label>Dashboard preset <select aria-label="Dashboard preset"
-        value={selected?.name ?? ""} disabled={busy || !!draft || !!manage || showImport} onChange={(event) => choosePreset(event.target.value)}>
-        <option value="">Workspace layout</option>
-        {catalog.presets.map(({ name }) => <option key={name} value={name}>{name}{catalog.default === name ? " (team default)" : ""}</option>)}
-      </select></label>}
+      {team && catalog && <details className="dashboard-preset-picker">
+        <summary>Dashboard preset · {selected?.name ?? "Workspace layout"}{selected && catalog.default === selected.name ? " (team default)" : ""}</summary>
+        <div role="group" aria-label="Dashboard presets">
+          {[{ name: "" }, ...catalog.presets].map(({ name }) => <button key={name} type="button"
+            aria-pressed={(selected?.name ?? "") === name} disabled={busy || !!draft || !!manage || showImport}
+            onClick={(event) => {
+              choosePreset(name);
+              const picker = event.currentTarget.closest("details");
+              if (picker) {
+                picker.open = false;
+                picker.querySelector("summary")?.focus();
+              }
+            }}>
+            {name ? name + (catalog.default === name ? " (team default)" : "") : "Workspace layout"}
+          </button>)}
+        </div>
+      </details>}
       {team && selected && catalog?.default !== selected.name && !draft && !manage && !showImport && <button type="button" disabled={busy}
         onClick={() => void setTeamDefault()}>Set as team default</button>}
       {data && !draft && !manage && !showImport && (team ? !!catalog : canCustomize) && <button type="button" disabled={busy} onClick={() => {
