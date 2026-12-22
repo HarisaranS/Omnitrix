@@ -62,7 +62,28 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
         assert(dimensions.width <= width, label + " at " + width + "px: " + JSON.stringify(dimensions));
       }
     }
+    const panel = page.getByRole("region", { name: "Scheduled compliance reports" });
+    await panel.getByRole("button", { name: "New schedule" }).click();
+    const editor = panel.getByRole("form", { name: "Compliance schedule editor" });
+    await editor.getByLabel("Schedule name").fill("Viewport fixture");
+    await editor.getByLabel("Report framework").selectOption("iso27001");
+    assert(await editor.evaluate((form) => form.getBoundingClientRect().right <= innerWidth && form.scrollWidth <= form.clientWidth),
+      "The schedule editor must fit a 320px viewport");
+    await editor.getByRole("button", { name: "Cancel" }).click();
+    await editor.waitFor({ state: "hidden" });
     assert.deepEqual(failures, []);
+
+    const failureMessage = "Workspace case data temporarily unavailable.";
+    await page.route(origin + "/api/v1/tenants/" + tenant + "/cases", (route) =>
+      route.fulfill({ status: 503, json: { error: failureMessage } }), { times: 1 });
+    await nav.getByRole("button", { name: "Cases", exact: true }).click();
+    const queueError = page.getByRole("alert").filter({ hasText: failureMessage });
+    await queueError.waitFor();
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page.getByRole("region", { name: "Case queue", exact: true }).waitFor();
+    assert.equal(await queueError.count(), 0);
+    assert.deepEqual(failures, ["503 /api/v1/tenants/" + tenant + "/cases"]);
+
   } finally {
     await desktop.close();
   }
@@ -88,5 +109,5 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
       await page.context().close();
     }
   }
-  console.log("Console page sweep passed: 11 sections at desktop and mobile widths, keyboard entry, viewer and delegated navigation, and scoped evidence links");
+  console.log("Console page sweep passed: 11 sections at desktop and mobile widths, keyboard entry, viewer and delegated navigation, scoped evidence links, schedule editor at 320px, and recovery after a failed request");
 }

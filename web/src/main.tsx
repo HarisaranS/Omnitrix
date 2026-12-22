@@ -237,6 +237,8 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
   const [deniedLink, setDeniedLink] = useState(!maySeeLink);
   const [active, setActive] = useState<Section | undefined>(maySeeLink ? linked?.section === "audit" ? "compliance" : linked?.section : undefined);
   const [selection, setSelection] = useState<Selection | undefined>(maySeeLink ? linked : undefined);
+  const [trail, setTrail] = useState<{ section: Section; selection: Selection }[]>([]);
+  const heading = useRef<HTMLHeadingElement>(null);
   const detail = useRef<HTMLElement>(null);
   const queueOrigin = useRef<HTMLButtonElement>(null);
   const moveFocus = useRef(false);
@@ -246,10 +248,23 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
       detail.current?.focus();
     }
   }, [selection]);
-  function closeDetail() {
+  function clearDetail() {
     setSelection(undefined);
-    queueOrigin.current?.focus();
+    setTrail([]);
+  }
+  function closeDetail() {
+    clearDetail();
+    const origin = queueOrigin.current;
+    (origin?.isConnected ? origin : heading.current)?.focus();
     queueOrigin.current = null;
+  }
+  function backToEvidence() {
+    const previous = trail.at(-1);
+    if (!previous) return;
+    setTrail(trail.slice(0, -1));
+    setActive(previous.section);
+    moveFocus.current = true;
+    setSelection(previous.selection);
   }
   const [refresh, setRefresh] = useState(0);
   const base = "tenants/" + encodeURIComponent(membership.tenant);
@@ -259,23 +274,29 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
   if (!current) return <p role="status">This workspace has no analyst permissions.</p>;
   const section = current.id;
 
+  function pivot(next: Selection, destination = section) {
+    if (selection?.section === next.section && selection.id === next.id) return;
+    if (selection) setTrail((items) => [...items.slice(-19), { section, selection }]);
+    if (destination !== section) setActive(destination);
+    moveFocus.current = true;
+    setSelection(next);
+  }
   function showCase(id: string) {
-    setActive("cases");
-    setSelection({ section: "cases", id });
+    pivot({ section: "cases", id }, "cases");
     setRefresh((count) => count + 1);
   }
   function showEvent(id: string) {
-    setSelection({ section: "events", id });
+    pivot({ section: "events", id });
   }
   function showAlert(id: string) {
-    setSelection({ section: "alerts", id });
+    pivot({ section: "alerts", id });
   }
   return (
     <>
       <nav className="sections" aria-label="Analyst tools">
         {permitted.map((item) => (
           <button key={item.id} aria-current={section === item.id ? "page" : undefined}
-            onClick={() => { queueOrigin.current = null; setDeniedLink(false); setActive(item.id); setSelection(undefined); }}>
+            onClick={() => { queueOrigin.current = null; setDeniedLink(false); setActive(item.id); clearDetail(); }}>
             {item.label}{item.id === "notifications" && <NotificationIndicator base={base} refresh={refresh} />}
           </button>
         ))}
@@ -285,7 +306,7 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
         <button onClick={() => setDeniedLink(false)}>Dismiss</button>
       </div>}
       <div className="heading">
-        <h1>{current.heading}</h1>
+        <h1 tabIndex={-1} ref={heading}>{current.heading}</h1>
         {section !== "events" && section !== "compliance" && section !== "rules" && section !== "setup" && section !== "assets" && <button onClick={() => setRefresh((count) => count + 1)}>Refresh</button>}
       </div>
       <div className={selection ? "workspace with-detail" : "workspace"}>
@@ -305,16 +326,17 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
           <OperationsPanel base={base} refresh={refresh} tenant={membership.tenant} canReplay={membership.scopes.includes("tenant:setup")} />
         ) : section === "events" ? (
           <EventSearch base={base} selected={selection?.section === "events" ? selection.id : undefined}
-            onSelect={showEvent} onSearch={() => setSelection(undefined)} />
+            onSelect={showEvent} onSearch={clearDetail} />
         ) : (
           <Queue key={section} base={base} section={section} refresh={refresh}
             selected={selection?.section === section ? selection.id : undefined}
             onSelect={section === "cases" || maySeeAlert ? (id, origin, keyboard) => {
               queueOrigin.current = origin;
               moveFocus.current = keyboard;
+              setTrail([]);
               setSelection({ section, id });
             } : undefined}
-            onFilter={() => { queueOrigin.current = null; setSelection(undefined); }}
+            onFilter={() => { queueOrigin.current = null; clearDetail(); }}
             openGroupedCase={section === "alerts" && mayWriteCase && maySeeAlert && membership.scopes.includes("cases:read") ? showCase : undefined} />
         )}
         {selection && (
@@ -322,7 +344,10 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
             onKeyDown={(event) => { if (event.key === "Escape" && event.target === event.currentTarget) closeDetail(); }}>
             <div className="detail-toolbar">
               <span>{selection.section === "alerts" ? "Alert details" : selection.section === "cases" ? "Case details" : selection.section === "audit" ? "Audit record" : "Event details"}</span>
-              <button onClick={closeDetail}>Close</button>
+              <div className="detail-navigation">
+                {!!trail.length && <button onClick={backToEvidence}>Back to previous evidence</button>}
+                <button onClick={closeDetail}>Close</button>
+              </div>
             </div>
             {selection.section === "alerts" ? (
               <AlertDetail key={selection.id} path={base + "/alerts/" + selection.id} tenant={membership.tenant} refresh={refresh}
@@ -2557,6 +2582,10 @@ function CompliancePanel({ base }: { base: string }) {
   const [report, setReport] = useState<ComplianceReport>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const reportHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (report) reportHeading.current?.focus();
+  }, [report]);
 
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -2592,7 +2621,9 @@ function CompliancePanel({ base }: { base: string }) {
       {error && <p role="alert">{error}</p>}
       {report && (
         <div>
-          <h2>{frameworkLabel[report.framework]} evidence report</h2>
+          <h2 ref={reportHeading} tabIndex={-1}>{frameworkLabel[report.framework]} evidence report</h2>
+          <p>Window <time dateTime={report.from}>{formatDate(report.from)}</time> to <time dateTime={report.to}>{formatDate(report.to)}</time></p>
+          <p>Generated <time dateTime={report.generated_at}>{formatDate(report.generated_at)}</time></p>
           <p>{report.scope}</p>
           <button onClick={() => downloadReport(report)}>Download HTML report</button>
           {report.sections.map((section) => (

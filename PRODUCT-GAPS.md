@@ -82,9 +82,9 @@ The workspace navigation is capability-scoped. The review below maps console sur
 
 ### Frontend verification
 
-Run the existing Chromium workflow suite with the migrated local database and production console build. The page sweep loads Alerts, Notifications, Cases, Events, Assets, Rules, Setup, Dashboards, Threat Intel, Operations, and Compliance at 1280, 390, and 320 pixels. It checks that each page opens, its data request succeeds where applicable, the active tab is identified, and the document fits the viewport. It also exercises keyboard skip navigation, Viewer and delegated MSSP navigation, and the handling of a denied audit evidence link.
+Run the existing Chromium workflow suite with the migrated local database and production console build. The page sweep loads Alerts, Notifications, Cases, Events, Assets, Rules, Setup, Dashboards, Threat Intel, Operations, and Compliance at 1280, 390, and 320 pixels. It checks that each page opens, its data request succeeds where applicable, the active tab is identified, and the document fits the viewport. It also exercises keyboard skip navigation, Viewer and delegated MSSP navigation, the handling of a denied audit evidence link, the schedule editor at 320 pixels, and retry after an unavailable case queue.
 
-The workflow tests exercise sign-in, connector onboarding, event search, detection review, case disposition and response approvals, compliance evidence, and the standalone offline verifier. Production identity providers, independent auditor handoff, and analyst usability at pilot volume remain release checks.
+The workflow tests exercise sign-in, connector onboarding, event search, detection review, case disposition and response approvals, returning from an evidence pivot by keyboard focus, opening scheduled compliance reports, and the standalone offline verifier. Production identity providers, independent auditor handoff, and analyst usability at pilot volume remain release checks.
 
 ## Release verification
 

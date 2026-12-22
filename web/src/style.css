@@ -265,3 +265,6 @@ textarea { width: 100%; resize: vertical; }
 .queue-workspace { display: grid; gap: .75rem; min-width: 0; }
 
 .playbook-step { display: grid; min-width: 0; gap: .55rem; grid-column: 1 / -1; border: 1px solid var(--line); }
+
+.detail-toolbar { flex-wrap: wrap; }
+.detail-navigation { display: flex; flex-wrap: wrap; gap: .5rem; }

@@ -284,7 +284,10 @@ try {
   await page.getByText("Failed sign-in triggered the alert associated with this case.").waitFor();
   await page.getByRole("button", { name: "related-browser-event", exact: true }).click();
   await page.getByRole("heading", { name: "related-browser-event" }).waitFor();
-  await page.getByRole("button", { name: /Failed sign-in Open/i }).click();
+  await page.getByRole("button", { name: "Back to previous evidence" }).click();
+  await page.getByRole("heading", { name: "Failed sign-in", exact: true }).waitFor();
+  const evidencePane = page.getByRole("region", { name: "Investigation details" });
+  assert(await evidencePane.evaluate((pane) => pane === document.activeElement));
   await page.getByText("SOC Copilot", { exact: true }).click();
   await page.getByLabel("Summary rating").selectOption("helpful");
   await page.getByLabel("Feedback note").fill("Source events corroborate the chronology.");
