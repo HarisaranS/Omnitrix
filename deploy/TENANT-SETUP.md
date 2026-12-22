@@ -73,3 +73,31 @@ Apply [migration 022](../db/022_tenant_data_policy.sql). In **Setup → Data pol
 Set retention in days to expire processed events by their server receipt time. A zero value disables automatic expiry. A worker archives eligible events in bounded batches before removing their hot copies. Configure the [event archive volume](EVENT-ARCHIVE.md) before enabling expiry. Alert seeds and events explicitly linked to a case are preserved, along with pending events. Unpinned history leaves search and correlation after archiving. Existing evidence links can retrieve archived events. Duplicate detection applies while an event is retained, so replaying expired inputs can ingest them again. Expiry applies to the live event store and its search index. Backups, external audit archives, and exported evidence have their own lifecycles.
 
 Changes record the administrator and before-and-after policy values in the tenant audit stream. Completed archive batches record the event IDs and policy. Restore rehearsals include both policy and daily usage tables.
+
+## SCIM provisioning
+
+Apply [migration 043](../db/043_scim_users.sql). Add one SCIM configuration entry per workspace and deploy the same configuration on every API replica. Generate a unique high-entropy bearer token per workspace, for example with `openssl rand -hex 32`. Put its SHA-256 digest in `token_sha256` and store the raw token in the provisioning provider's secret configuration. Use the production HTTPS origin.
+
+```json
+{
+  "scim": [
+    {
+      "tenant": "example",
+      "token_sha256": "<64 lowercase hex digits>",
+      "default_role": "viewer",
+      "role_mapping": {
+        "SOC Analyst": "analyst",
+        "SOC Observer": "viewer"
+      }
+    }
+  ]
+}
+```
+
+Set the provider's SCIM base URL to `https://soc.example.com/scim/v2/example`. Map `externalId` to the **immutable subject Omnitrix receives from its sign-in provider**. For OIDC, that is the subject claim from the actual Omnitrix client. Confirm the mapping for that client before enabling provisioning. Map `userName` independently. Email addresses and login names are unsuitable as the subject unless the trusted identity gateway explicitly uses an immutable value there.
+
+Provision a Users resource with the core User schema, `userName`, `externalId`, and `active`. Omnitrix grants no access until `active: true` is set. Supply at most one `roles[].value` from the workspace mapping or configure an explicit default. SCIM maps to Analyst or Viewer. Deployment administrators, manually managed users, and delegated accounts retain separate ownership. To migrate one of those users to SCIM, coordinate removal of the existing membership before provisioning.
+
+GET Users supports pagination and exact-match filters for `userName`, `externalId`, and `id`. POST creates a user. PUT replaces the username and assigned role, PATCH updates activation, username, or roles, and DELETE removes the resource. The external subject stays fixed. Use `PATCH active=false` to suspend access while retaining the SCIM resource. Each protected request resolves the current workspace membership, so deactivation stops new authorized requests from an existing sign-in. Memberships in other workspaces continue independently. Mutations are recorded in the workspace audit trail.
+
+This implementation supports the Users operations above. Provider-specific connector qualification, group provisioning, bulk requests, and general filter expressions remain outside this release. See the [SCIM core schema](https://www.rfc-editor.org/rfc/rfc7643.html) and [SCIM protocol](https://datatracker.ietf.org/doc/html/rfc7644).

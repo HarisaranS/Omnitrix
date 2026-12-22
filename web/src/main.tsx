@@ -395,7 +395,7 @@ function NotificationInbox({ base, refresh, changed, openCase }: {
   </section>;
 }
 
-type SetupMember = { subject: string; role: string; managed: boolean };
+type SetupMember = { subject: string; role: string; managed: boolean; source?: "scim" };
 type SetupConnector = {
   source: string; provider: string; defender_tenant_id?: string; secret_ref?: string; stale_after_minutes: number; active: boolean; managed: boolean;
   poll_state?: ConnectorPollState; poll_error?: string; poll_at?: string;
@@ -887,7 +887,7 @@ function SetupTeam({ path, team, changed }: { path: string; team: SetupMember[];
     {error && <p role="alert">{error}</p>}
     <ul className="entity-events" aria-label="Workspace team">
       {team.map((person) => <li key={person.subject}>
-        <span>{person.subject} · {person.role}{person.managed ? "" : " · Deployment managed"}</span>
+        <span>{person.subject} · {person.role}{person.source === "scim" ? " · SCIM managed" : person.managed ? "" : " · Deployment managed"}</span>
         {person.managed && <button onClick={() => { setSubject(person.subject); setRole(person.role); }}>Edit {person.subject}</button>}
       </li>)}
     </ul>

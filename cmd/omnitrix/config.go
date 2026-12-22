@@ -118,6 +118,8 @@ const (
 )
 
 type configuration struct {
+	SCIM                 []scimWorkspace `json:"scim,omitempty"`
+	scimWorkspaces       map[string]scimWorkspace
 	DashboardTeams       []dashboardTeam `json:"dashboard_teams,omitempty"`
 	dashboardMemberships map[string]map[string][]string
 	Integrations         *caseIntegrationConfig `json:"case_integrations,omitempty"`
@@ -409,6 +411,9 @@ func parseConfig(data []byte) (configuration, error) {
 			return cfg, errors.New("delegated case writes require case reads")
 		}
 		cfg.delegated[grant.Subject][grant.Tenant] = grant
+	}
+	if err := cfg.indexSCIM(tenants); err != nil {
+		return cfg, err
 	}
 	if err := cfg.indexDashboardTeams(); err != nil {
 		return cfg, err

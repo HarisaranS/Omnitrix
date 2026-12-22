@@ -6,7 +6,7 @@ The product blueprint describes the core feature set in section 4, non-functiona
 
 | Capability | Omnitrix today | Remaining launch work |
 | --- | --- | --- |
-| Tenant administration | Guided team roles, managed connector credentials and secret references, and evidence-linked pipeline tests | Add automated identity provisioning and provider job deployment. |
+| Tenant administration | Guided team roles, workspace-scoped SCIM Users provisioning, managed connector credentials and secret references, and evidence-linked pipeline tests | Qualify SCIM mappings with live providers and add provider job deployment. |
 | Connector operations | Microsoft Entra, AWS CloudTrail, and Microsoft Defender for Endpoint connectors, Windows Security and Linux journald connectors, an outbound Syslog gateway for OpenSSH, FortiGate traffic, BIND 9 DNS policy logs, and FortiMail phishing rejects, authenticated batch intake, source freshness, lag and health history, missing-data alerts, and failed-record replay | Add high-throughput CloudTrail delivery and historical lag trends. |
 | Search and investigation | Tenant-scoped event search and an evidence-linked Defender, Entra, and CloudTrail timeline using verified device and identity aliases, an investigation graph, and a workspace asset inventory with ownership, criticality and evidence links | Add broader entity enrichment, query controls for large tenants, and measured latency under concurrent ingestion. |
 | Detection engineering | Repository rules and tenant-managed versions with historical previews, independent publication approval, suppression, alert activity by rule version and source, MITRE ATT&CK® tactic heatmap with active rule drill-downs, and threat indicator matching with scheduled MISP sync, plus managed ordered event sequences with thresholds, workspace-managed identity and device aliases with evidence-backed suggestions, historical previews, approval and linked evidence | Add richer sequence conditions. |
@@ -40,7 +40,7 @@ Use the connector matrix for feed coverage and the tables below to track capabil
 | Analyst workflow | Additional dashboard widget types |
 | SOAR and Copilot | A playbook authoring interface, more approval-gated response integrations, read-only investigative tools, and measured analyst-confirmed triage quality |
 | Compliance and reporting | Additional evidence templates, scheduled reports, and auditor validation of the alert-to-disposition lifecycle measurements |
-| Administration and APIs | SCIM and SAML, deployable customer connector jobs, MSSP branding, explicit data residency controls, and the blueprint's extensibility interfaces |
+| Administration and APIs | Live SCIM provider qualification and SAML, deployable customer connector jobs, MSSP branding, explicit data residency controls, and the blueprint's extensibility interfaces |
 | Enterprise qualification | Production throughput and latency measurements, independent failure-domain recovery, live provider qualification, and external compliance assessments |
 
 ## Phase acceptance

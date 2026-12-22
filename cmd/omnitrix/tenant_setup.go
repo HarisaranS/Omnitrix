@@ -27,22 +27,35 @@ var errSetupConflict = errors.New("workspace setup conflict")
 
 func (s server) workspaceAccess(ctx context.Context, subject, tenant string, now time.Time) (session, error) {
 	p := s.config.access(subject, tenant, now)
-	if p.Role != "" || len(s.config.setupAdmins[tenant]) == 0 {
+	scim := s.config.scimWorkspaces[tenant]
+	manual := len(s.config.setupAdmins[tenant]) != 0
+	if p.Role != "" || (!manual && scim.Tenant == "") {
 		return p, nil
 	}
 	err := s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+		if scim.Tenant != "" {
+			role, managed, err := readManagedSCIMRole(ctx, tx, tenant, subject, scim)
+			if err != nil || managed {
+				p.Role = role
+				return err
+			}
+		}
+		if !manual {
+			return nil
+		}
 		return tx.QueryRow(ctx, "SELECT role FROM omnitrix.setup_members WHERE tenant=$1 AND subject=$2", tenant, subject).Scan(&p.Role)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, nil
 	}
-	if err == nil {
+	if err == nil && p.Role != "" {
 		p.Scopes = directRoleScopes(p.Role)
 	}
 	return p, err
 }
 
 type setupMember struct {
+	Source  string `json:"source,omitempty"`
 	Subject string `json:"subject"`
 	Role    string `json:"role"`
 	Managed bool   `json:"managed"`
@@ -112,6 +125,31 @@ func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session
 		}
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		if scim := s.config.scimWorkspaces[p.Tenant]; scim.Tenant != "" {
+			records, err := tx.Query(ctx, "SELECT subject,role_value,active FROM omnitrix.scim_users WHERE tenant=$1 ORDER BY subject LIMIT 250", p.Tenant)
+			if err != nil {
+				return err
+			}
+			defer records.Close()
+			for records.Next() {
+				member := setupMember{Source: "scim"}
+				var roleValue string
+				var active bool
+				if err := records.Scan(&member.Subject, &roleValue, &active); err != nil {
+					return err
+				}
+				member.Role = scim.role(roleValue)
+				if !active {
+					member.Role = "inactive"
+				} else if member.Role == "" {
+					member.Role = "unmapped"
+				}
+				result.Team = append(result.Team, member)
+			}
+			if err := records.Err(); err != nil {
+				return err
+			}
 		}
 		rows, err = tx.Query(ctx, `SELECT source,provider,secret_ref,stale_minutes,credential_digest IS NOT NULL,coalesce(defender_tenant_id,'')
 			FROM omnitrix.setup_collectors WHERE tenant=$1 ORDER BY source`, p.Tenant)
@@ -225,6 +263,14 @@ func (s server) updateSetupMember(w http.ResponseWriter, r *http.Request, p sess
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		if err := lockSetup(ctx, tx, p.Tenant); err != nil {
 			return err
+		}
+		var managedBySCIM bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM omnitrix.scim_users WHERE tenant=$1 AND subject=$2)",
+			p.Tenant, in.Subject).Scan(&managedBySCIM); err != nil {
+			return err
+		}
+		if managedBySCIM {
+			return errSetupConflict
 		}
 		if in.Role == "remove" {
 			tag, err := tx.Exec(ctx, "DELETE FROM omnitrix.setup_members WHERE tenant=$1 AND subject=$2", p.Tenant, in.Subject)

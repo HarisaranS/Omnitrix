@@ -68,6 +68,13 @@ func (s server) routes(static http.Handler) http.Handler {
 		mux.HandleFunc("GET /auth/callback", s.identity.callback)
 		mux.HandleFunc("POST /auth/logout", s.identity.logout)
 	}
+	for _, method := range []string{"GET", "POST"} {
+		mux.HandleFunc(method+" /scim/v2/{workspace}/Users", s.scim)
+	}
+	for _, method := range []string{"GET", "PATCH", "PUT", "DELETE"} {
+		mux.HandleFunc(method+" /scim/v2/{workspace}/Users/{user}", s.scim)
+	}
+	mux.HandleFunc("GET /scim/v2/{workspace}/ServiceProviderConfig", s.scim)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, map[string]string{"status": "ok"})
 	})

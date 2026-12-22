@@ -74,7 +74,7 @@ func (s server) caseAssignees(w http.ResponseWriter, r *http.Request, p session)
 		return
 	}
 	analysts := s.config.caseAnalysts[p.Tenant]
-	if len(s.config.setupAdmins[p.Tenant]) > 0 {
+	if len(s.config.setupAdmins[p.Tenant]) > 0 || s.config.scimWorkspaces[p.Tenant].Tenant != "" {
 		err := s.db.transaction(r.Context(), p.Tenant, func(tx pgx.Tx) error {
 			var err error
 			analysts, err = s.currentCaseAnalysts(r.Context(), tx, p.Tenant)
@@ -259,10 +259,23 @@ func (s server) assignCase(w http.ResponseWriter, r *http.Request, p session) {
 
 func (s server) currentCaseAnalysts(ctx context.Context, tx pgx.Tx, tenant string) ([]string, error) {
 	analysts := s.config.caseAnalysts[tenant]
-	if len(s.config.setupAdmins[tenant]) == 0 {
+	manual := len(s.config.setupAdmins[tenant]) != 0
+	scim := s.config.scimWorkspaces[tenant]
+	if !manual && scim.Tenant == "" {
 		return analysts, nil
 	}
-	rows, err := tx.Query(ctx, "SELECT subject FROM omnitrix.setup_members WHERE tenant=$1 AND role='analyst'", tenant)
+	scimAnalystRoles := []string{}
+	if scim.DefaultRole == "analyst" {
+		scimAnalystRoles = append(scimAnalystRoles, "")
+	}
+	for value, role := range scim.RoleMapping {
+		if role == "analyst" {
+			scimAnalystRoles = append(scimAnalystRoles, value)
+		}
+	}
+	rows, err := tx.Query(ctx, `SELECT subject FROM omnitrix.setup_members WHERE tenant=$1 AND $2 AND role='analyst'
+		UNION SELECT subject FROM omnitrix.scim_users WHERE tenant=$1 AND active AND role_value=ANY($3::text[])`,
+		tenant, manual, scimAnalystRoles)
 	if err != nil {
 		return nil, err
 	}
