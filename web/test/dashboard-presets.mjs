@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 export async function testDashboardPresets({ page, url, secret, tenant, otherTenant }) {
   const subject = "preset-analyst";
   const headers = { "X-Omnitrix-Subject": subject, "X-Omnitrix-Proxy-Secret": secret };
   const context = await page.context().browser().newContext({ extraHTTPHeaders: headers });
   const dashboard = await context.newPage();
-  const presets = (workspace, team, actor = subject, body) => fetch(
-    url + "/api/v1/tenants/" + workspace + "/dashboard/teams/" + team + "/presets", {
+  const presets = (workspace, team, actor = subject, body, query = "") => fetch(
+    url + "/api/v1/tenants/" + workspace + "/dashboard/teams/" + team + "/presets" + query, {
       method: body ? "PUT" : "GET",
       headers: { ...headers, "X-Omnitrix-Subject": actor, "X-Omnitrix-Request": "analyst-console", "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,
@@ -113,7 +114,63 @@ export async function testDashboardPresets({ page, url, secret, tenant, otherTen
     assert.deepEqual(await select.locator("option").allTextContents(), ["Workspace layout", "Investigation", "Shift backup (team default)"]);
     assert.deepEqual((await (await presets(tenant, "red")).json()).presets.map(({ name }) => name), ["Escalations"]);
     assert.deepEqual((await (await presets(otherTenant, "blue")).json()).presets.map(({ name }) => name), ["Other workspace"]);
-    console.log("Dashboard presets passed: named saves, switching, rename, duplicate, delete, default protection, reload, stale writes, and team and workspace isolation");
+    const exportedDownload = dashboard.waitForEvent("download");
+    await dashboard.getByRole("link", { name: "Export preset JSON", exact: true }).click();
+    const exportedFile = await exportedDownload;
+    assert.equal(exportedFile.suggestedFilename(), "omnitrix-dashboard-preset.json");
+    const transfer = JSON.parse(await readFile(await exportedFile.path()));
+    assert.deepEqual(Object.keys(transfer).sort(), ["preset", "version"]);
+    assert.deepEqual(transfer, { version: 1, preset: copied.presets.find(({ name }) => name === "Shift backup") });
+    const exportQuery = "?export=" + encodeURIComponent(transfer.preset.name);
+    const importChange = (revision, file = transfer) => ({ action: "import", revision, transfer: file });
+    for (const [workspace, team] of [[tenant, "red"], [otherTenant, "blue"]]) {
+      assert.equal((await presets(workspace, team, "preset-blue-only", undefined, exportQuery)).status, 403);
+      assert.equal((await presets(workspace, team, "preset-blue-only", importChange(1))).status, 403);
+      assert.equal((await presets(workspace, team, subject, undefined, exportQuery)).status, 404);
+    }
+    const red = await (await presets(tenant, "red")).json();
+    for (const invalid of [
+      { ...transfer, version: 2 },
+      { ...transfer, workspace: otherTenant },
+      { ...transfer, preset: { ...transfer.preset, layout: { ...transfer.preset.layout, default_range: "30d" } } },
+      { ...transfer, preset: { ...transfer.preset, layout: { ...transfer.preset.layout, widgets: transfer.preset.layout.widgets.map((widget) => ({ ...widget, visible: false })) } } },
+      { ...transfer, preset: { ...transfer.preset, layout: { ...transfer.preset.layout, widgets: transfer.preset.layout.widgets.map((widget, index) => index === 0 ? { ...widget, width: "wide" } : widget) } } },
+    ]) {
+      assert.equal((await presets(tenant, "red", subject, importChange(red.revision, invalid))).status, 400);
+    }
+    assert.deepEqual(await (await presets(tenant, "red")).json(), red);
+
+    await dashboard.getByLabel("Dashboard team", { exact: true }).selectOption("red");
+    await select.waitFor();
+    async function importFile(file) {
+      await dashboard.getByRole("button", { name: "Import preset JSON", exact: true }).click();
+      const form = dashboard.getByRole("form", { name: "Import dashboard preset", exact: true });
+      await form.getByLabel("Preset JSON file", { exact: true }).setInputFiles({
+        name: "preset.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(file)),
+      });
+      await form.getByRole("button", { name: "Import team preset", exact: true }).click();
+      return form;
+    }
+    await importFile(transfer);
+    await dashboard.getByText("Team preset imported.", { exact: true }).waitFor();
+    await dashboard.reload();
+    await open(tenant);
+    assert.equal(await select.inputValue(), "Shift backup");
+    const redAfter = await (await presets(tenant, "red")).json();
+    assert.equal(redAfter.default, red.default);
+    assert.deepEqual(redAfter.presets.find(({ name }) => name === "Shift backup"), transfer.preset);
+    const duplicateImport = { ...transfer, preset: { ...transfer.preset, name: " shift BACKUP " } };
+    await importFile(duplicateImport);
+    await dashboard.getByRole("alert").getByText("A preset with that name already exists.", { exact: true }).waitFor();
+    assert.deepEqual(await (await presets(tenant, "red")).json(), redAfter);
+    const roundTripDownload = dashboard.waitForEvent("download");
+    await dashboard.getByRole("form", { name: "Import dashboard preset", exact: true })
+      .getByRole("button", { name: "Cancel", exact: true }).click();
+    await dashboard.getByRole("link", { name: "Export preset JSON", exact: true }).click();
+    assert.deepEqual(JSON.parse(await readFile(await (await roundTripDownload).path())), transfer);
+    assert.equal((await (await presets(tenant, "blue")).json()).default, "Shift backup");
+    assert.equal((await presets(otherTenant, "blue", subject, undefined, exportQuery)).status, 404);
+    console.log("Dashboard presets passed: named saves, switching, rename, duplicate, delete, default protection, reload, JSON round trip, invalid and duplicate imports, stale writes, and team and workspace isolation");
   } finally {
     await context.close();
   }

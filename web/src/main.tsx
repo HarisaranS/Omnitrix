@@ -1792,6 +1792,8 @@ function Dashboards({ base, refresh, canCustomize, team, preference }: { base: s
   const [selection, setSelection] = useState(() => dashboardPreference(preference));
   const [presetName, setPresetName] = useState("");
   const [presetRevision, setPresetRevision] = useState(0);
+  const [showImport, setShowImport] = useState(false);
+  const [importFile, setImportFile] = useState<File>();
   const [manage, setManage] = useState<{ action: PresetAction; name: string; newName: string; revision: number }>();
   const selected = selection === "" ? undefined : catalog?.presets.find(({ name }) => name === selection)
     ?? catalog?.presets.find(({ name }) => name === catalog.default);
@@ -1827,6 +1829,36 @@ function Dashboards({ base, refresh, canCustomize, team, preference }: { base: s
       choosePreset(manage.action === "delete" ? next.default : manage.newName.trim());
       setManage(undefined);
       setSaved(presetActionResults[manage.action]);
+    } catch (failure) {
+      setSaveError(message(failure));
+      setReload((count) => count + 1);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importPreset() {
+    if (!catalog || !importFile || busy) return;
+    setBusy(true);
+    setSaved("");
+    setSaveError("");
+    try {
+      if (importFile.size > 4096) throw new Error("Choose a preset JSON file of at most 4 KiB.");
+      let transfer: unknown;
+      try {
+        transfer = JSON.parse(await importFile.text());
+      } catch {
+        throw new Error("Choose a readable dashboard preset JSON file.");
+      }
+      const next = await api<PresetCatalog>(presetPath, {
+        method: "PUT", body: JSON.stringify({ action: "import", revision: catalog.revision, transfer }),
+      });
+      const imported = next.presets.at(-1);
+      setCatalog(next);
+      if (imported) choosePreset(imported.name);
+      setShowImport(false);
+      setImportFile(undefined);
+      setSaved("Team preset imported.");
     } catch (failure) {
       setSaveError(message(failure));
       setReload((count) => count + 1);
@@ -1918,13 +1950,13 @@ function Dashboards({ base, refresh, canCustomize, team, preference }: { base: s
         <option value="7d">7 daily buckets</option>
       </select></label>
       {team && catalog && <label>Dashboard preset <select aria-label="Dashboard preset"
-        value={selected?.name ?? ""} disabled={busy || !!draft || !!manage} onChange={(event) => choosePreset(event.target.value)}>
+        value={selected?.name ?? ""} disabled={busy || !!draft || !!manage || showImport} onChange={(event) => choosePreset(event.target.value)}>
         <option value="">Workspace layout</option>
         {catalog.presets.map(({ name }) => <option key={name} value={name}>{name}{catalog.default === name ? " (team default)" : ""}</option>)}
       </select></label>}
-      {team && selected && catalog?.default !== selected.name && !draft && !manage && <button type="button" disabled={busy}
+      {team && selected && catalog?.default !== selected.name && !draft && !manage && !showImport && <button type="button" disabled={busy}
         onClick={() => void setTeamDefault()}>Set as team default</button>}
-      {data && !draft && !manage && (team ? !!catalog : canCustomize) && <button type="button" disabled={busy} onClick={() => {
+      {data && !draft && !manage && !showImport && (team ? !!catalog : canCustomize) && <button type="button" disabled={busy} onClick={() => {
         setDraft(selected ? { ...selected.layout, revision: 0 } : data.layout);
         setPresetName(selected?.name ?? "");
         setPresetRevision(catalog?.revision ?? 0);
@@ -1932,13 +1964,37 @@ function Dashboards({ base, refresh, canCustomize, team, preference }: { base: s
         setSaved("");
       }}>Customize dashboard</button>}
     </div>
-    {team && selected && !draft && !manage && <div className="dashboard-toolbar dashboard-preset-actions">
+    {team && selected && !draft && !manage && !showImport && <div className="dashboard-toolbar dashboard-preset-actions">
       <button type="button" disabled={busy} onClick={() => managePreset("rename")}>Rename preset</button>
       <button type="button" disabled={busy} onClick={() => managePreset("duplicate")}>Duplicate preset</button>
       <button type="button" disabled={busy || catalog?.default === selected.name}
         onClick={() => managePreset("delete")}>Delete preset</button>
       {catalog?.default === selected.name && <small className="muted">Choose another team default before deleting this preset.</small>}
     </div>}
+    {team && catalog && !draft && !manage && !showImport && <div className="dashboard-toolbar dashboard-preset-actions">
+      {selected && <a href={"/api/v1/" + presetPath + "?export=" + encodeURIComponent(selected.name)}>Export preset JSON</a>}
+      <button type="button" disabled={busy} onClick={() => {
+        setSaved("");
+        setSaveError("");
+        setShowImport(true);
+      }}>Import preset JSON</button>
+    </div>}
+    {showImport && <form aria-label="Import dashboard preset" onSubmit={(event) => {
+      event.preventDefault();
+      void importPreset();
+    }}>
+      <label>Preset JSON file <input type="file" accept=".json,application/json" disabled={busy}
+        onChange={(event) => { setImportFile(event.target.files?.[0]); setSaveError(""); }} /></label>
+      <p className="muted">Imports create a new preset in {team} and leave the team default in place.</p>
+      <div className="dashboard-toolbar">
+        <button type="submit" disabled={busy || !importFile}>Import team preset</button>
+        <button type="button" disabled={busy} onClick={() => {
+          setShowImport(false);
+          setImportFile(undefined);
+          setSaveError("");
+        }}>Cancel</button>
+      </div>
+    </form>}
     {manage && <form aria-label={presetActionLabels[manage.action]} onSubmit={(event) => {
       event.preventDefault();
       void savePresetAction();

@@ -68,7 +68,15 @@ func readDashboardPresets(ctx context.Context, tx pgx.Tx, tenant, team string) (
 	return result, err
 }
 
+const dashboardPresetExportVersion = 1
+
+type dashboardPresetTransfer struct {
+	Version int             `json:"version"`
+	Preset  dashboardPreset `json:"preset"`
+}
+
 type dashboardPresetChange struct {
+	Transfer *dashboardPresetTransfer   `json:"transfer,omitempty"`
 	Revision *int                       `json:"revision"`
 	Name     string                     `json:"name"`
 	NewName  string                     `json:"new_name,omitempty"`
@@ -83,7 +91,19 @@ func validPresetName(name string) bool {
 func (change *dashboardPresetChange) validate() bool {
 	change.Name = strings.TrimSpace(change.Name)
 	change.NewName = strings.TrimSpace(change.NewName)
-	if change.Revision == nil || *change.Revision < 0 || !validPresetName(change.Name) {
+	if change.Revision == nil || *change.Revision < 0 {
+		return false
+	}
+	if change.Action == "import" {
+		if change.Transfer == nil || change.Transfer.Version != dashboardPresetExportVersion ||
+			change.Name != "" || change.NewName != "" || change.Layout != nil {
+			return false
+		}
+		change.Name = strings.TrimSpace(change.Transfer.Preset.Name)
+		change.Layout = &change.Transfer.Preset.Layout
+		return validPresetName(change.Name) && validDashboardLayout(*change.Layout)
+	}
+	if change.Transfer != nil || !validPresetName(change.Name) {
 		return false
 	}
 	switch change.Action {
@@ -113,6 +133,12 @@ func (catalog *dashboardPresetCatalog) apply(change dashboardPresetChange) error
 		})
 	}
 	index := find(change.Name)
+	if change.Action == "import" {
+		if index >= 0 {
+			return errDashboardPresetNameTaken
+		}
+		return catalog.add(dashboardPreset{Name: change.Name, Layout: *change.Layout})
+	}
 	if change.Action == "save" {
 		if index >= 0 {
 			catalog.Presets[index].Layout = *change.Layout
@@ -165,10 +191,14 @@ func (s server) dashboardPresets(w http.ResponseWriter, r *http.Request, p sessi
 	}
 	var input dashboardPresetChange
 	if r.Method == http.MethodPut {
-		if !readJSON(w, r, 4096, &input) {
+		if !readJSON(w, r, 8192, &input) {
 			return
 		}
 		if !input.validate() {
+			if input.Action == "import" {
+				problem(w, http.StatusBadRequest, "Import a version 1 dashboard preset with a valid name, period, and widget layout.")
+				return
+			}
 			problem(w, http.StatusBadRequest, "Enter a valid preset name, revision, and operation.")
 			return
 		}
@@ -217,6 +247,16 @@ func (s server) dashboardPresets(w http.ResponseWriter, r *http.Request, p sessi
 	case err != nil:
 		dbError(w, err)
 	default:
+		if name := r.URL.Query().Get("export"); r.Method == http.MethodGet && name != "" {
+			index := slices.IndexFunc(result.Presets, func(preset dashboardPreset) bool { return preset.Name == name })
+			if index < 0 {
+				problem(w, http.StatusNotFound, "Dashboard preset not found.")
+				return
+			}
+			w.Header().Set("Content-Disposition", `attachment; filename="omnitrix-dashboard-preset.json"`)
+			reply(w, http.StatusOK, dashboardPresetTransfer{Version: dashboardPresetExportVersion, Preset: result.Presets[index]})
+			return
+		}
 		reply(w, http.StatusOK, result)
 	}
 }
