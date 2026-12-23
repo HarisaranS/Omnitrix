@@ -2,6 +2,8 @@ import { useId, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
+import "./console.css";
+import { countAxis, Distribution, SeverityMix, severityLevels } from "./charts";
 import { AuditHandoff } from "./audit-handoff";
 
 type Membership = { subject: string; tenant: string; role: "analyst" | "viewer" | "delegated"; scopes: string[]; dashboard_teams?: string[]; provider?: string; native_oidc?: boolean; native_saml?: boolean };
@@ -510,6 +512,8 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
   const summary=useRecord<WorkSummary>(caseAccess && ["dashboard","cases"].includes(current?.id ?? "") ? base+"/case-workload" : "",refresh);
   const navKey = "omnitrix.compactNav:" + JSON.stringify([membership.tenant, membership.subject]);
   const [compactNav,setCompactNav] = useState(() => dashboardPreference(navKey) === "true");
+  const densityKey = "omnitrix.density:" + JSON.stringify([membership.tenant,membership.subject]);
+  const [dense,setDense] = useState(()=>dashboardPreference(densityKey)==="compact");
   const [autoRefresh,setAutoRefresh] = useState(false);
   useEffect(()=>{
     if (!autoRefresh || current?.id!=="dashboard") return;
@@ -542,7 +546,7 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
     pivot({ section: "alerts", id });
   }
   return (
-    <div className="soc-shell" data-rail={compactNav}>
+    <div className="soc-shell" data-rail={compactNav} data-density={dense ? "compact" : "standard"}>
       <aside className="sidebar">
         <button type="button" className="rail-switch" aria-expanded={!compactNav} aria-label={compactNav ? "Expand navigation" : "Collapse navigation"}
           title={compactNav ? "Expand navigation" : "Collapse navigation"} onClick={() => {
@@ -573,6 +577,13 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
             </div>;
           })}
         </nav>
+        <button className="density-action" type="button" aria-pressed={dense} title="Compact layout" onClick={()=>{
+          dashboardPreference(densityKey,dense?"standard":"compact");setDense(!dense);
+        }}>
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <path d="M2 7h16M2 13h16M7 1l3 3 3-3M7 19l3-3 3 3"/>
+          </svg><span>Compact layout</span><i aria-hidden="true"/>
+        </button>
         <div className="sidebar-foot">
           <span className="status-dot" aria-hidden="true" />
           <div>
@@ -588,7 +599,8 @@ function Workspace({ membership, linked }: { membership: Membership; linked?: Se
         </div>}
         <div className="heading">
           <div className="heading-copy">
-            <p className="eyebrow">{currentGroup} <span aria-hidden="true">/</span> {membership.tenant}</p>
+            <div className="page-icon"><SectionGlyph id={section}/></div>
+            <p className="eyebrow">{currentGroup}</p>
             <h1 tabIndex={-1} ref={heading}>{current.heading}</h1>
             <p className="page-subtitle">{sectionSubtitles[section]}</p>
           </div>
@@ -771,13 +783,14 @@ function NotificationInbox({ base, refresh, changed, openCase }: {
       setMarking("");
     }
   }
-  return <section className="panel notice" aria-label="Case notifications">
+  return <section className="panel notice inbox" aria-label="Case notifications">
+    <div className="resource-head"><h2>Inbox</h2>{current && <span>{current.items.filter(item=>!item.read_at).length} unread of {current.items.length} loaded</span>}</div>
     {error && <p role="alert">{error}</p>}
     {updateError && <p role="alert">{updateError}</p>}
     {!current && !error && <p role="status">Loading notifications…</p>}
     {current?.items.length === 0 && <EmptyPanel icon="notifications" title="No case notifications.">Assignments, handoffs and missed deadlines will appear here.</EmptyPanel>}
     {current && <ul className="entity-events">
-      {current.items.map((item) => <li key={item.id}>
+      {current.items.map((item) => <li key={item.id} data-unread={!item.read_at}>
         <strong>{notificationLabels[item.kind]}</strong>
         <time>{formatDate(item.created_at)} · {item.read_at ? "Read" : "Unread"}</time>
         <div className="form-actions">
@@ -2022,6 +2035,7 @@ function ThreatIntelligence({ base, refresh, canImport }: { base: string; refres
   }
 
   return <section className="panel notice">
+    <div className="resource-head"><h2>Indicator library</h2>{data && <span>{data.items.length} shown</span>}</div>
     <MISPFeedList base={base} refresh={refresh} selectFeed={setFilter} />
     {canImport && <details>
       <summary>Import indicator feed</summary>
@@ -2042,7 +2056,7 @@ function ThreatIntelligence({ base, refresh, canImport }: { base: string; refres
       setFilter(String(new FormData(event.currentTarget).get("catalogFeed")).trim());
     }}>
       <label>Filter by feed<input name="catalogFeed" maxLength={128} /></label>
-      <button>Filter indicators</button>
+      <button className="primary">Filter indicators</button>
       {filter && <button type="button" onClick={() => setFilter("")}>Show all feeds</button>}
     </form>
     {listError && <p role="alert">{listError}</p>}
@@ -2078,7 +2092,8 @@ function AssetInventory({ base, membership }: { base: string; membership: Member
 
   return <div className="asset-inventory">
     <section className="panel notice" aria-label="Workspace assets">
-      {writable && <button onClick={() => setCreating(!creating)}>{creating ? "Cancel new asset" : "New asset"}</button>}
+      <div className="resource-head"><h2>Managed hosts</h2>{data && <span>{data.items.length} on this page</span>}
+      {writable && <button className="primary" onClick={() => setCreating(!creating)}>{creating ? "Cancel new asset" : "New asset"}</button>}</div>
       {creating && <AssetForm path={path} saved={(asset) => {
         setCreating(false);
         setAfter("");
@@ -2384,11 +2399,12 @@ function SignalActivity({data,showAlerts,showEvents,hunt}:{
   const inspect=buckets.find(bucket=>bucket.starts_at===inspected);
   const [expanded,setExpanded]=useState(false);
   const series:("ingested"|"alerts")[]=metric==="trend"?["ingested","alerts"]:[metric];
-  const peak=Math.max(2,2*Math.ceil(Math.max(...buckets.flatMap(b=>series.map(key=>b[key])))/2));
-  const colors={critical:"#ff657b",high:"#ff985e",medium:"#f2c554",low:"#599fff"};
+  const axis=countAxis(Math.max(0,...buckets.flatMap(b=>series.map(key=>b[key]))));
+  const peak=axis[0] ?? 1;
+  const colors={critical:"var(--sev-critical)",high:"var(--sev-high)",medium:"var(--sev-medium)",low:"var(--sev-low)"};
   const points=(key:"ingested"|"alerts")=>buckets.map((b,i)=>[(i+.5)*1000/buckets.length,100-b[key]/peak*100].join(",")).join(" ");
   const gradient = useId();
-  const seriesColor={ingested:"var(--accent)",alerts:"var(--plot-alert)"};
+  const seriesColor={ingested:"var(--series-events)",alerts:"var(--series-alerts)"};
   const seriesLabel={ingested:"Live events",alerts:"Alerts"};
   const selected=buckets.find(b=>b.starts_at===chosen);
   const scope=selected?[selected]:buckets;
@@ -2411,8 +2427,9 @@ function SignalActivity({data,showAlerts,showEvents,hunt}:{
       </div>
       {(data.ingestion_limited || data.detection_limited) && <p role="status">Sample limit reached. Earlier counts may be incomplete.</p>}
       <div className="plot" data-expanded={expanded}>
-        <div className="plot-scale" aria-hidden="true"><small>{peak.toLocaleString()}</small><small>{(peak/2).toLocaleString()}</small><small>0</small></div>
+        <div className="plot-scale" aria-hidden="true">{axis.map(tick=><small key={tick}>{tick.toLocaleString()}</small>)}</div>
         <div className="cc-bars" data-series={metric}>
+          <div className="plot-grid" aria-hidden="true">{axis.map(tick=><i key={tick}/>)}</div>
           {inspect && <div className="chart-tip" aria-hidden="true" data-right={buckets.indexOf(inspect) >= buckets.length/2}
             style={{left:(buckets.indexOf(inspect)+0.5)*100/buckets.length+"%"}}>
             <small>{stamp(inspect)} UTC</small>
@@ -2421,7 +2438,7 @@ function SignalActivity({data,showAlerts,showEvents,hunt}:{
           {metric!=="alerts" && <svg aria-hidden="true" viewBox="0 0 1000 100" preserveAspectRatio="none">
             {series.map(key=><g key={key}>
               <defs><linearGradient id={gradient+key} x1="0" x2="0" y1="0" y2="1">
-                <stop stopColor={seriesColor[key]} stopOpacity=".32"/><stop offset="1" stopColor={seriesColor[key]} stopOpacity=".02"/>
+                <stop stopColor={seriesColor[key]} stopOpacity=".24"/><stop offset="1" stopColor={seriesColor[key]} stopOpacity=".02"/>
               </linearGradient></defs>
               <polygon fill={"url(#"+gradient+key+")"} points={500/buckets.length+",100 "+points(key)+" "+(1000-500/buckets.length)+",100"}/>
               <polyline fill="none" stroke={seriesColor[key]} strokeWidth="2.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" points={points(key)}/>
@@ -2441,7 +2458,7 @@ function SignalActivity({data,showAlerts,showEvents,hunt}:{
         <div className="cc-axis">{buckets.map((b,i)=><small key={b.starts_at}>{data.range==="7d"?stamp(b).slice(5,10):i%4===0?stamp(b).slice(11,16):""}</small>)}</div>
       </div>
       <div className="plot-legend">
-        {inspect && <b>{stamp(inspect)} UTC</b>}
+        {inspect && <b className="inspect-time">{stamp(inspect)} UTC</b>}
         {metric==="alerts" ? severityLevels.map(level=><span key={level}><i style={{background:colors[level]}}/>{level} <b>{inspect?inspect[level]:scope.reduce((n,b)=>n+b[level],0)}</b></span>) :
           series.map(key=><span key={key}><i style={{background:seriesColor[key]}}/>{seriesLabel[key]} <b>{(inspect?inspect[key]:sum(key)).toLocaleString()}</b></span>)}
       </div>
@@ -2939,37 +2956,6 @@ function AttackCoverage({ data }: { data: DashboardData }) {
   </section>;
 }
 
-const severityLevels = ["critical", "high", "medium", "low"] as const;
-
-function SeverityMix({ buckets }: { buckets: DashboardBucket[] }) {
-  const totals = severityLevels.map((level) => ({
-    level, count: buckets.reduce((sum, bucket) => sum + bucket[level], 0),
-  }));
-  const total = totals.reduce((sum, item) => sum + item.count, 0);
-  let offset = 0;
-  return <figure className="severity-ring">
-    <figcaption>Alert severity mix</figcaption>
-    <svg viewBox="0 0 120 120" aria-hidden="true">
-      <circle cx="60" cy="60" r="50" fill="none" stroke="var(--line)" strokeWidth="12" />
-      {totals.map(({level,count}) => {
-        const start = offset;
-        const length = total ? count / total * 100 : 0;
-        offset += length;
-        return <circle key={level} className={level} cx="60" cy="60" r="50" fill="none" stroke="currentColor"
-          strokeWidth="12" transform="rotate(-90 60 60)" pathLength="100" strokeDasharray={length + " 100"} strokeDashoffset={-start} />;
-      })}
-      <text x="60" y="64" textAnchor="middle" fill="var(--text)" fontSize={total > 9999 ? 16 : 24} fontWeight="650">{total.toLocaleString()}</text>
-      <text x="60" y="80" textAnchor="middle" fill="var(--muted)" fontSize="11">Alerts</text>
-    </svg>
-    <ul className="severity-mix-legend">
-      {totals.map((item) => <li key={item.level}>
-        <span className={"ring-key " + item.level} aria-hidden="true" />
-        {item.level} <strong>{item.count.toLocaleString()}</strong>
-      </li>)}
-    </ul>
-  </figure>;
-}
-
 function DashboardBars({ buckets, field, label }: {
   buckets: DashboardBucket[]; field: "ingested" | "alerts"; label: string;
 }) {
@@ -3154,6 +3140,11 @@ function OperationsPage({ base, refresh, cursor, navigate }: {
       <progress aria-label="Detection queue usage" value={data.pending} max={Math.max(1,data.capacity)} /></section>
       <section><h2>Missing sources</h2><strong>{data.missing_sources}</strong>
       <p className="muted">Checked {formatDate(data.checked_at)}</p></section></div>
+      {data.sources.length>0 && <Distribution label="Source freshness on this page" items={[
+        {name:"Recent",count:data.sources.filter(s=>s.status==="recent").length,color:"var(--healthy)"},
+        {name:"Stale",count:data.sources.filter(s=>s.status==="stale").length,color:"var(--sev-high)"},
+        {name:"Waiting",count:data.sources.filter(s=>s.status==="waiting").length,color:"var(--muted)"}
+      ]}/>}
       <h2>Ingestion sources</h2>
       {data.missing_sources > 0 && <p role="status">{data.missing_sources} active missing-data {data.missing_sources === 1 ? "alert" : "alerts"}</p>}
       {data.sources.length === 0 && <p>{cursor ? "No more sources." : "This tenant has no configured ingestion sources."}</p>}
@@ -3311,6 +3302,7 @@ function CompliancePanel({ base }: { base: string }) {
     <section className="panel notice compliance">
       <ModuleViews label="Compliance view" options={["Generate","Schedules",...(report ? ["Report viewer"] : [])]} active={view} change={setView}/>
       <div className="report-create" hidden={view !== "Generate"}><h2>On-demand report</h2>
+      <p>Choose a framework and time window to review linked cases, events and audit records.</p>
       <form className="report-builder" onSubmit={generate}>
         <div><label htmlFor="compliance-framework">Framework</label>
         <select id="compliance-framework" name="framework">
@@ -3333,6 +3325,10 @@ function CompliancePanel({ base }: { base: string }) {
           <p>Window <time dateTime={report.from}>{formatDate(report.from)}</time> to <time dateTime={report.to}>{formatDate(report.to)}</time></p>
           <p>Generated <time dateTime={report.generated_at}>{formatDate(report.generated_at)}</time></p>
           <p>{report.scope}</p>
+          <Distribution label="Evidence availability by control" items={[
+            {name:"With evidence",count:report.sections.filter(s=>s.evidence.length>0).length,color:"var(--series-events)"},
+            {name:"No records",count:report.sections.filter(s=>!s.evidence.length).length,color:"var(--sev-high)"}
+          ]}/>
           <button onClick={() => downloadReport(report)}>Download HTML report</button>
           {report.sections.map((section) => (
             <section key={section.control}>
@@ -3435,7 +3431,7 @@ function ComplianceSchedules({ path, viewReport }: { path: string; viewReport: (
     <h2>Report schedules</h2>
     {catalog.data && <div className="facts"><span>{catalog.data.filter(item => item.enabled).length} active</span><span>{catalog.data.filter(item => !item.enabled).length} paused</span></div>}
     <div className="dashboard-toolbar">
-      <button disabled={busy} onClick={() => setEditor("new")}>New schedule</button>
+      <button className="primary" disabled={busy} onClick={() => setEditor("new")}>New schedule</button>
       <button disabled={busy} onClick={reload}>Refresh schedules and runs</button>
     </div>
     {(error || catalog.error || runs.error) && <p role="alert">{error || catalog.error || runs.error}</p>}
@@ -5209,7 +5205,7 @@ function AutomationWorkspace({base,membership,refresh,changed}:{base:string;memb
     }catch(err){setError(message(err));}finally{setBusy(false);}
   }
   return <section className="panel soar" aria-label="Automation workspace">
-    <div className="soar-nav">{[...(author?["Playbooks","Triggers","Manual run"]:[]),"Approvals","Execution history"].map(label=>
+    <div className="soar-nav" role="group" aria-label="Automation views">{[...(author?["Playbooks","Triggers","Manual run"]:[]),"Approvals","Execution history"].map(label=>
       <button key={label} aria-pressed={view===label} onClick={()=>{setView(label);setError("");}}>{label}</button>)}</div>
     {(error||catalog.error||triggers.error) && <p role="alert">{error||catalog.error||triggers.error}</p>}
     {view==="Playbooks" && <>

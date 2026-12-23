@@ -265,6 +265,13 @@ try {
   const chart = page.getByRole("region",{name:"Security activity"});
   await chart.locator("polyline").first().waitFor({state:"attached"});
   assert.equal(await chart.locator("polyline").count(),2);
+  const severity = page.locator(".severity-ring");
+  const low = severity.getByRole("button", { name:/low/i });
+  await low.click();
+  assert.equal(await low.getAttribute("aria-pressed"), "true");
+  assert.equal(await severity.locator("svg text").last().textContent(), "LOW");
+  await low.click();
+  assert.equal(await severity.locator("svg text").last().textContent(), "Alerts");
   await chart.getByRole("button",{name:"Expand",exact:true}).click();
   await chart.getByRole("button",{name:"Compact",exact:true}).click();
   await chart.getByRole("button",{name:"Event volume"}).click();

@@ -36,6 +36,12 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
     await nav.waitFor();
     assert.equal(await nav.getByRole("button").count(), consolePages.length);
 
+    await page.getByRole("button", { name:"Compact layout", exact:true }).click();
+    await page.reload();
+    const density = page.getByRole("button", { name:"Compact layout", exact:true });
+    await density.waitFor();
+    assert.equal(await density.getAttribute("aria-pressed"), "true");
+    await density.click();
     for (const width of [1280, 390, 1440, 320]) {
       if (width === 1440) await page.locator(".theme-toggle").click();
       const activate = (tab) => width === 320 || width === 1280 ? tab.press("Enter") : tab.click();
@@ -62,6 +68,11 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
             .filter((element) => element.getBoundingClientRect().right > innerWidth + 1)
             .slice(0, 5).map((element) => element.tagName + "." + element.className),
         }));
+        const theme = await page.locator("html").getAttribute("data-theme");
+        assert.equal(theme, width === 1280 || width === 390 ? "dark" : "light");
+        if (process.env.OMNITRIX_SCREEN_DIR) {
+          await page.screenshot({path: process.env.OMNITRIX_SCREEN_DIR + "/" + width + label + ".png"});
+        }
         assert(dimensions.width <= width, label + " at " + width + "px: " + JSON.stringify(dimensions));
       }
     }
