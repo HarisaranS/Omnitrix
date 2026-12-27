@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,13 +59,24 @@ func (s server) connections(w http.ResponseWriter, r *http.Request, p session) {
 func (s server) readOperations(w http.ResponseWriter, r *http.Request, p session, connections bool) {
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	state := r.URL.Query().Get("state")
-	if connections && (len(query) > 160 || !slices.Contains([]string{"", "attention", "recent", "waiting", "stale", "retrying", "error"}, state)) {
+	limit := sourcePageSize
+	rawLimit := r.URL.Query().Get("limit")
+	filterSources := connections || query != "" || state != "" || rawLimit != ""
+	if filterSources && (len(query) > 160 || !slices.Contains([]string{"", "attention", "recent", "waiting", "stale", "retrying", "error"}, state)) {
 		problem(w, 400, "Invalid connector filter.")
 		return
 	}
+	if rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n < 1 || n > sourcePageSize {
+			problem(w, http.StatusBadRequest, "Choose between 1 and 50 sources per page.")
+			return
+		}
+		limit = n
+	}
 	after := r.URL.Query().Get("after")
 	overview := !connections && r.URL.Query().Get("overview") == "1"
-	if after != "" && (overview || !identifier.MatchString(after)) {
+	if (overview && filterSources) || (after != "" && (overview || !identifier.MatchString(after))) {
 		problem(w, http.StatusBadRequest, "Invalid source cursor.")
 		return
 	}
@@ -77,7 +89,7 @@ func (s server) readOperations(w http.ResponseWriter, r *http.Request, p session
 		}
 		start := sort.Search(len(policies), func(i int) bool { return policies[i].Source > after })
 		end := min(start+sourcePageSize, len(policies))
-		if overview || connections {
+		if overview || filterSources {
 			start = 0
 			end = len(policies)
 			result.Fleet = &fleetOverview{Total: end}
@@ -144,7 +156,7 @@ func (s server) readOperations(w http.ResponseWriter, r *http.Request, p session
 					}
 				}
 			}
-			if connections {
+			if filterSources {
 				item.Provider = policy.providerLabel()
 				if item.Source <= after || !strings.Contains(strings.ToLower(item.Source+" "+item.Provider), query) {
 					continue
@@ -164,8 +176,8 @@ func (s server) readOperations(w http.ResponseWriter, r *http.Request, p session
 						continue
 					}
 				}
-				if len(result.Sources) == sourcePageSize {
-					result.Next = result.Sources[sourcePageSize-1].Source
+				if len(result.Sources) == limit {
+					result.Next = result.Sources[limit-1].Source
 					continue
 				}
 			}

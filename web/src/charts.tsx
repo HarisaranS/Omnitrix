@@ -42,7 +42,9 @@ export function SeverityMix({buckets}: {buckets: Bucket[]}) {
     <ul className="severity-mix-legend">
       {totals.map(({level,count}) => <li key={level}>
         <button type="button" aria-pressed={focus===level} onClick={()=>setFocus(focus===level ? undefined : level)}>
-          <i className={"ring-key "+level}/><span>{level}</span><strong>{count.toLocaleString()}</strong>
+          <i className={"ring-key "+level}/><span>{level}</span>
+          <span className={"mix-track "+level} aria-hidden="true"><i style={{width:(total ? 100*count/total : 0)+"%"}}/></span>
+          <strong>{count.toLocaleString()}</strong>
           <small>{total ? (100*count/total).toFixed(0)+"%" : "—"}</small>
         </button>
       </li>)}

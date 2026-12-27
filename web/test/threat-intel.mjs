@@ -68,7 +68,7 @@ export async function testThreatIntelligence({ page, url, tenant, otherTenant, s
   await page.getByRole("button", { name: "Import indicators", exact: true }).click();
   await page.getByText("Imported 5 indicators from fixture-intel.", { exact: true }).waitFor();
   const catalog = page.getByRole("region", { name: "Indicator catalog", exact: true });
-  await catalog.getByRole("rowheader", { name: "ioc.example", exact: true }).waitFor();
+  await catalog.getByRole("button", { name: "ioc.example", exact: true }).waitFor();
   await catalog.getByText("Expired", { exact: true }).waitFor();
 
   const overlapping = { feed: "fixture-second", indicators: [indicators[1]] };
@@ -114,14 +114,46 @@ export async function testThreatIntelligence({ page, url, tenant, otherTenant, s
   assert.deepEqual(ip.ioc_matches.map(({ feed }) => feed), ["fixture-intel", "fixture-second"]);
   assert.equal(alerts.find((alert) => alert.source_event_id === "intel-sha256").ioc_matches[0].value, "a".repeat(64));
 
-  await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "alert", id: domain.id }));
+  const opened=await call(tenant,"/alerts/"+domain.id+"/case","browser-analyst",{});
+  assert.equal(opened.status,201);
+  const linkedCase=await opened.json();
+  const matches="/threat-intel/matches?"+new URLSearchParams({kind:"domain",value:"ioc.example",feed:"fixture-intel"});
+  const foreignMatches=await call(otherTenant,matches,"foreign-only");
+  assert.deepEqual((await foreignMatches.json()).items,[]);
+  assert.equal((await call(tenant,matches,"browser-delegate")).status,403);
+  assert.equal((await call(tenant,"/threat-intel?after=invalid")).status,400);
+  await catalog.getByRole("button",{name:"ioc.example",exact:true}).click();
+  const inspector=page.getByRole("region",{name:"Indicator details",exact:true});
+  await inspector.getByRole("button",{name:"Matched activity",exact:true}).click();
+  const links=inspector.getByRole("region",{name:"Indicator investigation links"});
+  await links.getByText("intel-dns",{exact:true}).waitFor();
+  for (const [name, kind, id, marker] of [
+    ["Open event", "event", domain.event_id, "Permanent event link"],
+    ["View case", "case", linkedCase.id, "Permanent case link"],
+  ]) {
+    const link = links.getByRole("link", { name, exact: true });
+    await link.waitFor();
+    const target = new URL(await link.getAttribute("href"), url);
+    assert.equal(target.searchParams.get("tenant"), tenant);
+    assert.equal(target.searchParams.get("evidence"), kind);
+    assert.equal(target.searchParams.get("id"), id);
+    const investigation = await page.context().newPage();
+    try {
+      await investigation.goto(target.href);
+      await investigation.getByRole("link", { name: marker, exact: true }).waitFor({ timeout: 8500 });
+    } finally {
+      await investigation.close();
+    }
+  }
+  await links.getByRole("link",{name:"Open alert",exact:true}).click();
   const observed = page.getByRole("region", { name: "Matched indicators", exact: true });
   await observed.getByText("ioc.example", { exact: true }).waitFor();
   await observed.getByText(/fixture-intel · Confidence 94/).waitFor();
   await page.getByRole("tab", { name: "Attack graph", exact: true }).click();
   const graph = page.getByRole("region", { name: "Investigation graph", exact: true });
   await graph.getByRole("button", { name: "Indicator ioc.example", exact: true }).click();
-  await graph.getByRole("heading", { name: "ioc.example", exact: true }).waitFor();
+  await graph.getByRole("complementary", { name: "Selected graph record", exact: true })
+    .getByRole("heading", { name: "ioc.example", exact: true }).waitFor();
   await graph.getByRole("button", { name: "Event DNS policy fixture", exact: true }).waitFor();
 
   const withdrawn = await call(tenant, "/threat-intel", "browser-analyst", {
@@ -133,5 +165,33 @@ export async function testThreatIntelligence({ page, url, tenant, otherTenant, s
   const after = await matchedAlerts(tenant, "browser-analyst");
   assert.equal(after.length, 4);
   assert.equal(after.find(({ id }) => id === domain.id).ioc_matches[0].confidence, 94);
+  await page.getByRole("button",{name:"Threat intel",exact:true}).click();
+  await page.getByRole("button",{name:"Import indicator feed",exact:true}).click();
+  await page.getByLabel("Feed name",{exact:true}).fill("fixture-paged");
+  await page.getByLabel("Indicator JSON file",{exact:true}).setInputFiles({
+    name:"indicators.json",mimeType:"application/json",
+    buffer:Buffer.from(JSON.stringify(Array.from({length:43},(_,i)=>({kind:"domain",value:"inventory-"+i+".example"})))),
+  });
+  await page.getByRole("button",{name:"Import indicators",exact:true}).click();
+  await page.getByText("Imported 43 indicators from fixture-paged.",{exact:true}).waitFor();
+  const pager=catalog.getByRole("navigation",{name:"Indicator pagination"});
+  const seen=new Set();
+  for(const [pageNumber,count] of [[1,20],[2,20],[3,3]]){
+    await pager.getByText("Page "+pageNumber+" · 20 per page",{exact:true}).waitFor();
+    const cards=catalog.locator(".indicator-value");
+    assert.equal(await cards.count(),count);
+    for(const value of await cards.evaluateAll(nodes=>nodes.map(n=>n.getAttribute("aria-label")))){
+      assert(!seen.has(value));
+      seen.add(value);
+    }
+    if(pageNumber<3)await pager.getByRole("button",{name:"Next",exact:true}).click();
+  }
+  assert.equal(seen.size,43);
+  await pager.getByRole("button",{name:"Previous",exact:true}).click();
+  await pager.getByText("Page 2 · 20 per page",{exact:true}).waitFor();
+  await page.getByRole("searchbox",{name:"Indicator value",exact:true}).fill("inventory-42.example");
+  await page.getByRole("button",{name:"Filter indicators",exact:true}).click();
+  await catalog.getByRole("button",{name:"inventory-42.example",exact:true}).waitFor();
+  assert.equal(await catalog.locator(".indicator-value").count(),1);
   console.log("Threat intelligence passed: feed import, normalized exact matches, deduplication, expiry, withdrawal, alert and graph evidence, and workspace isolation");
 }

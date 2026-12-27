@@ -22,6 +22,7 @@ export async function testRepeatedSources(page) {
     assert.equal(await reference.inputValue(),"");
     await click("Hide token");
   }
+  await click("Source inventory");
   const inventory=page.getByRole("list",{name:"Workspace connectors"});
   const search=page.getByLabel("Find a registered source");
   await search.fill("site-feed-");
@@ -31,6 +32,7 @@ export async function testRepeatedSources(page) {
   assert.equal(await inventory.getByRole("listitem").count(),13);
   await search.fill("site-feed-12");
   assert.equal(await inventory.getByRole("listitem").count(),1);
+  await inventory.getByRole("button",{name:/^site-feed-12/}).click();
   await click("Edit site-feed-12");
   await page.getByText("Settings for site-feed-12").waitFor();
   assert.equal(await reference.inputValue(),"secret://fixture/site-feed-12");

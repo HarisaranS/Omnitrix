@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -119,6 +120,8 @@ type workspaceRun struct {
 	Created time.Time `json:"created_at"`
 }
 
+const automationPageSize = 20
+
 func (s server) automationHistory(w http.ResponseWriter, r *http.Request, p session) {
 	if !p.permits(responseRequest) && !p.permits(responseReview) {
 		problem(w, 403, "Response access required.")
@@ -136,11 +139,23 @@ func (s server) automationHistory(w http.ResponseWriter, r *http.Request, p sess
 	var result page[workspaceRun]
 	ctx := r.Context()
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+responseFields+`,case_id::text,created_at,
+		query := `SELECT ` + responseFields + `,case_id::text,created_at,
  (SELECT a.title FROM omnitrix.cases c JOIN omnitrix.alerts a ON (a.tenant,a.id)=(c.tenant,c.alert_id) WHERE c.tenant=$1 AND c.id=r.case_id)
- FROM omnitrix.responses r WHERE tenant=$1 AND parent_run IS NULL AND reason<>'' AND ($2='' OR state=$2)
- AND ($3='' OR (created_at,id)<(SELECT created_at,id FROM omnitrix.responses WHERE tenant=$1 AND id=nullif($3,'')::uuid))
- ORDER BY created_at DESC,id DESC LIMIT $4`, p.Tenant, state, after, pageSize+1)
+ FROM omnitrix.responses r WHERE tenant=$1 AND parent_run IS NULL AND reason<>''`
+		args := []any{p.Tenant, automationPageSize + 1, after}
+		if after != "" {
+			query += ` AND (created_at,id)<(SELECT created_at,id FROM omnitrix.responses WHERE tenant=$1 AND id=$3)`
+		} else {
+			args = args[:2]
+		}
+		if state != "" {
+			args = append(args, state)
+			query += ` AND state=$` + strconv.Itoa(len(args))
+		}
+		if state == "pending" {
+			query += ` AND approval_deadline>statement_timestamp()`
+		}
+		rows, err := tx.Query(ctx, query+` ORDER BY created_at DESC,id DESC LIMIT $2`, args...)
 		if err != nil {
 			return err
 		}
@@ -156,9 +171,9 @@ func (s server) automationHistory(w http.ResponseWriter, r *http.Request, p sess
 		dbError(w, err)
 		return
 	}
-	if len(result.Items) > pageSize {
-		result.Next = result.Items[pageSize-1].ID
-		result.Items = result.Items[:pageSize]
+	if len(result.Items) > automationPageSize {
+		result.Next = result.Items[automationPageSize-1].ID
+		result.Items = result.Items[:automationPageSize]
 	}
 	reply(w, 200, result)
 }

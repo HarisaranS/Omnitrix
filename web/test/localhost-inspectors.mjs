@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 const origin="http://127.0.0.1:8080";
 const creds=JSON.parse(readFileSync(new URL("../../.omnitrix-local/credentials.json",import.meta.url)));
 const engine=process.env.OMNITRIX_BROWSER??"chromium";
-const browser=await ({chromium,firefox,webkit})[engine].launch();
+const browser=engine==="chrome" ? await chromium.launch({channel:"chrome"}) : await ({chromium,firefox,webkit})[engine].launch();
 try{
  const p=await browser.newPage({httpCredentials:{username:"analyst",password:creds.users.analyst,origin}});
  p.setDefaultTimeout(6000);
@@ -36,6 +36,38 @@ try{
      if(section==="behavior" && await p.locator(".assessment-views").count()) await checkViews(p,"Assessment views");
      if(section==="vulnerabilities") await checkViews(p,"Remediation views");
      if(section==="dashboard"){
+       const keys = await p.evaluate(async () => {
+         const response = await fetch("/api/v1/tenants/local/dashboard?catalog=omit");
+         if(!response.ok) throw new Error("Dashboard request failed");
+         return Object.keys(await response.json());
+       });
+       assert(!keys.includes("attack_matrix"));
+       await click("Coverage");
+       await p.locator(".attack-heatmap svg").first().waitFor();
+       await click("Overview");
+       await click("Heatmap");
+       const intervals=p.getByRole("group",{name:"Alert severity by interval"}).getByRole("button");
+       assert(await intervals.count()>0);
+       assert(await intervals.evaluateAll(nodes=>nodes.every(n=>[...n.querySelectorAll("span")].every(cell=>cell.clientWidth>=16 && cell.clientHeight>0))));
+       await intervals.last().press("Enter");
+       await p.getByRole("region",{name:"Selected interval"}).waitFor();
+       assert.equal(await intervals.last().getAttribute("aria-pressed"),"true");
+       const peak=p.getByRole("button",{name:/^Peak alerts/});
+       if(await peak.count()){
+         await peak.click();
+         await p.locator(".heat-scroll button[aria-pressed=true]:focus").waitFor();
+       }
+       if(process.env.OMNITRIX_SCREEN_DIR)await p.screenshot({path:process.env.OMNITRIX_SCREEN_DIR+"/"+theme+"-heat-"+width+".png"});
+       await click("Cases first");
+       await p.locator(".cc-grid > .cc-incidents:first-child").waitFor();
+       await p.getByRole("region",{name:"Selected interval"}).waitFor();
+       if(process.env.OMNITRIX_SCREEN_DIR)await p.screenshot({path:process.env.OMNITRIX_SCREEN_DIR+"/"+theme+"-cases-first-"+width+".png"});
+       await p.reload();
+       await p.locator(".cc-grid > .cc-incidents:first-child").waitFor();
+       assert.equal(await button("Cases first").getAttribute("aria-pressed"),"true");
+       await click("Cases first");
+       await p.locator(".cc-grid > .cc-activity:first-child").waitFor();
+       await click("Trend graph");
        await p.locator(".cc-bars button").last().click();
        await p.getByRole("region",{name:"Selected interval"}).waitFor();
        await click("All intervals");

@@ -144,6 +144,7 @@ export async function testMISP({ page, url, tenant, otherTenant, token, secret, 
     assert.equal(await run(), 1);
     assert.equal(snapshotPosts, 0);
     await page.getByRole("button", { name: "Threat intel", exact: true }).click();
+    await page.getByRole("button", { name: "Feed health", exact: true }).click();
     const status = page.getByRole("list", { name: "MISP feed status" });
     await status.getByText("MISP key or permissions need attention", { exact: true }).waitFor();
     mode = "partial";
@@ -167,7 +168,14 @@ export async function testMISP({ page, url, tenant, otherTenant, token, secret, 
     await status.getByRole("button", { name: "Health history for " + source }).click();
     await status.getByText("MISP rate limit reached", { exact: true }).waitFor();
     await status.getByRole("button", { name: "View indicators for " + source }).click();
-    await page.getByRole("rowheader", { name: "synced.example", exact: true }).waitFor();
+    await page.getByRole("button", { name: "synced.example", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Connectors", exact: true }).click();
+    await page.getByRole("button", { name: "MISP feeds", exact: true }).click();
+    await page.getByRole("region",{name:"MISP feed inventory"}).getByRole("button",{name:new RegExp(source)}).click();
+    const feedDetails=page.getByRole("region",{name:"MISP feed details"});
+    await feedDetails.getByText("MISP rate limit reached",{exact:true}).waitFor();
+    await feedDetails.getByRole("button",{name:"View indicators for "+source,exact:true}).click();
+    await page.getByRole("button", { name: "synced.example", exact: true }).waitFor();
     const foreign = await call(otherTenant, "/threat-intel/feeds", "foreign-only");
     assert.deepEqual((await foreign.json()).items, []);
 

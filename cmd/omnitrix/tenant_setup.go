@@ -85,7 +85,12 @@ type setupTest struct {
 }
 
 func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session) {
-	testID := r.URL.Query().Get("test")
+	query := r.URL.Query()
+	view, testID := query.Get("view"), query.Get("test")
+	if !slices.Contains([]string{"", "team", "test"}, view) || (view == "team" && testID != "") {
+		problem(w, http.StatusBadRequest, "Invalid workspace setup view.")
+		return
+	}
 	if testID != "" && !uuidPattern.MatchString(testID) {
 		problem(w, http.StatusBadRequest, "Invalid pipeline test ID.")
 		return
@@ -95,124 +100,73 @@ func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session
 		Connectors []setupCollector `json:"connectors"`
 		Test       *setupTest       `json:"test,omitempty"`
 	}{Team: []setupMember{}, Connectors: []setupCollector{}}
-	for _, member := range s.config.Memberships {
-		if member.Tenant == p.Tenant {
-			role := member.Role
-			if member.TenantAdmin {
-				role = "administrator"
+	if view != "test" {
+		for _, member := range s.config.Memberships {
+			if member.Tenant == p.Tenant {
+				role := member.Role
+				if member.TenantAdmin {
+					role = "administrator"
+				}
+				result.Team = append(result.Team, setupMember{Subject: member.Subject, Role: role})
 			}
-			result.Team = append(result.Team, setupMember{Subject: member.Subject, Role: role})
 		}
-	}
-	for _, source := range s.config.sources[p.Tenant] {
-		result.Connectors = append(result.Connectors, setupCollector{
-			Source: source.Source, Provider: "deployment", StaleMinutes: source.StaleMinutes, Active: true, DefenderTenant: source.DefenderTenant,
-		})
 	}
 	ctx := r.Context()
-	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "SELECT subject,role FROM omnitrix.setup_members WHERE tenant=$1 ORDER BY subject", p.Tenant)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			member := setupMember{Managed: true}
-			if err := rows.Scan(&member.Subject, &member.Role); err != nil {
-				rows.Close()
-				return err
-			}
-			result.Team = append(result.Team, member)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if scim := s.config.scimWorkspaces[p.Tenant]; scim.Tenant != "" {
-			records, err := tx.Query(ctx, "SELECT subject,role_value,active FROM omnitrix.scim_users WHERE tenant=$1 ORDER BY subject LIMIT 250", p.Tenant)
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if view != "test" {
+			rows, err := tx.Query(ctx, "SELECT subject,role FROM omnitrix.setup_members WHERE tenant=$1 ORDER BY subject", p.Tenant)
 			if err != nil {
 				return err
 			}
-			defer records.Close()
-			for records.Next() {
-				member := setupMember{Source: "scim"}
-				var roleValue string
-				var active bool
-				if err := records.Scan(&member.Subject, &roleValue, &active); err != nil {
+			for rows.Next() {
+				member := setupMember{Managed: true}
+				if err := rows.Scan(&member.Subject, &member.Role); err != nil {
+					rows.Close()
 					return err
-				}
-				member.Role = scim.role(roleValue)
-				if !active {
-					member.Role = "inactive"
-				} else if member.Role == "" {
-					member.Role = "unmapped"
 				}
 				result.Team = append(result.Team, member)
 			}
-			if err := records.Err(); err != nil {
+			if err := rows.Err(); err != nil {
 				return err
 			}
+			if scim := s.config.scimWorkspaces[p.Tenant]; scim.Tenant != "" {
+				records, err := tx.Query(ctx, "SELECT subject,role_value,active FROM omnitrix.scim_users WHERE tenant=$1 ORDER BY subject LIMIT 250", p.Tenant)
+				if err != nil {
+					return err
+				}
+				defer records.Close()
+				for records.Next() {
+					member := setupMember{Source: "scim"}
+					var roleValue string
+					var active bool
+					if err := records.Scan(&member.Subject, &roleValue, &active); err != nil {
+						return err
+					}
+					member.Role = scim.role(roleValue)
+					if !active {
+						member.Role = "inactive"
+					} else if member.Role == "" {
+						member.Role = "unmapped"
+					}
+					result.Team = append(result.Team, member)
+				}
+				if err := records.Err(); err != nil {
+					return err
+				}
+			}
 		}
-		rows, err = tx.Query(ctx, `SELECT source,provider,secret_ref,stale_minutes,credential_digest IS NOT NULL,coalesce(defender_tenant_id,'')
-			FROM omnitrix.setup_collectors WHERE tenant=$1 ORDER BY source`, p.Tenant)
-		if err != nil {
-			return err
+		if view == "team" {
+			return nil
 		}
-		for rows.Next() {
-			item := setupCollector{Managed: true}
-			if err := rows.Scan(&item.Source, &item.Provider, &item.Reference, &item.StaleMinutes, &item.Active, &item.DefenderTenant); err != nil {
-				rows.Close()
+		if view == "" {
+			connectors, err := s.setupConnectorInventory(ctx, tx, p.Tenant, "", true)
+			if err != nil {
 				return err
 			}
-			result.Connectors = append(result.Connectors, item)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		names := make([]string, len(result.Connectors))
-		for i, item := range result.Connectors {
-			names[i] = item.Source
-		}
-		rows, err = tx.Query(ctx, `SELECT s.ordinality, coalesce(h.state,''), coalesce(h.error_code,''), h.reported_at,
-			e.id::text,e.received_at,
-			(SELECT a.id::text FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=e.id ORDER BY a.created_at,a.id LIMIT 1), recent.alert_id
-			FROM unnest($2::text[]) WITH ORDINALITY s(source,ordinality)
-			LEFT JOIN omnitrix.collector_health h ON h.tenant=$1 AND h.source=s.source
-			LEFT JOIN LATERAL (
-				SELECT candidate.id,candidate.received_at FROM omnitrix.events candidate
-				WHERE candidate.tenant=$1 AND candidate.source=s.source
-				ORDER BY candidate.received_at,candidate.id LIMIT 1
-			) e ON true
-			LEFT JOIN LATERAL (
-				SELECT detection.id::text AS alert_id FROM (
-					SELECT candidate.id,candidate.received_at FROM omnitrix.events candidate
-					WHERE candidate.tenant=$1 AND candidate.source=s.source
-					ORDER BY candidate.received_at DESC,candidate.id DESC LIMIT 100
-				) candidate JOIN LATERAL (
-					SELECT a.id FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=candidate.id
-					ORDER BY a.created_at DESC,a.id DESC LIMIT 1
-				) detection ON true
-				ORDER BY candidate.received_at DESC,candidate.id DESC LIMIT 1
-			) recent ON true`, p.Tenant, names)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var index int
-			var status setupCollector
-			if err := rows.Scan(&index, &status.PollState, &status.PollError, &status.PollAt,
-				&status.FirstEventID, &status.FirstEventAt, &status.FirstAlertID, &status.RecentAlertID); err != nil {
-				rows.Close()
-				return err
-			}
-			item := &result.Connectors[index-1]
-			item.PollState, item.PollError, item.PollAt = status.PollState, status.PollError, status.PollAt
-			item.FirstEventID, item.FirstEventAt, item.FirstAlertID = status.FirstEventID, status.FirstEventAt, status.FirstAlertID
-			item.RecentAlertID = status.RecentAlertID
-		}
-		if err := rows.Err(); err != nil {
-			return err
+			result.Connectors = connectors
 		}
 		var test setupTest
-		err = tx.QueryRow(ctx, `SELECT e.id::text,
+		err := tx.QueryRow(ctx, `SELECT e.id::text,
 			(SELECT a.id::text FROM omnitrix.alerts a WHERE a.tenant=e.tenant AND a.event_id=e.id ORDER BY a.created_at,a.id LIMIT 1),
 			e.processed_at IS NULL FROM omnitrix.events e WHERE e.tenant=$1 AND e.source=$2
 			AND (nullif($3,'') IS NULL OR e.id=nullif($3,'')::uuid)
@@ -230,6 +184,111 @@ func (s server) getTenantSetup(w http.ResponseWriter, r *http.Request, p session
 		return
 	}
 	reply(w, http.StatusOK, result)
+}
+
+func (s server) getSetupConnectors(w http.ResponseWriter, r *http.Request, p session) {
+	source := r.URL.Query().Get("source")
+	if source != "" && !identifier.MatchString(source) {
+		problem(w, http.StatusBadRequest, "Choose a valid connector source.")
+		return
+	}
+	ctx := r.Context()
+	var items []setupCollector
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		items, err = s.setupConnectorInventory(ctx, tx, p.Tenant, source, source != "")
+		return err
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, struct {
+		Connectors []setupCollector `json:"connectors"`
+	}{items})
+}
+
+func (s server) setupConnectorInventory(ctx context.Context, tx pgx.Tx, tenant, source string, verify bool) ([]setupCollector, error) {
+	items := []setupCollector{}
+	for _, policy := range s.config.sources[tenant] {
+		if source == "" || source == policy.Source {
+			provider := policy.providerLabel()
+			if verify && source == "" {
+				provider = "deployment"
+			}
+			var defenderTenant string
+			if verify {
+				defenderTenant = policy.DefenderTenant
+			}
+			items = append(items, setupCollector{Source: policy.Source, Provider: provider,
+				StaleMinutes: policy.StaleMinutes, Active: true, DefenderTenant: defenderTenant})
+		}
+	}
+	rows, err := tx.Query(ctx, `SELECT source,provider,CASE WHEN $3 THEN secret_ref ELSE '' END,stale_minutes,credential_digest IS NOT NULL,
+		CASE WHEN $3 THEN coalesce(defender_tenant_id,'') ELSE '' END
+		FROM omnitrix.setup_collectors WHERE tenant=$1 AND ($2='' OR source=$2) ORDER BY source`, tenant, source, verify)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		item := setupCollector{Managed: true}
+		if err := rows.Scan(&item.Source, &item.Provider, &item.Reference, &item.StaleMinutes, &item.Active, &item.DefenderTenant); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !verify || len(items) == 0 {
+		return items, nil
+	}
+	names := make([]string, len(items))
+	for i, item := range items {
+		names[i] = item.Source
+	}
+	rows, err = tx.Query(ctx, `SELECT s.ordinality, coalesce(h.state,''), coalesce(h.error_code,''), h.reported_at,
+		e.id::text,e.received_at,
+		(SELECT a.id::text FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=e.id ORDER BY a.created_at,a.id LIMIT 1), recent.alert_id
+		FROM unnest($2::text[]) WITH ORDINALITY s(source,ordinality)
+		LEFT JOIN omnitrix.collector_health h ON h.tenant=$1 AND h.source=s.source
+		LEFT JOIN LATERAL (
+			SELECT candidate.id,candidate.received_at FROM omnitrix.events candidate
+			WHERE candidate.tenant=$1 AND candidate.source=s.source
+			ORDER BY candidate.received_at,candidate.id LIMIT 1
+		) e ON true
+		LEFT JOIN LATERAL (
+			SELECT detection.id::text AS alert_id FROM (
+				SELECT candidate.id,candidate.received_at FROM omnitrix.events candidate
+				WHERE candidate.tenant=$1 AND candidate.source=s.source
+				ORDER BY candidate.received_at DESC,candidate.id DESC LIMIT 100
+			) candidate JOIN LATERAL (
+				SELECT a.id FROM omnitrix.alerts a WHERE a.tenant=$1 AND a.event_id=candidate.id
+				ORDER BY a.created_at DESC,a.id DESC LIMIT 1
+			) detection ON true
+			ORDER BY candidate.received_at DESC,candidate.id DESC LIMIT 1
+		) recent ON true`, tenant, names)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var index int
+		var status setupCollector
+		if err := rows.Scan(&index, &status.PollState, &status.PollError, &status.PollAt,
+			&status.FirstEventID, &status.FirstEventAt, &status.FirstAlertID, &status.RecentAlertID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		item := &items[index-1]
+		item.PollState, item.PollError, item.PollAt = status.PollState, status.PollError, status.PollAt
+		item.FirstEventID, item.FirstEventAt, item.FirstAlertID = status.FirstEventID, status.FirstEventAt, status.FirstAlertID
+		item.RecentAlertID = status.RecentAlertID
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 func lockSetup(ctx context.Context, tx pgx.Tx, tenant string) error {
@@ -327,6 +386,11 @@ func (s server) saveSetupCollector(w http.ResponseWriter, r *http.Request, p ses
 	case "rotate", "revoke":
 	default:
 		problem(w, http.StatusBadRequest, "Invalid connector action.")
+		return
+	}
+	if (in.Action != "register" && (in.Provider != "" || in.DefenderTenant != "")) ||
+		((in.Action == "rotate" || in.Action == "revoke") && (in.Reference != "" || in.StaleMinutes != 0)) {
+		problem(w, http.StatusBadRequest, "Send only the settings used by this connector action.")
 		return
 	}
 	if in.Action == "register" && ((in.Provider == "defender" && !defender.TenantID.MatchString(in.DefenderTenant)) ||

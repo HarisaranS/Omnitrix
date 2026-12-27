@@ -30,6 +30,11 @@ export async function testComplianceSchedules({ page, url, tenant, otherTenant, 
   const entries = log.getByRole("list",{name:"Audit records"}).getByRole("link");
   await entries.first().waitFor();
   assert((await entries.allTextContents()).every(label=>label==="compliance.report_generated"));
+  await log.getByRole("button",{name:"Inspect compliance.report_generated",exact:true}).first().click();
+  const inspector=log.getByRole("region",{name:"Audit record details"});
+  await inspector.getByRole("heading",{name:"compliance.report_generated",exact:true}).waitFor();
+  await inspector.getByRole("link",{name:"Permanent audit link",exact:true}).waitFor();
+  await inspector.getByRole("button",{name:"← Audit records",exact:true}).click();
   const [tab] = await Promise.all([page.context().waitForEvent("page"),entries.first().click()]);
   try {
     await tab.getByRole("heading",{name:"compliance.report_generated",exact:true}).waitFor();
@@ -94,6 +99,8 @@ export async function testComplianceSchedules({ page, url, tenant, otherTenant, 
   }
 
   const schedule = created[0];
+  await panel.getByLabel("Find schedule").fill(schedule.name);
+  assert.equal(await panel.getByRole("list",{name:"Report schedules",exact:true}).getByRole("listitem").count(),1);
   await panel.getByRole("button", { name: "Pause " + schedule.name }).click();
   await panel.getByRole("button", { name: "Resume " + schedule.name }).waitFor();
   await panel.getByRole("button", { name: "Edit " + schedule.name }).click();
@@ -103,6 +110,8 @@ export async function testComplianceSchedules({ page, url, tenant, otherTenant, 
   await panel.getByRole("listitem").filter({ hasText: schedule.name }).getByText(/14 day lookback/).waitFor();
   await panel.getByRole("button", { name: "Resume " + schedule.name }).click();
   await panel.getByRole("button", { name: "Pause " + schedule.name }).waitFor();
+  await panel.getByLabel("Schedule status").selectOption("paused");
+  await panel.getByText("No schedules match these filters.").waitFor();
   const response = await fetch(path(otherTenant), { headers: headers("foreign-only") });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), []);

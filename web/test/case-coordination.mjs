@@ -49,6 +49,7 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   await card.waitFor();
   await page.getByRole("button",{name:"List",exact:true}).click();
   await page.goto(caseURL);
+  await page.getByRole("button",{name:"List",exact:true}).click();
   await page.getByRole("heading", { name: title, exact: true }).waitFor();
   const row = page.getByRole("region", { name: "Case queue", exact: true }).getByRole("listitem")
     .filter({ has: page.getByRole("button", { name: /Unexpected cloud API activity/ }) }).first();
@@ -85,8 +86,9 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   const handoff = reviewer.getByRole("listitem").filter({ hasText: "Case handed off" }).filter({ hasText: title });
   await handoff.waitFor();
   await handoff.getByRole("button", { name: "Mark as read", exact: true }).click();
-  await handoff.getByText(/· Read$/).waitFor();
-  await handoff.getByRole("button", { name: title, exact: true }).click();
+  await handoff.getByText("Read", { exact: true }).waitFor();
+  assert.equal(await reviewer.getByRole("region",{name:"Investigation details"}).count(),0);
+  await handoff.getByText("Case handed off", { exact: true }).click();
   await reviewer.getByRole("heading", { name: title, exact: true }).waitFor();
   await reviewer.getByRole("tab", { name: "Response actions", exact: true }).click();
   await reviewer.getByText("Assignment and handoffs", { exact: true }).click();
@@ -108,6 +110,16 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   const breach = reviewer.getByRole("listitem").filter({ hasText: "SLA deadline missed" }).filter({ hasText: title });
   await breach.waitFor();
   await breach.getByRole("button", { name: title, exact: true }).click();
+  const preview=reviewer.getByRole("region",{name:"Case preview",exact:true});
+  const previewControls=[
+    preview.getByRole("button",{name:"View alert evidence",exact:true}),
+    preview.getByRole("button",{name:"Review disposition",exact:true}),
+    preview.getByRole("tab",{name:"Timeline",exact:true}),
+  ];
+  for(const control of previewControls){
+    await control.waitFor();
+    assert(await control.evaluate(node=>parseFloat(getComputedStyle(node).borderTopLeftRadius)>=18));
+  }
   await reviewer.getByRole("tab", { name: "Response actions", exact: true }).click();
   await reviewer.getByText(/· SLA overdue$/).waitFor();
   const detail = reviewer.getByRole("region", { name: "Investigation details" });

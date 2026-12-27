@@ -185,6 +185,39 @@ func TestBehaviorIsolation(t *testing.T) {
 	if len(read(tenant, "?kind=device&entity=host01")) != 1 {
 		t.Fatal("device filter")
 	}
+	w := httptest.NewRecorder()
+	s.behavior(w, httptest.NewRequest("GET", "/behavior?view=queue&state=alerted&limit=1", nil), session{Tenant: tenant, Subject: "analyst"})
+	var queue page[map[string]json.RawMessage]
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &queue) != nil || len(queue.Items) != 1 || queue.Next == "" ||
+		queue.Items[0]["assessment"] != nil || queue.Items[0]["evidence"] != nil || queue.Items[0]["learning"] == nil {
+		t.Fatalf("unexpected lightweight behavior queue: HTTP %d %s", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
+	s.behavior(w, httptest.NewRequest("GET", "/behavior?view=queue&state=alerted&limit=1&after="+queue.Next, nil), session{Tenant: tenant, Subject: "analyst"})
+	var second page[behaviorQueueRow]
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &second) != nil || len(second.Items) != 1 || second.Next != "" || second.Items[0].ID == queue.Next {
+		t.Fatalf("unexpected next behavior page: HTTP %d %s", w.Code, w.Body)
+	}
+	req := httptest.NewRequest("GET", "/behavior/"+rows[0].ID, nil)
+	req.SetPathValue("id", rows[0].ID)
+	w = httptest.NewRecorder()
+	s.behaviorDetail(w, req, session{Tenant: tenant, Subject: "analyst"})
+	var selected behaviorRow
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &selected) != nil || selected.ID != rows[0].ID ||
+		selected.Alert == nil || *selected.Alert != *rows[0].Alert || len(selected.Evidence) != 6 || selected.Assessment.History != 6 {
+		t.Fatalf("unexpected assessment detail: HTTP %d %s", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
+	s.behaviorDetail(w, req, session{Tenant: tenant + "b", Subject: "analyst"})
+	if w.Code != 404 {
+		t.Fatalf("assessment detail crossed workspace boundary: HTTP %d", w.Code)
+	}
+	req.SetPathValue("id", "invalid")
+	w = httptest.NewRecorder()
+	s.entityRisk(w, req, session{Tenant: tenant, Subject: "analyst"})
+	if w.Code != 400 {
+		t.Fatalf("invalid assessment ID returned HTTP %d", w.Code)
+	}
 }
 
 func TestBehaviorBatchProjection(t *testing.T) {

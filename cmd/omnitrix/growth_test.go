@@ -166,6 +166,15 @@ func TestGrowthFlow(t *testing.T) {
 		t.Fatal(inventory)
 	}
 	call("GET", path+"/connectors?state=bogus", "admin", nil, 400, nil)
+	call("GET", path+"/connectors?limit=20", "admin", nil, 200, &inventory)
+	if len(inventory.Sources) != 20 || inventory.Next != "agent-019" || inventory.Fleet.Total != 52 {
+		t.Fatal(inventory)
+	}
+	call("GET", path+"/connectors?limit=20&after="+inventory.Next, "admin", nil, 200, &inventory)
+	if len(inventory.Sources) != 20 || inventory.Next != "agent-039" {
+		t.Fatal(inventory)
+	}
+	call("GET", path+"/connectors?limit=51", "admin", nil, 400, nil)
 	call("GET", "tenants/"+b+"/connectors", "admin", nil, 403, nil)
 	s.config.sources[a] = original
 	if summary.Fleet == nil || summary.Fleet.Total != sourcePageSize+2 || len(summary.Sources) != 5 || summary.Sources[0].Source != "identity" || summary.MissingSources != 1 {
@@ -299,6 +308,26 @@ func TestGrowthFlow(t *testing.T) {
 	if len(secondPage.Items) != 6 || secondPage.Next != "" || secondPage.Items[0].ID == firstPage.Next {
 		t.Fatalf("unexpected next page: %d %q", len(secondPage.Items), secondPage.Next)
 	}
+	remainingEvents := append(firstPage.Items, secondPage.Items...)
+	next := ""
+	for _, size := range []int{20, 20, 16} {
+		var result page[eventListRecord]
+		call("GET", search+"&view=records&limit=20&after="+next, "delegate", nil, 200, &result)
+		if len(result.Items) != size {
+			t.Fatalf("expected %d matching events on the page, got %d", size, len(result.Items))
+		}
+		for i, item := range result.Items {
+			if item.ID != remainingEvents[i].ID {
+				t.Fatalf("event order changed at cursor %q offset %d", next, i)
+			}
+		}
+		remainingEvents = remainingEvents[size:]
+		next = result.Next
+		if (next != "") != (len(remainingEvents) > 0) {
+			t.Fatalf("unexpected event cursor %q for %d remaining records", next, len(remainingEvents))
+		}
+	}
+	call("GET", search+"&limit=51", "delegate", nil, 400, nil)
 	var matches page[eventRow]
 	call("GET", path+"/events?q=investigation&actor=shared-actor", "events-only", nil, 200, &matches)
 	if len(matches.Items) != 4 {
@@ -313,6 +342,25 @@ func TestGrowthFlow(t *testing.T) {
 	call("GET", path+"/events/"+matches.Items[0].ID, "events-only", nil, 200, &raw)
 	if !strings.Contains(raw.Raw, "marker") || raw.AlertID != nil {
 		t.Fatalf("unexpected event evidence: %+v", raw)
+	}
+	var projected page[eventRow]
+	call("GET", path+"/events?view=records&q=investigation&actor=shared-actor", "events-only", nil, 200, &projected)
+	if len(projected.Items) != len(matches.Items) {
+		t.Fatalf("projected keyword search returned %d events", len(projected.Items))
+	}
+	for i, item := range projected.Items {
+		if item.ID != matches.Items[i].ID || item.AlertID != nil || item.Event.Time != matches.Items[i].Event.Time {
+			t.Fatalf("record projection changed search results or leaked alert access: %+v", item)
+		}
+	}
+	recordPath := path + "/events/" + matches.Items[0].ID
+	var detail eventEvidence
+	var payload map[string]string
+	call("GET", recordPath+"?view=summary", "events-only", nil, 200, &detail)
+	call("GET", recordPath+"?view=raw", "events-only", nil, 200, &payload)
+	call("GET", recordPath+"?view=raw", "writer", nil, 403, nil)
+	if detail.ID != raw.ID || detail.Raw != "" || len(payload) != 1 || payload["raw"] != raw.Raw {
+		t.Fatal("event detail and on-demand evidence do not match the full record")
 	}
 	call("GET", path+"/events?from=2020-01-01T00:00:00Z", "delegate", nil, 400, nil)
 
@@ -357,6 +405,7 @@ func TestGrowthFlow(t *testing.T) {
 	call("POST", holdPath+"/approve", "reviewer", map[string]any{}, 200, nil)
 	call("POST", holdPath+"/approve", "reviewer", map[string]any{}, 200, nil)
 	update["revision"] = 2
+	update["status"] = "investigating"
 	call("PATCH", casePath, "admin", update, 409, nil)
 	call("POST", holdPath+"/rollback", "reviewer", map[string]any{}, 200, nil)
 	call("PATCH", casePath, "admin", update, 200, nil)
@@ -364,6 +413,7 @@ func TestGrowthFlow(t *testing.T) {
 	stale := preview("priority_review")
 	call("POST", responsePath, "admin", stale, 201, nil)
 	update["revision"] = 3
+	update["status"] = "benign"
 	call("PATCH", casePath, "admin", update, 200, nil)
 	stalePath := responsePath + "/" + stale["id"].(string)
 	call("POST", stalePath+"/approve", "reviewer", map[string]any{}, 409, nil)
@@ -534,6 +584,70 @@ func TestGrowthFlow(t *testing.T) {
 	}
 	call("POST", path+"/notifications/"+inbox.Items[0].ID+"/read", "reviewer", struct{}{}, 404, nil)
 	call("GET", path+"/notifications", "delegate", nil, 403, nil)
+
+	if err := s.db.transaction(ctx, a, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO omnitrix.case_notifications (tenant,recipient,case_id,kind,read_at)
+			SELECT $1,'admin',$2,'assigned',statement_timestamp() FROM generate_series(1,$3::int)`,
+			a, opened.ID, pageSize+1)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var unread, assignments page[caseNotification]
+	call("GET", path+"/notifications?state=unread&kind=sla_breached", "admin", nil, 200, &unread)
+	if len(unread.Items) != 1 || unread.Items[0].ID != inbox.Items[0].ID {
+		t.Fatal("SLA filter must find the unread record beyond the unfiltered first page")
+	}
+	call("GET", path+"/notifications?kind=assigned", "admin", nil, 200, &assignments)
+	if len(assignments.Items) != pageSize || assignments.Next == "" {
+		t.Fatal("assignment filter did not paginate")
+	}
+	call("GET", path+"/notifications?kind=assigned&after="+assignments.Next, "admin", nil, 200, &assignments)
+	if len(assignments.Items) != 1 {
+		t.Fatal("assignment cursor did not preserve the filter")
+	}
+	notificationIDs := make(map[string]bool)
+	nextNotification := ""
+	for _, size := range []int{20, 20, 11} {
+		var notificationPage page[caseNotification]
+		call("GET", path+"/notifications?kind=assigned&limit=20&after="+nextNotification, "admin", nil, 200, &notificationPage)
+		if len(notificationPage.Items) != size || (notificationPage.Next != "") != (size == 20) {
+			t.Fatalf("wrong assignment page size or cursor: %d, %q", len(notificationPage.Items), notificationPage.Next)
+		}
+		for _, item := range notificationPage.Items {
+			if notificationIDs[item.ID] || item.Kind != "assigned" || item.ReadAt == nil {
+				t.Fatalf("unexpected assignment on the filtered page: %+v", item)
+			}
+			notificationIDs[item.ID] = true
+		}
+		nextNotification = notificationPage.Next
+	}
+	call("GET", path+"/notifications?limit=51", "admin", nil, 400, nil)
+	var reviewerPage page[caseNotification]
+	call("GET", path+"/notifications?kind=assigned&limit=20", "reviewer", nil, 200, &reviewerPage)
+	if len(reviewerPage.Items) != 0 || reviewerPage.Next != "" {
+		t.Fatal("another recipient's assignment page was visible")
+	}
+	var inboxCounts map[string]int
+	call("GET", path+"/notifications/summary", "admin", nil, 200, &inboxCounts)
+	if inboxCounts["total"] != 1 || inboxCounts["sla_breached"] != 1 || inboxCounts["assigned"] != 0 {
+		t.Fatalf("unexpected unread totals: %+v", inboxCounts)
+	}
+	call("GET", path+"/notifications/summary", "reviewer", nil, 200, &inboxCounts)
+	if inboxCounts["total"] != 0 {
+		t.Fatal("another recipient's unread counts were visible")
+	}
+	call("GET", path+"/notifications/summary", "delegate", nil, 403, nil)
+	call("GET", path+"/notifications?state=invalid", "admin", nil, 400, nil)
+	call("POST", path+"/notifications/"+inbox.Items[0].ID+"/read", "admin", struct{}{}, 200, nil)
+	call("GET", path+"/notifications?state=unread", "admin", nil, 200, &unread)
+	call("GET", path+"/notifications/summary", "admin", nil, 200, &inboxCounts)
+	if inboxCounts["total"] != 0 {
+		t.Fatal("marked notification is still counted as unread")
+	}
+	if len(unread.Items) != 0 {
+		t.Fatal("marked notification still appears in unread")
+	}
 
 	if auditDSN := os.Getenv("OMNITRIX_TEST_ARCHIVE_DATABASE"); auditDSN != "" {
 		archive, err := pgxpool.New(ctx, auditDSN)

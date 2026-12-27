@@ -52,7 +52,10 @@ export async function testSetup({ page, reviewer, url, tenant, otherTenant, secr
   assert(listingText.includes("secret://fixture/setup-webhook"));
   assert(!listingText.includes(original));
 
+  await page.getByRole("button",{name:"Source inventory",exact:true}).click();
+  await page.getByRole("button",{name:/^setup-webhook/}).click();
   await page.getByRole("button", { name: "Rotate setup-webhook token" }).click();
+  await page.getByRole("button",{name:"Confirm rotation",exact:true}).click();
   const rotated = await tokenBox.inputValue();
   assert.notEqual(rotated, original);
   const body = { records: [{ id: "setup-provider-event", event: {
@@ -85,6 +88,14 @@ export async function testSetup({ page, reviewer, url, tenant, otherTenant, secr
   const conflict = await failed({ ...body.records[0], event: { ...body.records[0].event, status_id: 2 } });
   assert.equal(conflict.status, "conflict");
   const queue = "tenants/" + tenant + "/operations/failed-records";
+  const unbound = await failed({ ...invalid, id: "", raw: { message: "a".repeat(33 * 1024) } });
+  assert.equal(unbound.status, "invalid");
+  assert(unbound.quarantine_id);
+  const unsafe = await request(queue + "/" + unbound.quarantine_id);
+  assert.equal((await unsafe.json()).replayable, false);
+  assert.equal((await request(queue + "/" + unbound.quarantine_id + "/replay", {
+    method: "POST", body: { record: corrected },
+  })).status, 409);
   assert.equal((await request(queue + "/" + quarantine.quarantine_id, { identity: "browser-reviewer" })).status, 403);
   assert.equal((await request("tenants/" + otherTenant + "/operations/failed-records/" + quarantine.quarantine_id, { identity: "foreign-only" })).status, 404);
   assert.equal((await request(queue + "/" + conflict.quarantine_id + "/replay", { method: "POST", body: { record: corrected } })).status, 409);
@@ -100,9 +111,21 @@ export async function testSetup({ page, reviewer, url, tenant, otherTenant, secr
   assert.deepEqual((await history.json()).items.map((item) => item.state), ["healthy", "retrying"]);
 
   await page.getByText("Failed records", { exact: true }).click();
+  const failureView=page.getByRole("search",{name:"Search failed records"});
+  await failureView.getByLabel("Record status").selectOption("conflict");
+  await page.getByRole("list",{name:"Failed record queue"}).getByText("Event ID conflict",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"Review repair-fixture",exact:true}).count(),0);
+  await failureView.getByLabel("Record status").selectOption("invalid");
+  await failureView.getByLabel("Source or event ID").fill("repair-fixture");
+  await failureView.getByRole("button",{name:"Search",exact:true}).click();
   await page.getByRole("button", { name: "Review repair-fixture", exact: true }).click();
+  await page.getByLabel("Corrected intake record").fill("{broken");
+  await page.getByRole("button",{name:"Replay record",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"Enter a valid JSON intake record."}).waitFor();
   await page.getByLabel("Corrected intake record").fill(JSON.stringify(corrected));
   await page.getByRole("button", { name: "Replay record", exact: true }).click();
+  await page.getByRole("status").filter({hasText:"Record replayed."}).waitFor();
+  await failureView.getByLabel("Record status").selectOption("replayed");
   const replayLink = page.getByRole("link", { name: "Open replayed event", exact: true });
   await replayLink.waitFor();
   const replayHref = await replayLink.getAttribute("href");
@@ -127,7 +150,10 @@ export async function testSetup({ page, reviewer, url, tenant, otherTenant, secr
 
   await page.getByRole("button", { name: "Setup", exact: true }).click();
   await page.getByRole("button", { name: "Continue to connectors" }).click();
+  await page.getByRole("button",{name:"Source inventory",exact:true}).click();
+  await page.getByRole("button",{name:/^setup-webhook/}).click();
   await page.getByRole("button", { name: "Revoke setup-webhook token" }).click();
+  await page.getByRole("button",{name:"Confirm revocation",exact:true}).click();
   await page.getByText(/Credential revoked/).waitFor();
   assert.equal((await request("ingest/events", { method: "POST", body, token: rotated })).status, 401);
   await page.getByRole("button", { name: "Continue to verification" }).click();
@@ -141,10 +167,15 @@ export async function testSetup({ page, reviewer, url, tenant, otherTenant, secr
   const testID = new URL(eventHref, url).searchParams.get("id");
   const testResult = await request(setup + "?test=" + testID);
   assert.equal((await testResult.json()).test.event_id, testID);
+  const focusedTest=await (await request(setup+"?view=test&test="+testID)).json();
+  assert.deepEqual(focusedTest.team,[]);
+  assert.deepEqual(focusedTest.connectors,[]);
+  assert.equal(focusedTest.test.event_id,testID);
   const wrongSource = await request(setup + "?test=" + replayID);
   assert.equal((await wrongSource.json()).test, undefined);
   await page.goto(url + eventHref);
   await page.getByRole("heading", { name: /^setup-\d+$/ }).waitFor();
+  await page.getByRole("button", { name: "Show query", exact: true }).click();
   await page.getByLabel("Actor or message").fill("Omnitrix onboarding test");
   await page.getByRole("button", { name: "Search last 24 hours" }).click();
   await page.getByRole("button", { name: /Omnitrix onboarding test/ }).waitFor();
@@ -152,6 +183,21 @@ export async function testSetup({ page, reviewer, url, tenant, otherTenant, secr
   await page.getByRole("heading", { name: "Failed sign-in", exact: true }).waitFor();
 
   await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await page.getByRole("button",{name:"Data policy",exact:true}).click();
+  const dataSettings=page.getByRole("form",{name:"Data policy settings",exact:true});
+  const initial=await (await request(setup+"/data-policy")).json();
+  await dataSettings.getByLabel("Daily event quota").fill("25000");
+  await dataSettings.getByLabel("Daily byte quota").fill("12500000");
+  await dataSettings.getByLabel("Retention days").fill("7");
+  await dataSettings.getByRole("button",{name:"Save data policy",exact:true}).click();
+  await page.getByText("Data policy saved.",{exact:true}).waitFor();
+  await page.reload();
+  await dataSettings.waitFor();
+  assert.equal(await dataSettings.getByLabel("Daily event quota").inputValue(),"25000");
+  assert.equal(await dataSettings.getByLabel("Retention days").inputValue(),"7");
+  assert.equal((await request(setup+"/data-policy",{method:"PUT",body:initial.policy})).status,200);
+  await page.getByRole("button",{name:"Team roles",exact:true}).click();
+  await page.getByLabel("Filter team by role").selectOption("analyst");
   await page.getByRole("button", { name: "Edit " + subject }).click();
   await page.getByLabel("Workspace role").selectOption("remove");
   await page.getByRole("button", { name: "Save team role" }).click();

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -32,31 +33,55 @@ func (s server) findings(w http.ResponseWriter, r *http.Request, p session) {
 	if !ok {
 		return
 	}
-	if len(search) > 200 || strings.ContainsRune(search, 0) || !map[string]bool{"": true, "all": true, "open": true, "working": true, "review": true, "verified": true, "overdue": true}[state] {
+	limit := 25
+	if id == "" && q.Has("limit") {
+		limit, ok = requestPageSize(w, r)
+		if !ok {
+			return
+		}
+	}
+	if !utf8.ValidString(search) || len(search) > 200 || strings.ContainsRune(search, 0) || !map[string]bool{"": true, "all": true, "open": true, "working": true, "review": true, "verified": true, "overdue": true}[state] {
 		problem(w, 400, "Invalid finding filter.")
 		return
 	}
 	ctx := r.Context()
 	var response any
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='5s'"); err != nil {
+			return err
+		}
 		if id != "" {
-			var item json.RawMessage
-			err := tx.QueryRow(ctx, findingQuery+`SELECT to_jsonb(ranked)||jsonb_build_object('history',(
+			column := `to_jsonb(ranked)||jsonb_build_object('history',coalesce((
  SELECT jsonb_agg(to_jsonb(h)-'tenant'-'finding_id' ORDER BY revision DESC)
- FROM omnitrix.finding_history h WHERE tenant=$1 AND finding_id=ranked.id)) FROM ranked`, p.Tenant, id).Scan(&item)
+ FROM omnitrix.finding_history h WHERE tenant=$1 AND finding_id=ranked.id),'[]'::jsonb))`
+			if q.Get("view") == "summary" {
+				column = "to_jsonb(ranked)"
+			}
+			var item json.RawMessage
+			err := tx.QueryRow(ctx, findingQuery+"SELECT "+column+" FROM ranked", p.Tenant, id).Scan(&item)
 			response = item
 			return err
 		}
 		var result json.RawMessage
-		err := tx.QueryRow(ctx, findingQuery+`, matched AS (
- SELECT *,row_number() OVER(ORDER BY (state='verified'),risk DESC,due,id) AS pos FROM ranked
+		err := tx.QueryRow(ctx, findingQuery+`, matched AS MATERIALIZED (
+ SELECT * FROM ranked
  WHERE (CASE $3::text WHEN '' THEN state<>'verified' WHEN 'all' THEN true WHEN 'overdue' THEN overdue ELSE state=$3 END)
  AND ($4='' OR strpos(lower(concat_ws(' ',reference,title,component,hostname,owner)),lower($4))>0)
- ), slice AS (SELECT * FROM matched WHERE pos>coalesce((SELECT pos FROM matched WHERE id=nullif($5,'')::uuid),0) ORDER BY pos LIMIT 25)
- SELECT jsonb_build_object('items',coalesce((SELECT jsonb_agg(to_jsonb(s)-'pos' ORDER BY pos) FROM slice s),'[]'),
+ ), marker AS (
+ SELECT id,state,risk,due FROM matched WHERE id=nullif($5,'')::uuid
+ ), batch AS MATERIALIZED (
+ SELECT m.* FROM matched m LEFT JOIN marker k ON true WHERE k.id IS NULL OR
+  ((m.state='verified'),-m.risk,m.due,m.id)>((k.state='verified'),-k.risk,k.due,k.id)
+ ORDER BY (m.state='verified'),-m.risk,m.due,m.id LIMIT ($6::int + 1)
+ ), slice AS (
+ SELECT * FROM batch ORDER BY (state='verified'),-risk,due,id LIMIT $6::int
+ )
+ SELECT jsonb_build_object('items',coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY (s.state='verified'),-s.risk,s.due,s.id) FROM slice s),'[]'),
  'unmatched',(SELECT count(*) FROM omnitrix.tenable_assets WHERE tenant=$1 AND asset_id IS NULL),
  'total',count(*),'overdue',count(*) FILTER(WHERE overdue),'urgent',count(*) FILTER(WHERE risk>=80 AND state<>'verified'),
- 'next',(SELECT id FROM slice WHERE pos<(SELECT count(*) FROM matched) AND pos=(SELECT max(pos) FROM slice))) FROM matched`, p.Tenant, id, state, search, after).Scan(&result)
+ 'next',CASE WHEN (SELECT count(*) FROM batch)>$6 THEN
+  (SELECT id FROM slice ORDER BY (state='verified') DESC,risk,due DESC,id DESC LIMIT 1) END)
+ FROM matched`, p.Tenant, id, state, search, after, limit).Scan(&result)
 		response = result
 		return err
 	})

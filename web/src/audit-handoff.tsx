@@ -93,31 +93,13 @@ function VerifierDownloads() {
   </details>;
 }
 
-export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: string }) {
-  const workspaceAPI = "/api/v1/tenants/" + encodeURIComponent(tenant);
-  const packageURL = workspaceAPI + "/auditor-package";
-  const caseID = casePath.split("/").at(-1) ?? "";
-  const evidenceFilename = "omnitrix-case-" + caseID + ".zip";
-  const [download, setDownload] = useState<DownloadedPackage>();
-  const [busy, setBusy] = useState(false);
-  const [downloadError, setDownloadError] = useState("");
-  const [copyStatus, setCopyStatus] = useState("");
-  const [receipt, setReceipt] = useState<Receipt>();
-  const [receiptError, setReceiptError] = useState("");
-  const packageRequest = useRef<AbortController | null>(null);
-  const receiptVersion = useRef(0);
-  useEffect(() => () => {
-    packageRequest.current?.abort();
-    receiptVersion.current++;
-  }, []);
-
-  const command = download ? [
-    "omnitrix-verify-evidence --auditor-package " + packageFilename,
-    "  --bundle-signing-key trust-bundle-public.pem",
-    "  --current-package-sha256 " + download.fingerprint,
-    "  --issuer " + download.issuer + " --receipt " + evidenceFilename + " > verification-receipt.json",
-  ].join(" \\\n") : "";
-
+function useAuditorPackage(tenant:string) {
+  const packageURL="/api/v1/tenants/"+encodeURIComponent(tenant)+"/auditor-package";
+  const [download,setDownload]=useState<DownloadedPackage>();
+  const [busy,setBusy]=useState(false);
+  const [downloadError,setDownloadError]=useState("");
+  const packageRequest=useRef<AbortController|null>(null);
+  useEffect(()=>()=>packageRequest.current?.abort(),[]);
   async function downloadPackage(event: MouseEvent<HTMLAnchorElement>) {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -126,7 +108,6 @@ export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: s
     packageRequest.current = controller;
     setBusy(true);
     setDownloadError("");
-    setCopyStatus("");
     try {
       const response = await fetch(packageURL, { signal: controller.signal, cache: "no-store" });
       if (!response.ok) {
@@ -141,8 +122,8 @@ export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: s
       }
       const data: unknown = JSON.parse(await bytes.text());
       const issuer = data && typeof data === "object" && "issuer" in data ? data.issuer : null;
-      if (typeof issuer !== "string" || !issuerPattern.test(issuer) || !idPattern.test(caseID)) {
-        throw new Error("The download did not include a valid issuer for this case.");
+      if (typeof issuer !== "string" || !issuerPattern.test(issuer)) {
+        throw new Error("The download did not include a valid issuer.");
       }
       if (controller.signal.aborted) return;
       const blobURL = URL.createObjectURL(bytes);
@@ -165,15 +146,14 @@ export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: s
     }
   }
 
-  async function copyCommand() {
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopyStatus("Verification command copied.");
-    } catch {
-      setCopyStatus("Select and copy the command below.");
-    }
-  }
+  return {packageURL,download,busy,downloadError,downloadPackage};
+}
 
+function ReceiptPreview({fingerprint}:{fingerprint?:string}) {
+  const [receipt,setReceipt]=useState<Receipt>();
+  const [receiptError,setReceiptError]=useState("");
+  const receiptVersion=useRef(0);
+  useEffect(()=>()=>{receiptVersion.current++;},[]);
   async function previewReceipt(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
@@ -190,6 +170,81 @@ export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: s
         setReceiptError(failure instanceof SyntaxError ? "The receipt is not valid JSON." :
           failure instanceof Error ? failure.message : "The receipt could not be read.");
       }
+    }
+  }
+
+  return <div className="audit-receipt">
+      <h4>Verification receipt</h4>
+      <p className="muted">Preview the verifier’s JSON receipt locally. The file stays in your browser.</p>
+      <label className="audit-file">
+        <span>Choose verification receipt</span>
+        <input type="file" accept=".json,application/json" onChange={previewReceipt} />
+      </label>
+      {receiptError && <p role="alert">{receiptError}</p>}
+      {receipt && <div className="audit-receipt-preview" aria-label="Receipt preview" role="region">
+        <p><span className={"audit-result audit-result-" + receipt.result}>
+          {receipt.result === "verified" ? "Receipt reports verified" : "Receipt reports failed"}
+        </span></p>
+        {fingerprint && receipt.auditor_package_sha256 && <p className="muted">
+          {fingerprint === receipt.auditor_package_sha256
+            ? "Receipt fingerprint matches this download."
+            : "Receipt fingerprint differs from this download."}
+        </p>}
+        <dl className="audit-fields">
+          <div><dt>Export ID</dt><dd>{receipt.export_id ?? "Unavailable"}</dd></div>
+          <div><dt>Auditor package SHA-256</dt><dd><code>{receipt.auditor_package_sha256 ?? "Unavailable"}</code></dd></div>
+          <div><dt>Evidence signing key ID</dt><dd><code>{receipt.signing_key_id ?? "Unavailable"}</code></dd></div>
+        </dl>
+      </div>}
+    </div>;
+}
+
+export function ComplianceVerification({tenant}:{tenant:string}) {
+  const {packageURL,download,busy,downloadError,downloadPackage}=useAuditorPackage(tenant);
+  return <section className="compliance-verify audit-handoff" aria-label="Evidence verification">
+    <div className="audit-downloads">
+      <article>
+        <h2>Auditor package</h2>
+        <p>Get the current signed trust bundle and revocation list for case evidence verification.</p>
+        <a className="audit-action audit-primary" href={packageURL} aria-disabled={busy||undefined}
+          onClick={downloadPackage}>Download auditor package</a>
+        {busy&&<p role="status">Preparing auditor package…</p>}
+        {downloadError&&<p role="alert">{downloadError}</p>}
+        {download&&<dl className="audit-fields">
+          <div><dt>Issuer</dt><dd>{download.issuer}</dd></div>
+          <div><dt>Auditor package SHA-256</dt><dd><code>{download.fingerprint}</code></dd></div>
+        </dl>}
+      </article>
+      <article>
+        <h2>Offline verifier</h2>
+        <p>Open a case evidence ZIP with the auditor package and trusted public key. Files are processed in the browser.</p>
+        <a className="audit-action" href="/verify.html" target="_blank" rel="noopener noreferrer">Open offline verifier</a>
+        <VerifierDownloads/>
+      </article>
+    </div>
+    <ReceiptPreview fingerprint={download?.fingerprint}/>
+  </section>;
+}
+
+export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: string }) {
+  const workspaceAPI = "/api/v1/tenants/" + encodeURIComponent(tenant);
+  const caseID=casePath.split("/").at(-1)??"";
+  const evidenceFilename="omnitrix-case-"+caseID+".zip";
+  const {packageURL,download,busy,downloadError,downloadPackage}=useAuditorPackage(tenant);
+  const [copyStatus,setCopyStatus]=useState("");
+  const command = download && idPattern.test(caseID) ? [
+    "omnitrix-verify-evidence --auditor-package " + packageFilename,
+    "  --bundle-signing-key trust-bundle-public.pem",
+    "  --current-package-sha256 " + download.fingerprint,
+    "  --issuer " + download.issuer + " --receipt " + evidenceFilename + " > verification-receipt.json",
+  ].join(" \\\n") : "";
+
+  async function copyCommand() {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopyStatus("Verification command copied.");
+    } catch {
+      setCopyStatus("Select and copy the command below.");
     }
   }
 
@@ -241,29 +296,6 @@ export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: s
         <pre aria-label="Offline verification command"><code>{command}</code></pre>
       </>}
     </div>
-    <div className="audit-receipt">
-      <h4>Verification receipt</h4>
-      <p className="muted">Preview the verifier’s JSON receipt locally. The file stays in your browser.</p>
-      <label className="audit-file">
-        <span>Choose verification receipt</span>
-        <input type="file" accept=".json,application/json" onChange={previewReceipt} />
-      </label>
-      {receiptError && <p role="alert">{receiptError}</p>}
-      {receipt && <div className="audit-receipt-preview" aria-label="Receipt preview" role="region">
-        <p><span className={"audit-result audit-result-" + receipt.result}>
-          {receipt.result === "verified" ? "Receipt reports verified" : "Receipt reports failed"}
-        </span></p>
-        {download && receipt.auditor_package_sha256 && <p className="muted">
-          {download.fingerprint === receipt.auditor_package_sha256
-            ? "Receipt fingerprint matches this download."
-            : "Receipt fingerprint differs from this download."}
-        </p>}
-        <dl className="audit-fields">
-          <div><dt>Export ID</dt><dd>{receipt.export_id ?? "Unavailable"}</dd></div>
-          <div><dt>Auditor package SHA-256</dt><dd><code>{receipt.auditor_package_sha256 ?? "Unavailable"}</code></dd></div>
-          <div><dt>Evidence signing key ID</dt><dd><code>{receipt.signing_key_id ?? "Unavailable"}</code></dd></div>
-        </dl>
-      </div>}
-    </div>
+    <ReceiptPreview fingerprint={download?.fingerprint}/>
   </section>;
 }

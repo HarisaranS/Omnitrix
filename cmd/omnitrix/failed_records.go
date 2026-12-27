@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -45,7 +47,7 @@ func quarantineFailures(ctx context.Context, tx pgx.Tx, c collector, records []j
 			continue
 		}
 		var payload []byte
-		if result.Status == "invalid" && c.DefenderTenant == "" && c.M365Tenant == "" && c.WorkspaceCustomer == "" && c.OktaOrg == "" && c.SentinelWorkspace == "" && c.FalconCID == "" && c.SentinelOneAccount == "" && c.CortexXDRHost == "" && c.CortexXSOARHost == "" && c.SplunkSOARAccount == "" && c.QRadarSOARAccount == "" && c.ServiceNowSIRAccount == "" && c.VisionOneAccount == "" && c.QRadarAccount == "" && len(records[i]) <= failedPayloadLimit && utf8.Valid(records[i]) {
+		if result.Status == "invalid" && c.DefenderTenant == "" && c.M365Tenant == "" && c.WorkspaceCustomer == "" && c.OktaOrg == "" && c.SentinelWorkspace == "" && c.FalconCID == "" && c.SentinelOneAccount == "" && c.SentinelOneCloudSite == "" && c.CortexXDRHost == "" && c.CortexXSOARHost == "" && c.SplunkSOARAccount == "" && c.QRadarSOARAccount == "" && c.ServiceNowSIRAccount == "" && c.VisionOneAccount == "" && c.VisionOneOATCustomer == "" && c.QRadarAccount == "" && len(records[i]) <= failedPayloadLimit && utf8.Valid(records[i]) {
 			payload = records[i]
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO omnitrix.failed_records(tenant,source,source_event_id,reason,fingerprint,payload)
@@ -66,6 +68,7 @@ type failedRecord struct {
 	CreatedAt     time.Time `json:"created_at"`
 	ReplayEventID *string   `json:"replay_event_id,omitempty"`
 	Payload       string    `json:"payload,omitempty"`
+	Replayable    bool      `json:"replayable"`
 }
 
 func (s server) failedRecords(w http.ResponseWriter, r *http.Request, p session) {
@@ -74,18 +77,38 @@ func (s server) failedRecords(w http.ResponseWriter, r *http.Request, p session)
 		return
 	}
 	ctx := r.Context()
+	q := r.URL.Query()
+	term := strings.TrimSpace(q.Get("q"))
+	state := q.Get("state")
+	limit := pageSize
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > pageSize {
+			problem(w, http.StatusBadRequest, "Choose between 1 and 50 failed records per page.")
+			return
+		}
+		limit = n
+	}
+	if len(term) > 160 || !utf8.ValidString(term) || strings.ContainsRune(term, 0) ||
+		!slices.Contains([]string{"", "invalid", "conflict", "replayed"}, state) {
+		problem(w, http.StatusBadRequest, "Invalid failed-record filter.")
+		return
+	}
 	result := page[failedRecord]{Items: []failedRecord{}}
-	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id::text,source,source_event_id,reason,created_at,replayed_event_id::text
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id::text,source,source_event_id,reason,created_at,replayed_event_id::text,
+			reason='invalid' AND replayed_event_id IS NULL AND (payload IS NOT NULL OR source_event_id IS NOT NULL)
 			FROM omnitrix.failed_records WHERE tenant=$1 AND ($2='' OR (created_at,id) <
 				(SELECT created_at,id FROM omnitrix.failed_records WHERE tenant=$1 AND id=nullif($2,'')::uuid))
-			ORDER BY created_at DESC,id DESC LIMIT $3`, p.Tenant, after, pageSize+1)
+			AND ($4='' OR strpos(lower(source),lower($4))>0 OR strpos(lower(source_event_id),lower($4))>0)
+			AND ($5='' OR ($5='replayed' AND replayed_event_id IS NOT NULL) OR ($5=reason AND replayed_event_id IS NULL))
+			ORDER BY created_at DESC,id DESC LIMIT $3`, p.Tenant, after, limit+1, term, state)
 		if err != nil {
 			return err
 		}
 		result.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (failedRecord, error) {
 			var f failedRecord
-			err := row.Scan(&f.ID, &f.Source, &f.SourceID, &f.Reason, &f.CreatedAt, &f.ReplayEventID)
+			err := row.Scan(&f.ID, &f.Source, &f.SourceID, &f.Reason, &f.CreatedAt, &f.ReplayEventID, &f.Replayable)
 			return f, err
 		})
 		return err
@@ -94,9 +117,9 @@ func (s server) failedRecords(w http.ResponseWriter, r *http.Request, p session)
 		dbError(w, err)
 		return
 	}
-	if len(result.Items) > pageSize {
-		result.Items = result.Items[:pageSize]
-		result.Next = result.Items[pageSize-1].ID
+	if len(result.Items) > limit {
+		result.Items = result.Items[:limit]
+		result.Next = result.Items[limit-1].ID
 	}
 	reply(w, http.StatusOK, result)
 }
@@ -112,6 +135,7 @@ func (s server) failedRecordDetail(w http.ResponseWriter, r *http.Request, p ses
 			return err
 		}
 		result.Payload = string(payload)
+		result.Replayable = result.Reason == "invalid" && result.ReplayEventID == nil && (len(payload) > 0 || result.SourceID != nil)
 		return auditRead(ctx, tx, p, "intake.quarantine_read", id, map[string]string{"source": result.Source})
 	})
 	if err != nil {
@@ -140,16 +164,17 @@ func (s server) replayFailedRecord(w http.ResponseWriter, r *http.Request, p ses
 		}
 		var source, reason string
 		var original, existing *string
-		if err := tx.QueryRow(ctx, `SELECT source,source_event_id,reason,replayed_event_id::text
+		var hasPayload bool
+		if err := tx.QueryRow(ctx, `SELECT source,source_event_id,reason,replayed_event_id::text,payload IS NOT NULL
 			FROM omnitrix.failed_records WHERE tenant=$1 AND id=$2 FOR UPDATE`, p.Tenant, id).
-			Scan(&source, &original, &reason, &existing); err != nil {
+			Scan(&source, &original, &reason, &existing, &hasPayload); err != nil {
 			return err
 		}
 		if existing != nil {
 			eventID = *existing
 			return nil
 		}
-		if reason != "invalid" {
+		if reason != "invalid" || (original == nil && !hasPayload) {
 			return errReplayUnsafe
 		}
 		cred := collector{Tenant: p.Tenant, Source: source}
@@ -177,7 +202,7 @@ func (s server) replayFailedRecord(w http.ResponseWriter, r *http.Request, p ses
 				return errReplayUnsafe
 			}
 			err := tx.QueryRow(ctx, `SELECT coalesce(defender_tenant_id,'') FROM omnitrix.setup_collectors
-				WHERE tenant=$1 AND source=$2 AND credential_digest IS NOT NULL`, p.Tenant, source).Scan(&cred.DefenderTenant)
+				WHERE tenant=$1 AND source=$2 AND credential_digest IS NOT NULL AND provider<>'misp'`, p.Tenant, source).Scan(&cred.DefenderTenant)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errReplayUnsafe
 			}
@@ -218,7 +243,7 @@ func (s server) replayFailedRecord(w http.ResponseWriter, r *http.Request, p ses
 	case errors.Is(err, errReplayInvalid):
 		problem(w, http.StatusBadRequest, "Provide a valid intake record and preserve the original event ID when present.")
 	case errors.Is(err, errReplayUnsafe):
-		problem(w, http.StatusConflict, "Replay requires an active source and cannot overwrite an existing event.")
+		problem(w, http.StatusConflict, "Replay requires a valid record reference and active event source, and cannot overwrite an existing event.")
 	case errors.Is(err, errIntakeQuota):
 		respondIntakeQuota(w)
 	case errors.Is(err, errBacklog):

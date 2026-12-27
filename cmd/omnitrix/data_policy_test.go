@@ -248,11 +248,11 @@ func TestWorkspaceDataPolicy(t *testing.T) {
 
 	list := func(tenant, subject string) archiveEntry {
 		t.Helper()
-		response := req("GET", "tenants/"+tenant+"/event-archive", subject, "", "")
+		response := req("GET", "tenants/"+tenant+"/event-archive?limit=20", subject, "", "")
 		defer response.Body.Close()
 		var result page[archiveEntry]
 		if err := json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != 200 ||
-			len(result.Items) != 1 || result.Items[0].SourceID != "old" {
+			len(result.Items) != 1 || result.Items[0].SourceID != "old" || result.Next != "" {
 			t.Fatalf("unexpected archive list: %+v, HTTP %d, %v", result, response.StatusCode, err)
 		}
 		return result.Items[0]
@@ -262,6 +262,7 @@ func TestWorkspaceDataPolicy(t *testing.T) {
 		t.Fatal("workspaces exposed the same archive entry")
 	}
 	check(req("GET", "tenants/"+b+"/event-archive", "alice", "", ""), 403)
+	check(req("GET", "tenants/"+a+"/event-archive?limit=0", "alice", "", ""), 400)
 	for _, fixture := range []struct {
 		tenant, subject, ownID, foreignID string
 	}{{a, "alice", entryA.ID, entryB.ID}, {b, "bob", entryB.ID, entryA.ID}} {
@@ -279,14 +280,25 @@ func TestWorkspaceDataPolicy(t *testing.T) {
 			result.ArchivedAt.IsZero() || result.Raw != `{"number":9007199254740993}` {
 			t.Fatalf("unexpected archive retrieval: %+v, HTTP %d, %v", result, response.StatusCode, err)
 		}
+		for view, want := range map[string]string{"summary": "", "raw": result.Raw} {
+			res := req("GET", eventPath+fixture.ownID+"?view="+view, fixture.subject, "", "")
+			var projected struct {
+				Raw string `json:"raw"`
+			}
+			err := json.NewDecoder(res.Body).Decode(&projected)
+			res.Body.Close()
+			if err != nil || res.StatusCode != 200 || projected.Raw != want {
+				t.Fatalf("wrong archived %s projection, HTTP %d: %v", view, res.StatusCode, err)
+			}
+		}
 		err = app.db.transaction(ctx, fixture.tenant, func(tx pgx.Tx) error {
 			var reads int
 			if err := tx.QueryRow(ctx, `SELECT count(*) FROM omnitrix.audit
 				WHERE action='archive.event_retrieved' AND actor=$1 AND resource=$2`, (session{Subject: fixture.subject}).actor(), fixture.ownID).Scan(&reads); err != nil {
 				return err
 			}
-			if reads != 1 {
-				return fmt.Errorf("expected one scoped archive read audit, got %d", reads)
+			if reads != 3 {
+				return fmt.Errorf("expected three scoped archive read audits, got %d", reads)
 			}
 			return nil
 		})

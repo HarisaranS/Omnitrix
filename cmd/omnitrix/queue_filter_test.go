@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,9 +47,10 @@ func TestQueueFiltersBeforePagination(t *testing.T) {
 			       statement_timestamp() + source_event_id::int * interval '1 second'
 			FROM e RETURNING id, title, created_at, severity
 		)
-		INSERT INTO omnitrix.cases (tenant,alert_id,status,assigned_to,created_at)
+		INSERT INTO omnitrix.cases (tenant,alert_id,status,assigned_to,created_at,note)
 		SELECT $1,id,CASE WHEN severity='high' THEN 'investigating' ELSE 'open' END,
-		       CASE WHEN title='1' THEN NULL ELSE $4 END,created_at FROM a`,
+		       CASE WHEN title='1' THEN NULL ELSE $4 END,created_at,
+		       CASE WHEN title='1' THEN 'Fixture case notes' ELSE '' END FROM a`,
 			tenant, 2*pageSize+2, pageSize+1, subject)
 		return err
 	})
@@ -118,6 +120,7 @@ func TestQueueFiltersBeforePagination(t *testing.T) {
 		}
 	}
 	type rankedRow struct {
+		ID       string         `json:"id"`
 		Title    string         `json:"title"`
 		Priority triagePriority `json:"triage_priority"`
 	}
@@ -175,9 +178,122 @@ func TestQueueFiltersBeforePagination(t *testing.T) {
 		}
 	}
 	call("/alerts?sort=bogus", 400, nil)
+	for _, queue := range []string{"/alerts", "/cases"} {
+		call(queue+"?limit=0", 400, nil)
+		call(queue+"?limit=51", 400, nil)
+		call(queue+"?limit=20&limit=30", 400, nil)
+		for _, sort := range []string{"newest", "priority"} {
+			var first, second, baseline page[rankedRow]
+			path := queue + "?view=queue&sort=" + sort
+			call(path, 200, &baseline)
+			path += "&limit=20"
+			call(path, 200, &first)
+			if len(first.Items) != 20 || first.Next != first.Items[19].ID {
+				t.Fatalf("%s %s returned %d records with an incorrect first-page cursor", queue, sort, len(first.Items))
+			}
+			next := url.Values{"after": {first.Next}}
+			if first.AsOf != nil {
+				next.Set("at", first.AsOf.Format(time.RFC3339Nano))
+			}
+			call(path+"&"+next.Encode(), 200, &second)
+			if len(second.Items) != 20 || second.Next != second.Items[19].ID {
+				t.Fatalf("%s %s returned %d records with an incorrect second-page cursor", queue, sort, len(second.Items))
+			}
+			for i, item := range append(first.Items, second.Items...) {
+				if item.ID != baseline.Items[i].ID {
+					t.Fatalf("%s %s changed the queue order at offset %d", queue, sort, i)
+				}
+			}
+		}
+	}
 	call("/cases?sla=unknown", 400, nil)
 
 	call("/cases?status=unknown", 400, nil)
 	call("/cases?assignee=unknown", 400, nil)
 	call("/alerts?severity=unknown", 400, nil)
+
+	var oldest string
+	if err := s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `WITH added AS (
+			INSERT INTO omnitrix.events (tenant,source,source_event_id,normalized,raw)
+			VALUES ($1,'queue','search-fixture','{"class_uid":3002}',convert_to('raw search fixture','UTF8')) RETURNING id
+		)
+		INSERT INTO omnitrix.alerts (tenant,event_id,rule_id,rule_version,title,severity,created_at)
+		SELECT $1,id,gen_random_uuid(),1,'Investigate 100% failed','medium',now()-interval '1 day' FROM added
+		RETURNING id::text`, tenant).Scan(&oldest)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		"q=" + url.QueryEscape("100% FAILED"),
+		"q=" + url.QueryEscape(oldest) + "&sort=priority&sla=unlinked",
+		"q=" + url.QueryEscape("%"),
+	} {
+		var found, foreign page[alertRow]
+		call("/alerts?"+query, 200, &found)
+		if len(found.Items) != 1 || found.Items[0].ID != oldest || found.Next != "" {
+			t.Fatalf("search %q did not find only the matching alert beyond the default page: %+v", query, found)
+		}
+		request(tenant+"-empty", subject, "/alerts?"+query, 200, &foreign)
+		if len(foreign.Items) != 0 {
+			t.Fatalf("search %q leaked records into another tenant", query)
+		}
+	}
+	var summary, legacy, raw map[string]json.RawMessage
+	detail := "/alerts/" + oldest
+	call(detail+"?view=summary", 200, &summary)
+	call(detail, 200, &legacy)
+	call(detail+"/raw", 200, &raw)
+	if summary["raw"] != nil || string(raw["raw"]) != `"raw search fixture"` || string(raw["raw"]) != string(legacy["raw"]) {
+		t.Fatalf("incorrect alert evidence projections: summary contains raw=%t", summary["raw"] != nil)
+	}
+	request(tenant+"-empty", subject, detail+"/raw", 404, nil)
+	request(tenant, "outside-analyst", detail+"/raw", 403, nil)
+	call("/alerts?q=%00", 400, nil)
+
+	caseID := unassigned.Items[0].ID
+	for _, suffix := range []string{"", "&sort=priority&status=investigating&assignee=unassigned"} {
+		path := "/cases?view=queue&q=" + url.QueryEscape(caseID) + suffix
+		var found, foreign page[caseRow]
+		call(path, 200, &found)
+		if len(found.Items) != 1 || found.Items[0].ID != caseID || found.Items[0].Note != "" || found.Next != "" {
+			t.Fatalf("case search did not find only the matching projection beyond page one: %+v", found)
+		}
+		request(tenant+"-empty", subject, path, 200, &foreign)
+		if len(foreign.Items) != 0 {
+			t.Fatal("case search leaked into another workspace")
+		}
+	}
+	var projection caseRow
+	call("/cases/"+caseID, 200, &projection)
+	if projection.Note != "Fixture case notes" {
+		t.Fatal("opening a case did not return its full notes")
+	}
+	call("/cases?q=%00", 400, nil)
+
+	move := func(workspace, subject, status string, revision, want int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"status":%q,"revision":%d}`, status, revision)
+		req := httptest.NewRequest("PATCH", "/api/v1/tenants/"+workspace+"/cases/"+caseID, strings.NewReader(body)).WithContext(ctx)
+		req.Header.Set("X-Omnitrix-Proxy-Secret", s.proxySecret)
+		req.Header.Set("X-Omnitrix-Subject", subject)
+		req.Header.Set("X-Omnitrix-Request", "analyst-console")
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatalf("case move to %s: got %d, want %d: %s", status, res.Code, want, res.Body)
+		}
+	}
+	move(tenant, "outside-analyst", "open", projection.Revision, 403)
+	move(tenant+"-empty", subject, "open", projection.Revision, 404)
+	move(tenant, subject, "confirmed", projection.Revision, 400)
+	move(tenant, subject, "open", projection.Revision, 200)
+	move(tenant, subject, "investigating", projection.Revision, 409)
+	var moved caseRow
+	call("/cases/"+caseID, 200, &moved)
+	if moved.Status != "open" || moved.Note != projection.Note || moved.Revision != projection.Revision+1 {
+		t.Fatalf("case move did not preserve the case note and update the revision: %+v", moved)
+	}
+
 }

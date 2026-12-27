@@ -25,6 +25,7 @@ export async function testAdminPanels(page) {
     await check("registration"+width);
     await click("Connectors");
     await click("Manage connectors");
+    await click("Source inventory");
     await page.getByLabel("Find a registered source").waitFor();
     await check("management"+width);
     if(width>1100){

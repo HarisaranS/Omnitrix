@@ -62,7 +62,7 @@ type dashboardResult struct {
 	Lifecycle           dashboardLifecycle      `json:"lifecycle"`
 	Layout              dashboardLayout         `json:"layout"`
 	Range               string                  `json:"range"`
-	AttackMatrix        attackMatrix            `json:"attack_matrix"`
+	AttackMatrix        *attackMatrix           `json:"attack_matrix,omitempty"`
 	AttackCoverage      []dashboardTechnique    `json:"attack_coverage"`
 	AttackCatalogSize   int                     `json:"attack_catalog_size"`
 	RuleActivity        []dashboardRuleActivity `json:"rule_activity"`
@@ -104,7 +104,7 @@ const dashboardSQL = `WITH bounds AS (
 	FROM lifecycle_samples
 ), rule_activity AS MATERIALIZED (
 	SELECT d.rule_id,d.rule_version AS version,max(d.title) AS title,d.source,count(*) AS alerts,max(d.created_at) AS last_alert_at
-	FROM sampled_detections d GROUP BY d.rule_id,d.rule_version,d.source
+	FROM sampled_detections d WHERE $6::boolean GROUP BY d.rule_id,d.rule_version,d.source
 	ORDER BY alerts DESC,last_alert_at DESC,d.rule_id,d.rule_version,d.source
 	LIMIT ($5::int+1)
 ), ingest AS (
@@ -132,13 +132,24 @@ SELECT w.end_at,
 FROM period w CROSS JOIN LATERAL generate_series(w.start_at,w.current_bucket,w.span) b
 LEFT JOIN ingest i ON i.bucket=b LEFT JOIN detect d ON d.bucket=b ORDER BY b`
 
+func (s server) dashboardAttackCatalog(w http.ResponseWriter, _ *http.Request, _ session) {
+	reply(w, http.StatusOK, enterpriseAttack)
+}
+
 func (s server) dashboard(w http.ResponseWriter, r *http.Request, p session) {
 	requestedRange := r.URL.Query().Get("range")
 	if requestedRange != "" && requestedRange != "24h" && requestedRange != "7d" {
 		problem(w, http.StatusBadRequest, "Choose a 24-hour or 7-day dashboard.")
 		return
 	}
-	result := dashboardResult{SampleLimit: dashboardRowLimit, Buckets: []dashboardBucket{}, AttackCatalogSize: len(attackCatalog), AttackMatrix: enterpriseAttack}
+	result := dashboardResult{SampleLimit: dashboardRowLimit, Buckets: []dashboardBucket{}, AttackCatalogSize: len(attackCatalog)}
+	includeDetails := r.URL.Query().Get("view") != "overview"
+	if includeDetails {
+		result.RuleActivity = []dashboardRuleActivity{}
+	}
+	if r.URL.Query().Get("catalog") != "omit" {
+		result.AttackMatrix = &enterpriseAttack
+	}
 	ctx := r.Context()
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='5s'"); err != nil {
@@ -158,7 +169,7 @@ func (s server) dashboard(w http.ResponseWriter, r *http.Request, p session) {
 			bucketHours, buckets = 24, 7
 		}
 		result.BucketHours = bucketHours
-		rows, err := tx.Query(ctx, dashboardSQL, p.Tenant, bucketHours, buckets, dashboardRowLimit, dashboardRuleLimit)
+		rows, err := tx.Query(ctx, dashboardSQL, p.Tenant, bucketHours, buckets, dashboardRowLimit, dashboardRuleLimit, includeDetails)
 		if err != nil {
 			return err
 		}
@@ -171,13 +182,16 @@ func (s server) dashboard(w http.ResponseWriter, r *http.Request, p session) {
 			if lifecycle != nil {
 				result.Lifecycle = *lifecycle
 			}
-			if activity != nil {
+			if includeDetails && activity != nil {
 				result.RuleActivity = activity
 			}
 			return b, err
 		})
 		if err != nil {
 			return err
+		}
+		if !includeDetails {
+			return nil
 		}
 		managed, err := publishedDetections(ctx, tx, p.Tenant)
 		if err != nil {

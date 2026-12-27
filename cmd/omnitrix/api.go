@@ -10,8 +10,10 @@ import (
 	"mime"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/HarisaranS/Omnitrix/internal/threatintel"
 	"github.com/jackc/pgx/v5"
@@ -109,6 +111,7 @@ func (s server) registerRoutes(mux routeRegistrar, static http.Handler) {
 	mux.HandleFunc("GET /api/v1/session", s.session)
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts", s.authorize(s.alerts, alertsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}", s.authorize(s.alert, alertsRead, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}/raw", s.authorize(s.alertRaw, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/alerts/{id}/endpoint", s.authorize(s.endpointEvidence, alertsRead, eventsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/alerts/{id}/case", s.authorize(s.openCase, alertsRead, casesWrite))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/case-workload", s.authorize(s.workload, casesRead))
@@ -137,8 +140,10 @@ func (s server) registerRoutes(mux routeRegistrar, static http.Handler) {
 	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/cases/{id}/assignment", s.authorize(s.assignCase, caseCoordinate))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/notifications", s.authorize(s.caseInbox, caseCoordinate))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/notifications/unread", s.authorize(s.caseInboxUnread, caseCoordinate))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/notifications/summary", s.authorize(s.caseInboxSummary, caseCoordinate))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/notifications/{id}/read", s.authorize(s.readCaseNotification, caseCoordinate))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/behavior/{id}/risk", s.authorize(s.entityRisk, eventsRead, alertsRead, casesRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/behavior/{id}", s.authorize(s.behaviorDetail, eventsRead, alertsRead, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/behavior", s.authorize(s.behavior, eventsRead, alertsRead, casesRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/asset-discoveries", s.authorize(s.discoverAssets, assetsRead, eventsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/asset-discoveries/{event}", s.authorize(s.saveAsset, assetsRead, eventsRead, tenantSetup))
@@ -186,8 +191,10 @@ func (s server) registerRoutes(mux routeRegistrar, static http.Handler) {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/compliance/audit/{id}", s.authorize(s.auditEvidence, complianceRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/threat-intel/feeds", s.authorize(s.mispFeedStatus, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/threat-intel", s.authorize(s.listIndicators, operationsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/threat-intel/matches", s.authorize(s.indicatorMatches, operationsRead, eventsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/threat-intel", s.authorize(s.importIndicators, operationsRead, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/dashboard", s.authorize(s.dashboard, operationsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/dashboard/attack-catalog", s.authorize(s.dashboardAttackCatalog, operationsRead))
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/dashboard/layout", s.authorize(s.saveDashboardLayout, operationsRead, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/dashboard/teams/{team}/presets", s.authorize(s.dashboardPresets, operationsRead))
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/dashboard/teams/{team}/presets", s.authorize(s.dashboardPresets, operationsRead))
@@ -201,6 +208,7 @@ func (s server) registerRoutes(mux routeRegistrar, static http.Handler) {
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/operations/failed-records/{id}/replay", s.authorize(s.replayFailedRecord, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup", s.authorize(s.getTenantSetup, tenantSetup))
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/setup/team", s.authorize(s.updateSetupMember, tenantSetup))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup/connectors", s.authorize(s.getSetupConnectors, tenantSetup))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/connectors", s.authorize(s.saveSetupCollector, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup/aliases", s.authorize(s.listWorkspaceAliases, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup/alias-suggestions", s.authorize(s.listAliasSuggestions, tenantSetup, eventsRead))
@@ -227,6 +235,7 @@ func (s server) registerRoutes(mux routeRegistrar, static http.Handler) {
 	})
 	mux.Handle("GET /{$}", static)
 	mux.Handle("GET /verify.html", static)
+	mux.Handle("GET /dashboard-startup.js", static)
 	const verifierPath = "/offline-verifier/" + verifierFilename
 	mux.HandleFunc("GET "+verifierPath, s.verifierDownload(verifierFilename, "text/html; charset=utf-8", func(v *verifierDistribution) []byte { return v.page }))
 	mux.HandleFunc("GET "+verifierPath+".sha256", s.verifierDownload(verifierFilename+".sha256", "text/plain; charset=utf-8", func(v *verifierDistribution) []byte { return v.checksum }))
@@ -491,8 +500,38 @@ func cursor(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return after, true
 }
 
+func queueSearch(w http.ResponseWriter, r *http.Request) (string, bool) {
+	term := strings.TrimSpace(r.URL.Query().Get("q"))
+	if !utf8.ValidString(term) || strings.ContainsRune(term, 0) || utf8.RuneCountInString(term) > 120 {
+		problem(w, http.StatusBadRequest, "Queue search must contain valid text of 120 characters or fewer.")
+		return "", false
+	}
+	return term, true
+}
+
+func requestPageSize(w http.ResponseWriter, r *http.Request) (int, bool) {
+	sizes, supplied := r.URL.Query()["limit"]
+	if !supplied {
+		return pageSize, true
+	}
+	if len(sizes) != 1 {
+		problem(w, http.StatusBadRequest, "Provide one page size.")
+		return 0, false
+	}
+	size, err := strconv.Atoi(sizes[0])
+	if err != nil || size < 1 || size > pageSize {
+		problem(w, http.StatusBadRequest, "Page size must be between 1 and 50.")
+		return 0, false
+	}
+	return size, true
+}
+
 func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 	after, ok := cursor(w, r)
+	if !ok {
+		return
+	}
+	limit, ok := requestPageSize(w, r)
 	if !ok {
 		return
 	}
@@ -501,6 +540,12 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 		problem(w, http.StatusBadRequest, "Invalid queue severity.")
 		return
 	}
+	term, ok := queueSearch(w, r)
+	if !ok {
+		return
+	}
+	// Match literal text and exact IDs only within the tenant queue.
+	match := ` AND ($7='' OR a.id::text=$7 OR strpos(lower(a.title),lower($7))>0)`
 	q, ok := readTriageQuery(w, r, after, true, p.permits(casesRead))
 	if !ok {
 		return
@@ -516,18 +561,18 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 	from := "queued a"
 	order := "a.created_at DESC,a.id DESC"
 	query := `WITH queued AS (
-		SELECT tenant,id,created_at,event_id,title,severity,triage_case_id,rule_id,rule_version FROM omnitrix.alerts WHERE tenant=$1 AND ($4='' OR severity=$4)
+		SELECT tenant,id,created_at,event_id,title,severity,triage_case_id,rule_id,rule_version FROM omnitrix.alerts a WHERE a.tenant=$1 AND ($4='' OR a.severity=$4)` + match + `
 		AND ($2='' OR (created_at,id)<(SELECT created_at,id FROM omnitrix.alerts WHERE tenant=$1 AND id=nullif($2,'')::uuid))
 		ORDER BY created_at DESC,id DESC LIMIT $3
 	) `
-	args := []any{p.Tenant, after, pageSize + 1, severity, p.permits(casesRead), now}
+	args := []any{p.Tenant, after, limit + 1, severity, p.permits(casesRead), now, term}
 	if q.ranked() {
 		result.AsOf = &now
 		from = "queued JOIN omnitrix.alerts a ON a.tenant=$1 AND a.id=queued.id"
 		order = "queued.score DESC,queued.created_at DESC,queued.id DESC"
 		query = rankedQueueSQL(`SELECT a.id,a.created_at,a.severity,linked.status,linked.sla_deadline,linked.resolved_at,
 			linked.updated_at,`+review+` AS priority_review FROM omnitrix.alerts a`+joins+`
-			WHERE a.tenant=$1 AND ($4='' OR a.severity=$4)`, "$7", "$8::boolean", "$6::timestamptz")
+			WHERE a.tenant=$1 AND ($4='' OR a.severity=$4)`+match, "$8", "$9::boolean", "$6::timestamptz")
 		args = append(args, q.sla, q.priority)
 	}
 	query += `SELECT a.id::text,a.title,a.severity,coalesce(c.id,a.triage_case_id)::text,a.created_at,a.rule_id::text,a.rule_version,
@@ -578,9 +623,9 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 		dbError(w, err)
 		return
 	}
-	if len(result.Items) > pageSize {
-		result.Next = result.Items[pageSize-1].ID
-		result.Items = result.Items[:pageSize]
+	if len(result.Items) > limit {
+		result.Next = result.Items[limit-1].ID
+		result.Items = result.Items[:limit]
 	}
 	reply(w, http.StatusOK, result)
 }
@@ -588,14 +633,15 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 func (s server) alert(w http.ResponseWriter, r *http.Request, p session) {
 	var item alertDetail
 	ctx := r.Context()
+	includeRaw := r.URL.Query().Get("view") != "summary"
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		var raw []byte
 		err := tx.QueryRow(ctx, `SELECT a.id::text, a.title, a.severity, coalesce(c.id,a.triage_case_id)::text, a.created_at, a.rule_id::text, a.rule_version,
-			e.id::text, e.source, e.source_event_id, e.received_at, e.normalized, e.raw
+			e.id::text, e.source, e.source_event_id, e.received_at, e.normalized, CASE WHEN $3 THEN e.raw END
 			FROM omnitrix.alerts a
 			JOIN omnitrix.events e ON (a.tenant, a.event_id) = (e.tenant, e.id)
 			LEFT JOIN omnitrix.cases c ON (a.tenant, a.id) = (c.tenant, c.alert_id)
-			WHERE a.tenant = $1 AND a.id = $2`, p.Tenant, r.PathValue("id")).
+			WHERE a.tenant = $1 AND a.id = $2`, p.Tenant, r.PathValue("id"), includeRaw).
 			Scan(&item.ID, &item.Title, &item.Severity, &item.CaseID, &item.CreatedAt, &item.RuleID, &item.RuleVersion,
 				&item.EventID, &item.Source, &item.SourceID, &item.ReceivedAt, &item.Event, &raw)
 		if err != nil {
@@ -622,7 +668,32 @@ func (s server) alert(w http.ResponseWriter, r *http.Request, p session) {
 	reply(w, http.StatusOK, item)
 }
 
-const caseSelect = `SELECT c.id::text, c.alert_id::text, a.title, a.severity, c.status, c.note, c.revision, c.updated_at,
+func (s server) alertRaw(w http.ResponseWriter, r *http.Request, p session) {
+	ctx := r.Context()
+	alertID := r.PathValue("id")
+	var raw []byte
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		var eventID string
+		err := tx.QueryRow(ctx, `SELECT e.id::text, e.raw
+			FROM omnitrix.alerts a
+			JOIN omnitrix.events e ON (a.tenant,e.id)=(e.tenant,a.event_id)
+			WHERE a.tenant=$1 AND a.id=$2`, p.Tenant, alertID).Scan(&eventID, &raw)
+		if err != nil {
+			return err
+		}
+		return audit(ctx, tx, p.Tenant, p.actor(), "evidence.read", eventID, map[string]string{"alert_id": alertID, "view": "raw"})
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, struct {
+		Raw string `json:"raw"`
+	}{Raw: string(raw)})
+}
+
+const caseSelectStart = `SELECT c.id::text, c.alert_id::text, a.title, a.severity, c.status,`
+const caseSelectTriage = `c.revision, c.updated_at,
     EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(c.tenant,c.id)
         AND r.state='active' AND r.playbook='hold_disposition' AND r.active_until>clock_timestamp()),
     EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(c.tenant,c.id)
@@ -632,15 +703,22 @@ const caseSelect = `SELECT c.id::text, c.alert_id::text, a.title, a.severity, c.
 	     WHEN c.status IN ('confirmed','benign') THEN
 	       CASE WHEN coalesce(c.resolved_at, c.updated_at) <= c.sla_deadline THEN 'met' ELSE 'missed' END
 	     WHEN c.sla_deadline <= statement_timestamp() THEN 'overdue' ELSE 'within_sla' END,
-	EXISTS(SELECT FROM omnitrix.events e WHERE e.tenant=a.tenant AND e.id=a.event_id AND e.normalized ? 'endpoint')
-	FROM omnitrix.cases c JOIN omnitrix.alerts a ON (c.tenant, c.alert_id) = (a.tenant, a.id)`
+	`
+const caseSelectFrom = ` FROM omnitrix.cases c JOIN omnitrix.alerts a ON (c.tenant, c.alert_id) = (a.tenant, a.id)`
+const caseSelect = caseSelectStart + " c.note, " + caseSelectTriage +
+	`EXISTS(SELECT FROM omnitrix.events e WHERE e.tenant=a.tenant AND e.id=a.event_id AND e.normalized ? 'endpoint')` + caseSelectFrom
+const caseQueueSelect = caseSelectStart + " ''::text, " + caseSelectTriage + "false" + caseSelectFrom
 
-func caseSelectAt(at string) string {
-	return strings.NewReplacer("clock_timestamp()", at, "statement_timestamp()", at).Replace(caseSelect)
+func caseColumnsAt(columns, at string) string {
+	return strings.NewReplacer("clock_timestamp()", at, "statement_timestamp()", at).Replace(columns)
 }
 
 func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
 	after, ok := cursor(w, r)
+	if !ok {
+		return
+	}
+	limit, ok := requestPageSize(w, r)
 	if !ok {
 		return
 	}
@@ -655,6 +733,10 @@ func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
 		problem(w, http.StatusBadRequest, "Invalid case status or assignee filter.")
 		return
 	}
+	term, ok := queueSearch(w, r)
+	if !ok {
+		return
+	}
 	q, ok := readTriageQuery(w, r, after, false, true)
 	if !ok {
 		return
@@ -662,20 +744,26 @@ func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
 	result := page[caseRow]{Items: []caseRow{}}
 	ctx := r.Context()
 	criteria := ` WHERE c.tenant=$1 AND ($4='' OR a.severity=$4) AND ($5='' OR c.status=$5 OR ($5='active' AND c.status IN ('open','investigating')))
-		AND ($6='' OR ($6='mine' AND c.assigned_to=$7) OR ($6='unassigned' AND c.assigned_to IS NULL))`
-	query := caseSelect + criteria + `
+		AND ($6='' OR ($6='mine' AND c.assigned_to=$7) OR ($6='unassigned' AND c.assigned_to IS NULL))
+		AND ($8='' OR c.id::text=$8 OR strpos(lower(a.title),lower($8))>0)`
+	columns := caseSelect
+	if r.URL.Query().Get("view") == "queue" {
+		// Keep large notes and endpoint evidence checks off the list and board.
+		columns = caseQueueSelect
+	}
+	query := columns + criteria + `
 		AND ($2='' OR (c.created_at,c.id)<
 			(SELECT created_at,id FROM omnitrix.cases WHERE tenant=$1 AND id=nullif($2,'')::uuid))
 		ORDER BY c.created_at DESC,c.id DESC LIMIT $3`
-	args := []any{p.Tenant, after, pageSize + 1, severity, status, assignee, p.Subject}
+	args := []any{p.Tenant, after, limit + 1, severity, status, assignee, p.Subject, term}
 	if q.ranked() {
 		result.AsOf = &q.at
 		query = rankedQueueSQL(`SELECT c.id,c.created_at,a.severity,c.status,c.sla_deadline,c.resolved_at,c.updated_at,
 			EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(c.tenant,c.id)
-				AND r.state='active' AND r.playbook='priority_review' AND r.active_until>$8) AS priority_review
+				AND r.state='active' AND r.playbook='priority_review' AND r.active_until>$9) AS priority_review
 			FROM omnitrix.cases c JOIN omnitrix.alerts a ON (a.tenant,a.id)=(c.tenant,c.alert_id)`+criteria,
-			"$9", "$10::boolean", "$8::timestamptz") +
-			caseSelectAt("$8") + ` JOIN queued ON queued.id=c.id WHERE c.tenant=$1
+			"$10", "$11::boolean", "$9::timestamptz") +
+			caseColumnsAt(columns, "$9") + ` JOIN queued ON queued.id=c.id WHERE c.tenant=$1
 			ORDER BY queued.score DESC,queued.created_at DESC,queued.id DESC`
 		args = append(args, q.at, q.sla, q.priority)
 	}
@@ -698,9 +786,9 @@ func (s server) cases(w http.ResponseWriter, r *http.Request, p session) {
 		dbError(w, err)
 		return
 	}
-	if len(result.Items) > pageSize {
-		result.Next = result.Items[pageSize-1].ID
-		result.Items = result.Items[:pageSize]
+	if len(result.Items) > limit {
+		result.Next = result.Items[limit-1].ID
+		result.Items = result.Items[:limit]
 	}
 	reply(w, http.StatusOK, result)
 }
@@ -723,10 +811,12 @@ func (s server) caseDetail(w http.ResponseWriter, r *http.Request, p session) {
 var errRevision = errors.New("case revision changed")
 var errDispositionHeld = errors.New("case disposition is held")
 
+var errBoardDisposition = errors.New("resolved case requires disposition review")
+
 func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 	var input struct {
 		Status   string         `json:"status"`
-		Note     string         `json:"note"`
+		Note     *string        `json:"note"`
 		Revision int            `json:"revision"`
 		Closure  *closureFields `json:"closure_report,omitempty"`
 	}
@@ -739,8 +829,10 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 		problem(w, http.StatusBadRequest, "Invalid case status.")
 		return
 	}
-	if input.Revision < 1 || input.Revision >= 2147483647 || len([]rune(input.Note)) > 4000 || strings.ContainsRune(input.Note, 0) ||
-		((input.Status == "confirmed" || input.Status == "benign") && strings.TrimSpace(input.Note) == "") {
+	resolved := input.Status == "confirmed" || input.Status == "benign"
+	if input.Revision < 1 || input.Revision >= 2147483647 ||
+		(input.Note != nil && (utf8.RuneCountInString(*input.Note) > 4000 || strings.ContainsRune(*input.Note, 0))) ||
+		(resolved && (input.Note == nil || strings.TrimSpace(*input.Note) == "")) {
 		problem(w, http.StatusBadRequest, "A valid revision and disposition note are required.")
 		return
 	}
@@ -776,12 +868,22 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 		if held {
 			return errDispositionHeld
 		}
+		note := previousNote
+		if input.Note != nil {
+			note = *input.Note
+		} else if previous != "open" && previous != "investigating" {
+			return errBoardDisposition
+		}
+		if previous == input.Status && previousNote == note && input.Closure == nil {
+			item, err = scanCase(tx.QueryRow(ctx, caseSelect+" WHERE c.tenant = $1 AND c.id = $2", p.Tenant, id))
+			return err
+		}
 		_, err = tx.Exec(ctx, `UPDATE omnitrix.cases
 			SET status = $3, note = $4, revision = revision + 1, updated_at = clock_timestamp(),
 				resolved_at = CASE WHEN $3 IN ('confirmed','benign')
 					THEN CASE WHEN status IN ('confirmed','benign') THEN coalesce(resolved_at,updated_at) ELSE statement_timestamp() END
 					ELSE NULL END
-			WHERE tenant = $1 AND id = $2`, p.Tenant, id, input.Status, input.Note)
+			WHERE tenant = $1 AND id = $2`, p.Tenant, id, input.Status, note)
 		if err != nil {
 			return err
 		}
@@ -789,7 +891,7 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 		if err != nil {
 			return err
 		}
-		if err := saveDispositionActivity(ctx, tx, p, id, previousNote, input.Note, previousAt); err != nil {
+		if err := saveDispositionActivity(ctx, tx, p, id, previousNote, note, previousAt); err != nil {
 			return err
 		}
 		if input.Closure != nil {
@@ -801,6 +903,10 @@ func (s server) updateCase(w http.ResponseWriter, r *http.Request, p session) {
 			"previous_status": previous, "status": item.Status, "revision": item.Revision,
 		})
 	})
+	if errors.Is(err, errBoardDisposition) {
+		problem(w, http.StatusConflict, "Review the disposition to reopen a resolved case.")
+		return
+	}
 	if errors.Is(err, errDispositionHeld) {
 		problem(w, http.StatusConflict, "An active response holds this case disposition.")
 		return

@@ -10,7 +10,11 @@ export async function testClearLayout(page) {
   for(const [width,height,theme] of [[1440,900,"light"],[1150,790,"dark"],[760,390,"light"],[320,740,"dark"]]){
     await page.setViewportSize({width,height});
     await selectTheme(page,theme);
-    await page.keyboard.press("Control+k");
+    const trigger=page.locator(".quick-launch:visible");
+    assert.equal(await trigger.count(),1);
+    assert.equal(await trigger.evaluate(el=>Boolean(el.closest(".topbar"))),width>1100);
+    if(theme==="light") await trigger.click();
+    else await page.keyboard.press("Control+k");
     const search=page.getByLabel("Search tools");
     await search.fill("SOC 2");
     await page.locator(".tool-results button").filter({hasText:"Compliance"}).waitFor();

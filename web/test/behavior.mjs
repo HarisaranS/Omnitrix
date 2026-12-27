@@ -55,6 +55,7 @@ export async function testBehavior({page,url,tenant,otherTenant,secret,...creden
   const route = url+"/?tenant="+tenant+"&page=behavior";
   await page.goto(route);
   await page.getByRole("combobox",{name:"Entity type",exact:true}).selectOption("device");
+  await page.getByRole("region",{name:"Risk ranking"}).getByRole("button",{name:/demo-ueba-laptop/}).first().click();
   const detail = page.getByRole("article",{name:"Behavior assessment"});
   await detail.getByText("demo-ueba-laptop",{exact:true}).waitFor();
   await detail.getByRole("button",{name:"Risk factors",exact:true}).click();
@@ -76,6 +77,7 @@ export async function testBehavior({page,url,tenant,otherTenant,secret,...creden
   await page.goto(route);
   await page.getByLabel("Exact user or device ID").fill("demo-ueba@example.test");
   await page.locator(".risk-filters button[type=submit]").click();
+  await page.getByRole("region",{name:"Risk ranking"}).getByRole("button",{name:/demo-ueba@example\.test/}).first().click();
   await detail.getByText("demo-ueba@example.test",{exact:true}).waitFor();
   await detail.getByText("Investigate alert",{exact:false}).click();
   await page.getByRole("region",{name:"Behavior risk"}).getByText("Activity surge").waitFor();
@@ -83,6 +85,7 @@ export async function testBehavior({page,url,tenant,otherTenant,secret,...creden
   await page.getByText("Permanent case link").waitFor();
   await page.goto(route);
   await page.getByRole("combobox",{name:"Entity type",exact:true}).selectOption("user");
+  await page.getByRole("region",{name:"Risk ranking"}).getByRole("button",{name:/demo-ueba@example\.test/}).first().click();
   await detail.getByRole("button",{name:"Risk factors",exact:true}).click();
   await detail.locator(".entity-factor").filter({hasText:"Case history"}).getByRole("link",{name:"Case"}).waitFor();
   await detail.getByText("View linked case",{exact:false}).click();

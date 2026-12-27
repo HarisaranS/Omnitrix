@@ -28,7 +28,7 @@ export async function testAssets({ page, secret, url, tenant, otherTenant }) {
   await page.getByLabel("Hostname", { exact: true }).fill("finance-workstation");
   await page.getByLabel("IP address (optional)").fill("2001:db8::25");
   await page.getByLabel("Owner", { exact: true }).fill("Finance IT");
-  await page.getByLabel("Criticality").selectOption("high");
+  await page.getByRole("combobox",{name:"Criticality",exact:true}).selectOption("high");
   await page.getByRole("button", { name: "Save asset", exact: true }).click();
 
   const detail = page.getByRole("region", { name: "Asset details" });
@@ -50,13 +50,15 @@ export async function testAssets({ page, secret, url, tenant, otherTenant }) {
 
   await detail.getByRole("button", { name: "Edit asset", exact: true }).click();
   await detail.getByLabel("Owner", { exact: true }).fill("Endpoint Operations");
-  await detail.getByLabel("Criticality").selectOption("critical");
+  await detail.getByRole("combobox",{name:"Criticality",exact:true}).selectOption("critical");
   await detail.getByRole("button", { name: "Save asset", exact: true }).click();
   await detail.getByText("Endpoint Operations", { exact: true }).waitFor();
   assert.equal((await call(tenant, path, owner, "PATCH", {
     hostname: asset.hostname, owner: asset.owner, ip: asset.ip, criticality: asset.criticality, revision: 1,
   })).status, 409);
 
+  await detail.getByRole("button", { name: "Evidence", exact: true }).click();
+  await detail.getByRole("button", { name: "Add event link", exact: true }).click();
   await detail.getByLabel("Event ID", { exact: true }).fill(event);
   await detail.getByRole("button", { name: "Link event", exact: true }).click();
   assert.equal((await call(tenant, path + "/events/" + event, owner, "PUT")).status, 200);
@@ -82,10 +84,11 @@ export async function testAssets({ page, secret, url, tenant, otherTenant }) {
   }
 
   await detail.getByRole("button", { name: "Unlink event", exact: true }).click();
+  await detail.getByRole("button", { name: "Confirm unlink", exact: true }).click();
   await detail.getByText("No linked events on this page.", { exact: true }).waitFor();
   await page.getByLabel("Workspace", { exact: true }).selectOption(otherTenant);
   await page.getByRole("button", { name: "Assets", exact: true }).click();
-  await page.getByText("No assets on this page.", { exact: true }).waitFor();
+  await page.getByText("No managed assets.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "finance-workstation", exact: true }).count(), 0);
   const ownAsset = await call(otherTenant, "/assets", "foreign-only", "POST", {
     hostname: "finance-workstation", owner: "Other workspace owner", ip: "", criticality: "low",
@@ -99,6 +102,8 @@ export async function testAssets({ page, secret, url, tenant, otherTenant }) {
   const button = name => page.getByRole("button",{name,exact:true});
   await button("Vulnerabilities").click();
   await button("Add finding").click();
+  await page.waitForURL(url => url.searchParams.get("remediation") === "new");
+  assert.equal(await page.getByRole("region",{name:"Findings queue"}).count(),0);
   await page.getByLabel("Affected asset").selectOption(asset.id);
   assert.equal(await page.getByLabel("Remediation owner").inputValue(),"Endpoint Operations");
   await page.getByLabel("Finding title").fill("Outdated package");
@@ -120,11 +125,14 @@ export async function testAssets({ page, secret, url, tenant, otherTenant }) {
   assert.equal((await call(tenant,findingPath,owner,"PATCH",proposal)).status,400);
   for (const state of ["working","review","verified","open"]) {
     await button(state==="open"?"Reopen finding":"Update remediation").click();
+    await page.waitForURL(url => url.searchParams.get("remediation") === finding.id);
+    if (state==="working") await page.reload();
     await page.getByLabel("Remediation status").selectOption(state);
     await page.getByLabel("Remediation owner").fill("IT");
     await page.getByLabel("Progress or verification evidence").fill("Evidence for "+state);
     await button("Save update").click();
     await page.getByText("Evidence for "+state,{exact:true}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.has("remediation"),false);
   }
   assert.equal((await call(tenant,findingPath,owner,"PATCH",proposal)).status,409);
   assert.equal((await (await call(tenant,findingPath)).json()).history.length,5);
@@ -133,7 +141,21 @@ export async function testAssets({ page, secret, url, tenant, otherTenant }) {
   const row=page.locator(".finding-row").filter({hasText:"TEST-42"});
   await row.click();
   const pane=page.getByRole("region",{name:"Vulnerability workspace"});
-  await pane.getByRole("region",{name:"Remediation history"}).waitFor();
+  const history=pane.getByRole("region",{name:"Remediation history"});
+  const overview=pane.getByRole("region",{name:"Finding overview"});
+  await history.waitFor();
+  const stages=history.getByRole("list",{name:"Remediation pipeline"});
+  assert.deepEqual(await stages.getByRole("listitem").count(),4);
+  assert.match(await stages.locator("[aria-current=step]").innerText(),/^Open/);
+  const updates=history.getByRole("list",{name:"Updates, newest first"});
+  await updates.getByText("Verified → Open",{exact:true}).waitFor();
+  await updates.getByText("In progress → Awaiting verification",{exact:true}).waitFor();
+  await pane.getByRole("button",{name:"Overview",exact:true}).click();
+  await overview.waitFor();
+  assert.equal(await history.isVisible(),false);
+  await pane.getByRole("button",{name:"Remediation history",exact:true}).click();
+  await history.waitFor();
+  assert.equal(await overview.isVisible(),false);
   if(await pane.getByRole("button",{name:"Expand details"}).isVisible()){
     await button("Expand details").click();
     assert.equal(await row.isVisible(),false);

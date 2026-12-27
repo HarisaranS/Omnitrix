@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/HarisaranS/Omnitrix/internal/threatintel"
 	"github.com/jackc/pgx/v5"
@@ -102,18 +105,68 @@ func (s server) importIndicators(w http.ResponseWriter, r *http.Request, p sessi
 	reply(w, http.StatusOK, map[string]int{"imported": len(items), "withdrawn": withdrawn})
 }
 
+type indicatorCursor struct {
+	Seen              time.Time
+	Kind, Value, Feed string
+}
+
+func validIndicatorFeed(feed string) bool {
+	return len(feed) <= 128 && identifier.MatchString(strings.TrimPrefix(feed, threatintel.MISPFeedPrefix))
+}
+
+func validIndicatorKind(kind string) bool {
+	return kind == "domain" || kind == "ipv4" || kind == "ipv6" || kind == "sha256"
+}
+
 func (s server) listIndicators(w http.ResponseWriter, r *http.Request, p session) {
-	feed := r.URL.Query().Get("feed")
-	if feed != "" && !identifier.MatchString(strings.TrimPrefix(feed, threatintel.MISPFeedPrefix)) {
+	q := r.URL.Query()
+	feed, kind, state, term := q.Get("feed"), q.Get("kind"), q.Get("state"), strings.TrimSpace(q.Get("q"))
+	if feed != "" && !validIndicatorFeed(feed) {
 		problem(w, http.StatusBadRequest, "Enter a valid feed name.")
 		return
 	}
-	ctx := r.Context()
+	if (kind != "" && !validIndicatorKind(kind)) ||
+		(state != "" && state != "active" && state != "expired" && state != "withdrawn") ||
+		len(term) > 253 || !utf8.ValidString(term) || strings.ContainsRune(term, 0) {
+		problem(w, http.StatusBadRequest, "Invalid indicator filters.")
+		return
+	}
+	limit := iocListLimit
+	if q.Has("limit") {
+		var ok bool
+		limit, ok = requestPageSize(w, r)
+		if !ok {
+			return
+		}
+	}
+	var cursor indicatorCursor
+	var seen any
+	if token := q.Get("after"); token != "" {
+		if len(token) > 1024 {
+			problem(w, http.StatusBadRequest, "Invalid indicator cursor.")
+			return
+		}
+		value, err := base64.RawURLEncoding.DecodeString(token)
+		if err != nil || json.Unmarshal(value, &cursor) != nil || cursor.Seen.IsZero() ||
+			!validIndicatorFeed(cursor.Feed) || cursor.Value == "" || threatintel.Canonical(cursor.Kind, cursor.Value) != cursor.Value {
+			problem(w, http.StatusBadRequest, "Invalid indicator cursor.")
+			return
+		}
+		seen = cursor.Seen
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
 	var items []indicatorRow
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT kind,value,feed,confidence,active,expires_at,first_seen,last_seen
 			FROM omnitrix.threat_indicators WHERE tenant=$1 AND ($2='' OR feed=$2)
-			ORDER BY last_seen DESC,kind,value,feed LIMIT $3`, p.Tenant, feed, iocListLimit+1)
+			AND ($4='' OR kind=$4) AND ($5='' OR strpos(value,lower($5))>0)
+			AND ($6='' OR ($6='active' AND active AND expires_at>statement_timestamp())
+			 OR ($6='expired' AND active AND expires_at<=statement_timestamp()) OR ($6='withdrawn' AND NOT active))
+			AND ($7::timestamptz IS NULL OR (last_seen <= $7 AND
+			 (last_seen < $7 OR (kind,value,feed)>($8::text,$9::text,$10::text))))
+			ORDER BY last_seen DESC,kind,value,feed LIMIT $3`, p.Tenant, feed, limit+1, kind, term, state,
+			seen, cursor.Kind, cursor.Value, cursor.Feed)
 		if err != nil {
 			return err
 		}
@@ -129,10 +182,70 @@ func (s server) listIndicators(w http.ResponseWriter, r *http.Request, p session
 		dbError(w, err)
 		return
 	}
+	result := struct {
+		page[indicatorRow]
+		Limited bool `json:"limited"`
+	}{page: page[indicatorRow]{Items: items[:min(len(items), limit)]}, Limited: len(items) > limit}
+	if result.Limited {
+		last := result.Items[len(result.Items)-1]
+		raw, err := json.Marshal(indicatorCursor{last.LastSeen, last.Kind, last.Value, last.Feed})
+		if err != nil {
+			dbError(w, err)
+			return
+		}
+		result.Next = base64.RawURLEncoding.EncodeToString(raw)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	reply(w, http.StatusOK, result)
+}
+
+type indicatorEvidence struct {
+	EventID  string    `json:"event_id"`
+	SourceID string    `json:"source_event_id"`
+	Source   string    `json:"source"`
+	Matched  time.Time `json:"matched_at"`
+	Fields   []string  `json:"fields"`
+	Alert    *string   `json:"alert_id,omitempty"`
+	Case     *string   `json:"case_id,omitempty"`
+}
+
+func (s server) indicatorMatches(w http.ResponseWriter, r *http.Request, p session) {
+	q := r.URL.Query()
+	kind, value, feed := q.Get("kind"), q.Get("value"), q.Get("feed")
+	if len(value) > 253 || value == "" || threatintel.Canonical(kind, value) != value || !validIndicatorFeed(feed) {
+		problem(w, http.StatusBadRequest, "Enter a valid indicator and feed.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	const limit = 20
+	items := []indicatorEvidence{}
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `WITH recent AS MATERIALIZED (
+ SELECT tenant,event_id,matched_at,fields FROM omnitrix.event_ioc_matches
+ WHERE tenant=$1 AND kind=$2 AND value=$3 AND feed=$4 ORDER BY matched_at DESC,event_id DESC LIMIT $5
+ )
+ SELECT m.event_id::text,e.source_event_id,e.source,m.matched_at,m.fields,a.id::text,
+ CASE WHEN $8 THEN coalesce(c.id,a.triage_case_id)::text END
+ FROM recent m JOIN omnitrix.events e ON (e.tenant,e.id)=(m.tenant,m.event_id)
+ LEFT JOIN omnitrix.alerts a ON $6 AND (a.tenant,a.event_id)=(m.tenant,m.event_id) AND a.rule_id=$7 AND a.rule_version=1
+ LEFT JOIN omnitrix.cases c ON $8 AND (c.tenant,c.alert_id)=(a.tenant,a.id)
+ ORDER BY m.matched_at DESC,m.event_id DESC`, p.Tenant, kind, value, feed, limit+1, p.permits(alertsRead), iocRuleID, p.permits(casesRead))
+		if err != nil {
+			return err
+		}
+		items, err = pgx.CollectRows(rows, pgx.RowToStructByPos[indicatorEvidence])
+		return err
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	reply(w, http.StatusOK, struct {
-		Items   []indicatorRow `json:"items"`
-		Limited bool           `json:"limited"`
-	}{items[:min(len(items), iocListLimit)], len(items) > iocListLimit})
+		Items   []indicatorEvidence `json:"items"`
+		Limited bool                `json:"limited"`
+	}{items[:min(len(items), limit)], len(items) > limit})
 }
 
 type iocCandidate struct {

@@ -120,6 +120,11 @@ export async function testCaseTasks({ page, api, url, tenant, otherTenant, caseI
   await page.getByText("Closure reports", { exact: true }).click();
   const history = page.getByRole("region", { name: "Case closure reports", exact: true });
   await history.getByText(fields.findings, { exact: true }).waitFor();
+  const closed = await (await api(casePath)).json();
+  const noChange = await api(casePath, { status: closed.status, note: closed.note, revision: closed.revision },
+    "browser-analyst", tenant, "PATCH");
+  assert.equal(noChange.status, 200);
+  assert.equal((await noChange.json()).revision, closed.revision);
   const links = history.getByRole("list", { name: "Closure evidence", exact: true });
   await links.getByRole("link", { name: "reopened-live-identity-start", exact: true }).waitFor();
   await links.getByRole("link", { name: "reopened-live-identity-trigger", exact: true }).waitFor();

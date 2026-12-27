@@ -45,7 +45,7 @@ func scanSchedule(row pgx.Row) (reportSchedule, error) {
 func (s server) complianceSchedules(w http.ResponseWriter, r *http.Request, p session) {
 	items := []reportSchedule{}
 	ctx := r.Context()
-	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, "SELECT "+scheduleFields+" FROM omnitrix.compliance_schedules WHERE tenant=$1 ORDER BY lower(name),id", p.Tenant)
 		if err != nil {
 			return err
@@ -158,7 +158,7 @@ func (s server) saveComplianceSchedule(w http.ResponseWriter, r *http.Request, p
 func (s server) complianceRunHistory(w http.ResponseWriter, r *http.Request, p session) {
 	items := []scheduledReportRun{}
 	ctx, id := r.Context(), r.PathValue("id")
-	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var found bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM omnitrix.compliance_schedules WHERE tenant=$1 AND id=$2)", p.Tenant, id).Scan(&found); err != nil {
 			return err

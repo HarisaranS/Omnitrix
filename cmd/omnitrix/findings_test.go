@@ -56,6 +56,7 @@ func TestFindingQueue(t *testing.T) {
 	create(p.Tenant, "TOP", 409)
 	type result struct {
 		Items []struct {
+			ID        string
 			Risk      int
 			Reference string
 		}
@@ -76,8 +77,53 @@ func TestFindingQueue(t *testing.T) {
 	if len(first.Items) != 25 || first.Total != 31 || first.Items[0].Risk != 100 || first.Next == "" || first.Urgent != 1 || first.Overdue != 1 {
 		t.Fatal(first)
 	}
-	if second := read("after=" + first.Next); len(second.Items) != 6 || second.Next != "" {
+	second := read("after=" + first.Next)
+	if len(second.Items) != 6 || second.Next != "" {
 		t.Fatal(second)
+	}
+	seen := map[string]bool{}
+	for _, item := range append(first.Items, second.Items...) {
+		if item.ID == "" || seen[item.ID] {
+			t.Fatalf("duplicate or missing finding ID on paginated results: %q", item.ID)
+		}
+		seen[item.ID] = true
+	}
+	first20 := read("limit=20")
+	second20 := read("limit=20&after=" + first20.Next)
+	if len(first20.Items) != 20 || first20.Next == "" || len(second20.Items) != 11 || second20.Next != "" {
+		t.Fatalf("unexpected 20-finding pages: %d, %d", len(first20.Items), len(second20.Items))
+	}
+	order := append(first.Items, second.Items...)
+	for i, item := range append(first20.Items, second20.Items...) {
+		if item.ID != order[i].ID {
+			t.Fatalf("page size changed risk ordering at offset %d", i)
+		}
+	}
+	if first20.Total != 31 || second20.Total != 31 || second20.Urgent != 1 || second20.Overdue != 1 {
+		t.Fatal("queue totals must reflect all matching findings")
+	}
+	if filtered := read("limit=20&q=Minor"); len(filtered.Items) != 20 || filtered.Total != 30 {
+		t.Fatal("findings filter must apply before the page limit")
+	}
+	w := httptest.NewRecorder()
+	s.findings(w, httptest.NewRequest("GET", "/?limit=51", nil), p)
+	if w.Code != 400 {
+		t.Fatalf("invalid page size returned HTTP %d", w.Code)
+	}
+	for _, view := range []string{"", "summary"} {
+		req := httptest.NewRequest("GET", "/?view="+view, nil)
+		req.SetPathValue("id", first.Items[0].ID)
+		w := httptest.NewRecorder()
+		s.findings(w, req, p)
+		var body map[string]json.RawMessage
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil || (body["history"] != nil) != (view == "") {
+			t.Fatalf("unexpected finding projection %q: HTTP %d %s", view, w.Code, w.Body)
+		}
+		w = httptest.NewRecorder()
+		s.findings(w, req, session{Tenant: p.Tenant + "other", Subject: p.Subject})
+		if w.Code != 404 {
+			t.Fatalf("finding projection crossed tenant boundary: HTTP %d", w.Code)
+		}
 	}
 	if b := read("state=overdue&q=ops"); b.Total != 1 || b.Items[0].Reference != "Top" {
 		t.Fatal(b)

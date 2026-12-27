@@ -99,6 +99,10 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   assert.equal((await managedAlerts(rule.id)).length, 0);
   await page.getByRole("button", { name: "Run historical dry run", exact: true }).click();
   await page.getByText(/8 matches in \d+ events? before suppression/).waitFor();
+  const summary = await call(owner, path + "?view=summary");
+  assert.equal(summary.status, 200);
+  const tested = (await summary.json()).items.find(item => item.id === rule.id);
+  assert(tested.tested_at && !tested.last_dry_run);
   const samples = page.getByRole("list", { name: "Dry-run evidence", exact: true }).getByRole("link");
   const firstPage = await samples.allTextContents();
   assert.equal(firstPage.length, 5);
@@ -124,6 +128,7 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await reviewer.getByRole("button", { name: title + " · v1 draft", exact: true }).click();
   await reviewer.getByText(/8 matches in \d+ events? before suppression/).waitFor();
   await reviewer.getByRole("button", { name: "Approve and publish", exact: true }).click();
+  await reviewer.getByRole("button", { name: /^All rules ·/ }).click();
   await reviewer.getByRole("button", { name: title + " · v1 published", exact: true }).waitFor();
 
   await coverage(tenant, [1]);
@@ -210,7 +215,29 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await button(page,"Triggers").click();
   await button(page,"Remove trigger").click();
   await page.getByText("No automatic triggers enabled.").waitFor();
-  console.log("Automation passed: case trigger, skipped condition, separate approval, execution, rollback, isolation and removal");
+  await button(page,"Playbooks").click();
+  await page.getByRole("searchbox",{name:"Search playbooks"}).fill("missing playbook");
+  await page.getByText("No matching playbooks.").waitFor();
+  await page.getByRole("searchbox",{name:"Search playbooks"}).fill("Cloud escalation");
+  await button(page.getByRole("article").filter({hasText:"Cloud escalation"}),"Test on case").click();
+  await page.getByLabel("Target case").selectOption(run.case_id);
+  const responsePane=page.getByRole("region",{name:"Response preview"});
+  await button(responsePane,"Dry run").click();
+  await responsePane.getByText(/Condition matched/).waitFor();
+  await responsePane.getByLabel("Response reason").fill("Review this manual response before acting.");
+  await button(responsePane,"Request approval").click();
+  await responsePane.getByText("Cloud escalation · Pending approval").waitFor();
+  await button(reviewer,"Approvals").click();
+  await button(record,"Reject").click();
+  await reviewer.getByRole("status").filter({hasText:"Rejected"}).waitFor();
+  await button(reviewer,"Execution history").click();
+  await reviewer.getByLabel("Run status").selectOption("rejected");
+  await record.getByText(/Cloud escalation · Rejected/).waitFor();
+  await record.getByText("Step outcome").click();
+  await record.getByRole("list",{name:"Playbook step preview"}).waitFor();
+  assert.equal((await (await call(owner,casePath)).json()).priority_review,false);
+  assert.deepEqual((await (await call(owner,otherTenant+"/automation?state=rejected")).json()).items,[]);
+  console.log("Automation passed: authoring, trigger setup and removal, manual dry run, independent approval, execution, rejection, rollback, filtered history and workspace isolation");
 
   await page.getByRole("button", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: title + " · v1 published", exact: true }).click();
@@ -242,6 +269,20 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   assert.equal(versions.status, 200);
   assert.deepEqual((await versions.json()).items.map((item) => [item.version, item.state, item.definition.enabled]),
     [[2, "published", false], [1, "superseded", true]]);
+  const ruleDetails = reviewer.getByRole("region", { name: "Rule details", exact: true });
+  await ruleDetails.getByRole("combobox", { name: "Version", exact: true }).selectOption("1");
+  await ruleDetails.locator(".rule-version-card[aria-label='Version 1 · superseded']").waitFor();
+  await ruleDetails.getByRole("combobox", { name: "Version", exact: true }).selectOption("2");
+  await ruleDetails.locator(".rule-version-card[aria-label='Version 2 · published']").waitFor();
+  const proposed = await call(owner, history, { ...rule.definition, title: title + " revision" });
+  assert.equal(proposed.status, 201);
+  await reviewer.getByRole("button", { name: "Refresh rules", exact: true }).click();
+  await reviewer.getByRole("button", { name: title + " revision · v3 draft", exact: true }).waitFor();
+  await ruleDetails.getByRole("combobox", { name: "Version", exact: true }).selectOption("3");
+  assert(await ruleDetails.getByRole("button", { name: "Approve and publish", exact: true }).isDisabled());
+  await ruleDetails.getByRole("button", { name: "Reject draft", exact: true }).click();
+  await reviewer.getByRole("button", { name: title + " revision · v3 rejected", exact: true }).waitFor();
+  assert.equal((await (await call(owner, path)).json()).published[rule.id].version, 2);
   await page.getByLabel("Workspace",{exact:true}).selectOption(otherTenant);
   await page.getByRole("button", { name: "Rules", exact: true }).click();
   await page.getByText("No tenant rules yet.").waitFor();

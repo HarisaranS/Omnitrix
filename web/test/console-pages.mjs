@@ -91,7 +91,7 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
               fonts: (await document.fonts.load('500 14px "Airy Inter"')).length,
             };
           });
-          assert.deepEqual(palette, { canvas: "rgb(243, 245, 250)", rail: "rgb(255, 255, 255)", fonts: 1 });
+          assert.deepEqual(palette, { canvas: "rgb(243, 245, 250)", rail: width >= 981 ? "rgb(25, 33, 60)" : "rgb(255, 255, 255)", fonts: 1 });
         }
         if (process.env.OMNITRIX_SCREEN_DIR) {
           await page.screenshot({path: process.env.OMNITRIX_SCREEN_DIR + "/" + width + label + ".png"});
@@ -113,13 +113,13 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
     assert.deepEqual(failures, []);
 
     const failureMessage = "Workspace case data temporarily unavailable.";
-    await page.route(origin + "/api/v1/tenants/" + tenant + "/cases", (route) =>
+    await page.route(url => url.origin === origin && url.pathname === "/api/v1/tenants/" + tenant + "/cases", (route) =>
       route.fulfill({ status: 503, json: { error: failureMessage } }), { times: 1 });
     await nav.getByRole("button", { name: "Cases", exact: true }).click();
     const queueError = page.getByRole("alert").filter({ hasText: failureMessage });
     await queueError.waitFor();
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await page.getByRole("region", { name: "Case queue", exact: true }).waitFor();
+    await page.getByRole("region", { name: "Case board", exact: true }).waitFor();
     assert.equal(await queueError.count(), 0);
     assert.deepEqual(failures, ["503 /api/v1/tenants/" + tenant + "/cases"]);
 

@@ -224,3 +224,141 @@ func TestContinuousDeviceInventory(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 }
+
+func TestAssetInventorySearch(t *testing.T) {
+	dsn := os.Getenv("OMNITRIX_TEST_DATABASE")
+	if dsn == "" {
+		t.Skip("requires migrated PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := server{db: store{pool}}
+	tenant := fmt.Sprintf("asset-search-%d", time.Now().UnixNano())
+	for _, workspace := range []string{tenant, tenant + "-other"} {
+		err := s.db.transaction(ctx, workspace, func(tx pgx.Tx) error {
+			owner := "Finance % IT"
+			if workspace != tenant {
+				owner = "Foreign owner"
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO omnitrix.assets(tenant,id,hostname,ip,owner_name,criticality)
+				SELECT $1,('00000000-0000-4000-8000-'||lpad(to_hex(n),12,'0'))::uuid,
+				'host-'||n,NULL,'Operations','low' FROM generate_series(1,$2::int) n
+				UNION ALL SELECT $1,'ffffffff-ffff-4fff-8fff-ffffffffffff'::uuid,'Vault',
+				'2001:db8::25'::inet,$3,'critical'`, workspace, pageSize+1, owner)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	searchPage := func(path string, want int) page[assetRow] {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, "GET", path, nil)
+		res := httptest.NewRecorder()
+		s.listAssets(res, req, session{Tenant: tenant})
+		if res.Code != want {
+			t.Fatal(res.Code, res.Body)
+		}
+		var result page[assetRow]
+		if want == 200 {
+			if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return result
+	}
+	search := func(path string, want int) []assetRow { return searchPage(path, want).Items }
+	if items := search("/assets", 200); len(items) != pageSize || items[len(items)-1].Hostname == "Vault" {
+		t.Fatal("fixture did not place the target beyond the first page")
+	}
+	for _, path := range []string{"/assets?q=FINANCE+%25&criticality=critical", "/assets?q=2001:0db8:0:0:0:0:0:25"} {
+		if items := search(path, 200); len(items) != 1 || items[0].Hostname != "Vault" {
+			t.Fatalf("wrong search results: %+v", items)
+		}
+	}
+	if len(search("/assets?q=Foreign", 200)) != 0 {
+		t.Fatal("cross-workspace result")
+	}
+	seenAssets := make(map[string]bool)
+	afterAsset := ""
+	for _, size := range []int{20, 20, 11} {
+		result := searchPage("/assets?limit=20&criticality=low&after="+afterAsset, 200)
+		if len(result.Items) != size || (result.Next != "") != (size == 20) {
+			t.Fatalf("unexpected asset page size or cursor: %d, %q", len(result.Items), result.Next)
+		}
+		for _, item := range result.Items {
+			if seenAssets[item.ID] || item.Criticality != "low" {
+				t.Fatalf("unexpected filtered asset: %+v", item)
+			}
+			seenAssets[item.ID] = true
+		}
+		afterAsset = result.Next
+	}
+	search("/assets?limit=51", 400)
+	search("/assets?criticality=bogus", 400)
+	search("/assets?q=%00", 400)
+	for _, view := range []string{"overview", "device", "evidence"} {
+		req := httptest.NewRequestWithContext(ctx, "GET", "/assets/target?view="+view, nil)
+		req.SetPathValue("id", "ffffffff-ffff-4fff-8fff-ffffffffffff")
+		res := httptest.NewRecorder()
+		s.assetDetail(res, req, session{Tenant: tenant})
+		var result map[string]json.RawMessage
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &result) != nil || result["asset"] == nil {
+			t.Fatalf("bad asset projection %s: HTTP %d %s", view, res.Code, res.Body)
+		}
+		if (result["evidence"] != nil) != (view == "evidence") {
+			t.Fatalf("unexpected evidence projection for view %s", view)
+		}
+		req.SetPathValue("id", "ffffffff-ffff-4fff-8fff-fffffffffff0")
+		res = httptest.NewRecorder()
+		s.assetDetail(res, req, session{Tenant: tenant})
+		if res.Code != 404 {
+			t.Fatalf("expected missing asset, got %d", res.Code)
+		}
+	}
+
+	const eventID = "00000000-0000-4000-8000-000000000001"
+	const assetID = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+	// Retain an identical event ID in each tenant with different evidence.
+	for _, workspace := range []string{tenant, tenant + "-other"} {
+		err := s.db.transaction(ctx, workspace, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO omnitrix.events(tenant,id,source,source_event_id,normalized)
+				VALUES ($1,$2,'search-fixture','event','{"class_uid":3002}')`, workspace, eventID)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, method := range []string{"PUT", "PUT", "DELETE", "DELETE"} {
+		req := httptest.NewRequestWithContext(ctx, method, "/", nil)
+		req.SetPathValue("id", assetID)
+		req.SetPathValue("event", eventID)
+		res := httptest.NewRecorder()
+		s.changeAssetEvidence(res, req, session{Tenant: tenant, Subject: "analyst"})
+		if res.Code != 200 {
+			t.Fatalf("%s asset link: %d %s", method, res.Code, res.Body)
+		}
+	}
+	err = s.db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+		var linked, unlinked int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='asset.event_linked'),
+			count(*) FILTER (WHERE action='asset.event_unlinked') FROM omnitrix.audit WHERE tenant=$1 AND resource=$2`,
+			tenant, assetID).Scan(&linked, &unlinked); err != nil {
+			return err
+		}
+		if linked != 1 || unlinked != 1 {
+			return fmt.Errorf("unexpected audit counts: %d linked, %d unlinked", linked, unlinked)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+}

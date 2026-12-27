@@ -111,7 +111,9 @@ if (args[0] === "sts") {
     const token = await page.getByRole("textbox", { name: "Collector token", exact: true }).inputValue();
     await writeFile(tokenFile, token + "\n", { mode: 0o600 });
     await page.getByRole("button", { name: "Hide token", exact: true }).click();
+    await page.getByRole("button",{name:"Source inventory",exact:true}).click();
     const connector = page.getByRole("list", { name: "Workspace connectors" }).getByRole("listitem").filter({ hasText: "aws-cloudtrail" });
+    await connector.getByRole("button",{name:/^aws-cloudtrail/}).click();
     await connector.getByText("Waiting for first event", { exact: true }).waitFor();
 
     // A benign first event should verify intake without hiding later detection.
@@ -154,6 +156,7 @@ if (args[0] === "sts") {
     assert.equal(deniedWrite.status, 401);
 
     await page.getByRole("button", { name: "Events", exact: true }).click();
+    await page.getByRole("button", { name: "Show query", exact: true }).click();
     await page.getByLabel("Actor or message").fill("ConsoleLogin");
     await page.getByRole("button", { name: "Search last 24 hours" }).click();
     const eventButton = page.getByRole("button", { name: /signin.amazonaws.com ConsoleLogin/ });
@@ -164,6 +167,8 @@ if (args[0] === "sts") {
     assert.equal(await page.getByText(/fixture-sensitive-field/).count(), 0);
     await page.getByRole("button", { name: "Setup", exact: true }).click();
     await page.getByRole("button", { name: "Continue to connectors", exact: true }).click();
+    await page.getByRole("button",{name:"Source inventory",exact:true}).click();
+    await connector.getByRole("button",{name:/^aws-cloudtrail/}).click();
     const retained = connector.getByRole("link", { name: "First retained event", exact: true });
     const retainedID = new URL(await retained.getAttribute("href"), url).searchParams.get("id");
     const retainedEvent = await fetch(url + "/api/v1/tenants/" + tenant + "/events/" + retainedID,

@@ -17,6 +17,8 @@ For an existing Stage 4 database, apply the migration as its administrator. Appl
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/004_response_playbooks.sql
 ```
 
+Apply pending migrations in order, including [migration 061](../db/061_automation_state_history.sql) for state-filtered Automation history. Run migration 061 outside a transaction because it builds the index concurrently.
+
 Assign response permissions to direct tenant analysts in their existing membership entries. Use distinct identity-provider subjects for the requester and reviewer.
 
 ```json
@@ -38,9 +40,11 @@ Assign response permissions to direct tenant analysts in their existing membersh
 }
 ```
 
-`response:request` permits previews and requests. `response:review` permits approval, rejection and manual rollback. A subject with both permissions still needs another reviewer for their own request. Response permissions are assigned to direct memberships. Case readers can inspect response history.
+`response:request` permits previews and requests. `response:review` permits approval, rejection and manual rollback. A subject with both permissions still needs another reviewer for their own request. Before execution, the server checks that the requester retains response access in the workspace. Case readers can inspect response history on the case.
 
 ## Workflow
+
+In **Automation**, use **Playbooks** to author a conditional workflow, **Triggers** to configure requests for new cases, and **Manual run** to preview a response on a selected case. **Approvals** shows open requests. **Execution history** supports status filtering and links to the case and step outcomes.
 
 1. Open **Response playbooks** on a case, select an action and duration, and run **Dry run**. The preview records an audit entry and binds the exact version, case revision and duration. The preview expires after 15 minutes.
 2. Enter a reason and select **Request approval**. The request expires after 15 minutes if no reviewer decides. If the case revision changes, create a new preview.

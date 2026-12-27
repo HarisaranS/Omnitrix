@@ -120,13 +120,17 @@ func (s server) listEventArchive(w http.ResponseWriter, r *http.Request, p sessi
 	if !ok {
 		return
 	}
+	limit, ok := requestPageSize(w, r)
+	if !ok {
+		return
+	}
 	ctx := r.Context()
 	result := page[archiveEntry]{Items: []archiveEntry{}}
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id::text,source,source_event_id,received_at,archived_at
 			FROM omnitrix.event_archive WHERE tenant=$1 AND ($2='' OR (received_at,id) <
 				(SELECT received_at,id FROM omnitrix.event_archive WHERE tenant=$1 AND id=nullif($2,'')::uuid))
-			ORDER BY received_at DESC,id DESC LIMIT $3`, p.Tenant, after, pageSize+1)
+			ORDER BY received_at DESC,id DESC LIMIT $3`, p.Tenant, after, limit+1)
 		if err != nil {
 			return err
 		}
@@ -134,9 +138,9 @@ func (s server) listEventArchive(w http.ResponseWriter, r *http.Request, p sessi
 		if err != nil {
 			return err
 		}
-		if len(result.Items) > pageSize {
-			result.Items = result.Items[:pageSize]
-			result.Next = result.Items[pageSize-1].ID
+		if len(result.Items) > limit {
+			result.Items = result.Items[:limit]
+			result.Next = result.Items[limit-1].ID
 		}
 		return auditRead(ctx, tx, p, "archive.list", "", map[string]int{"results": len(result.Items)})
 	})
@@ -184,6 +188,13 @@ func (s server) archivedEvent(w http.ResponseWriter, r *http.Request, p session,
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Query().Get("view") == "raw" {
+		reply(w, http.StatusOK, map[string]string{"raw": string(record.Raw)})
+		return
+	}
+	if r.URL.Query().Get("view") == "summary" {
+		record.Raw = nil
+	}
 	reply(w, http.StatusOK, struct {
 		archiveEntry
 		Event json.RawMessage `json:"event"`

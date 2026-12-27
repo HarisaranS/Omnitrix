@@ -29,18 +29,37 @@ func (s server) caseInbox(w http.ResponseWriter, r *http.Request, p session) {
 	if !ok {
 		return
 	}
+	limit, ok := requestPageSize(w, r)
+	if !ok {
+		return
+	}
+	params := r.URL.Query()
+	kind, state := params.Get("kind"), params.Get("state")
+	if !slices.Contains([]string{"", "assigned", "handoff", "sla_breached"}, kind) ||
+		!slices.Contains([]string{"", "unread"}, state) {
+		problem(w, http.StatusBadRequest, "Invalid notification filter.")
+		return
+	}
 	ctx := r.Context()
 	result := page[caseNotification]{Items: []caseNotification{}}
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		if err := bindNotificationSubject(ctx, tx, p.Subject); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT n.id::text,n.case_id::text,a.title,n.kind,n.created_at,n.read_at
-			FROM omnitrix.case_notifications n JOIN omnitrix.cases c ON (c.tenant,c.id)=(n.tenant,n.case_id)
-			JOIN omnitrix.alerts a ON (a.tenant,a.id)=(c.tenant,c.alert_id)
-			WHERE n.tenant=$1 AND n.recipient=$2 AND ($3='' OR (n.created_at,n.id)<(
+		// Bound the recipient page before joining case metadata.
+		rows, err := tx.Query(ctx, `WITH inbox_page AS (
+			SELECT tenant,id,case_id,kind,created_at,read_at
+			FROM omnitrix.case_notifications
+			WHERE tenant=$1 AND recipient=$2
+			AND ($5='' OR kind=$5) AND (NOT $6::boolean OR read_at IS NULL)
+			AND ($3='' OR (created_at,id)<(
 				SELECT created_at,id FROM omnitrix.case_notifications WHERE tenant=$1 AND recipient=$2 AND id=nullif($3,'')::uuid))
-			ORDER BY n.created_at DESC,n.id DESC LIMIT $4`, p.Tenant, p.Subject, after, pageSize+1)
+			ORDER BY created_at DESC,id DESC LIMIT $4
+		)
+		SELECT n.id::text,n.case_id::text,a.title,n.kind,n.created_at,n.read_at
+		FROM inbox_page n JOIN omnitrix.cases c ON (c.tenant,c.id)=(n.tenant,n.case_id)
+		JOIN omnitrix.alerts a ON (a.tenant,a.id)=(c.tenant,c.alert_id)
+		ORDER BY n.created_at DESC,n.id DESC`, p.Tenant, p.Subject, after, limit+1, kind, state == "unread")
 		if err != nil {
 			return err
 		}
@@ -55,9 +74,9 @@ func (s server) caseInbox(w http.ResponseWriter, r *http.Request, p session) {
 		dbError(w, err)
 		return
 	}
-	if len(result.Items) > pageSize {
-		result.Items = result.Items[:pageSize]
-		result.Next = result.Items[pageSize-1].ID
+	if len(result.Items) > limit {
+		result.Items = result.Items[:limit]
+		result.Next = result.Items[limit-1].ID
 	}
 	reply(w, http.StatusOK, result)
 }
@@ -205,4 +224,30 @@ func (s server) caseInboxUnread(w http.ResponseWriter, r *http.Request, p sessio
 		return
 	}
 	reply(w, http.StatusOK, map[string]bool{"unread": unread})
+}
+
+func (s server) caseInboxSummary(w http.ResponseWriter, r *http.Request, p session) {
+	ctx := r.Context()
+	var assigned, handoff, breached int64
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		if err := bindNotificationSubject(ctx, tx, p.Subject); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT
+			count(*) FILTER (WHERE kind='assigned'),
+			count(*) FILTER (WHERE kind='handoff'),
+			count(*) FILTER (WHERE kind='sla_breached')
+			FROM omnitrix.case_notifications
+			WHERE tenant=$1 AND recipient=$2 AND read_at IS NULL`, p.Tenant, p.Subject).Scan(&assigned, &handoff, &breached)
+	})
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, map[string]int64{
+		"total":        assigned + handoff + breached,
+		"assigned":     assigned,
+		"handoff":      handoff,
+		"sla_breached": breached,
+	})
 }

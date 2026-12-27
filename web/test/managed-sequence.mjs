@@ -70,6 +70,7 @@ export async function testManagedSequence({ page, reviewer, url, tenant, otherTe
   await page.getByRole("link", { name: "managed-history-1", exact: true }).waitFor();
   assert.equal((await api(tenant, version + "/decision", decision)).status, 409);
   await reviewer.getByRole("button", { name: "Rules", exact: true }).click();
+  await reviewer.getByRole("button", { name: "Refresh rules", exact: true }).click();
   await reviewer.getByRole("button", { name: title + " · v1 draft", exact: true }).click();
   await reviewer.getByRole("button", { name: "Approve and publish", exact: true }).click();
   await reviewer.getByRole("button", { name: title + " · v1 published", exact: true }).waitFor();

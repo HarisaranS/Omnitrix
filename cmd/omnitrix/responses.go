@@ -60,12 +60,13 @@ func responseEffect(name string) string {
 var (
 	errResponseState      = errors.New("response is unavailable for this case or decision")
 	errResponseSelfReview = errors.New("the requester cannot review their own response")
+	errResponseRequester  = errors.New("the requester no longer has response access in this workspace")
 )
 
 func responseError(w http.ResponseWriter, err error) {
 	var pgErr *pgconn.PgError
 	switch {
-	case errors.Is(err, errResponseSelfReview):
+	case errors.Is(err, errResponseSelfReview), errors.Is(err, errResponseRequester):
 		problem(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, errRevision):
 		problem(w, http.StatusConflict, "The case changed. Run a new preview.")
@@ -266,6 +267,9 @@ func (s server) decideResponse(w http.ResponseWriter, r *http.Request, p session
 			}
 			next, action = "rejected", "rejected"
 			if decision == "approve" {
+				if !s.config.access(run.Requester, p.Tenant, time.Now()).permits(responseRequest) {
+					return errResponseRequester
+				}
 				if revision != run.Revision || run.Version != responseVersion {
 					return errRevision
 				}

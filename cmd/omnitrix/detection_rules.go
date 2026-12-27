@@ -86,6 +86,7 @@ type detectionVersion struct {
 }
 
 const detectionFields = "rule_id::text, version, definition, state, author, created_at, tested_at, last_dry_run, reviewer, decided_at"
+const detectionSummaryFields = "rule_id::text, version, definition, state, author, created_at, tested_at, NULL::jsonb, reviewer, decided_at"
 
 func scanDetection(row pgx.Row, extra ...any) (detectionVersion, error) {
 	var v detectionVersion
@@ -124,7 +125,17 @@ func (s server) listDetections(w http.ResponseWriter, r *http.Request, p session
 		Items     []detectionVersion    `json:"items"`
 		Next      int                   `json:"next,omitempty"`
 	}{Items: []detectionVersion{}}
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	id := r.PathValue("id")
+	if !catalog && !uuidPattern.MatchString(id) {
+		problem(w, http.StatusNotFound, "Rule not found.")
+		return
+	}
+	fields := detectionFields
+	if !p.permits(eventsRead) || (catalog && r.URL.Query().Get("view") == "summary") {
+		fields = detectionSummaryFields
+	}
 	var before int
 	if raw := r.URL.Query().Get("before"); raw != "" {
 		parsed, err := strconv.ParseInt(raw, 10, 32)
@@ -134,12 +145,12 @@ func (s server) listDetections(w http.ResponseWriter, r *http.Request, p session
 		}
 		before = int(parsed)
 	}
-	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var rows pgx.Rows
 		var err error
 		if catalog {
 			result.Published = make(map[string]deployment)
-			rows, err = tx.Query(ctx, `SELECT `+detectionFields+`, deployed_version, deployed_enabled
+			rows, err = tx.Query(ctx, `SELECT `+fields+`, deployed_version, deployed_enabled
 				FROM (SELECT latest.*, deployed.version deployed_version, (deployed.definition->>'enabled')::boolean deployed_enabled FROM omnitrix.detection_versions AS roots CROSS JOIN LATERAL (
 					SELECT * FROM omnitrix.detection_versions history
 					WHERE history.tenant=$1 AND history.rule_id=roots.rule_id
@@ -148,9 +159,9 @@ func (s server) listDetections(w http.ResponseWriter, r *http.Request, p session
  LEFT JOIN omnitrix.detection_versions deployed ON deployed.tenant=roots.tenant AND deployed.rule_id=roots.rule_id AND deployed.state='published'
 				WHERE roots.tenant=$1 AND roots.version=1) AS catalog ORDER BY rule_id`, p.Tenant)
 		} else {
-			rows, err = tx.Query(ctx, `SELECT `+detectionFields+` FROM omnitrix.detection_versions
+			rows, err = tx.Query(ctx, `SELECT `+fields+` FROM omnitrix.detection_versions
 				WHERE tenant=$1 AND rule_id=$2 AND ($3=0 OR version<$3)
-				ORDER BY version DESC LIMIT $4`, p.Tenant, r.PathValue("id"), before, detectionHistorySize+1)
+				ORDER BY version DESC LIMIT $4`, p.Tenant, id, before, detectionHistorySize+1)
 		}
 		if err != nil {
 			return err
@@ -170,9 +181,6 @@ func (s server) listDetections(w http.ResponseWriter, r *http.Request, p session
 			if version != nil && enabled != nil {
 				result.Published[v.ID] = deployment{*version, *enabled}
 			}
-			if !p.permits(eventsRead) {
-				v.LastDryRun = nil
-			}
 			result.Items = append(result.Items, v)
 		}
 		return rows.Err()
@@ -185,6 +193,7 @@ func (s server) listDetections(w http.ResponseWriter, r *http.Request, p session
 		result.Items = result.Items[:detectionHistorySize]
 		result.Next = result.Items[detectionHistorySize-1].Version
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	reply(w, http.StatusOK, result)
 }
 
@@ -207,6 +216,10 @@ func (s server) createDetection(w http.ResponseWriter, r *http.Request, p sessio
 		return
 	}
 	ctx, id := r.Context(), r.PathValue("id")
+	if id != "" && !uuidPattern.MatchString(id) {
+		problem(w, http.StatusNotFound, "Rule not found.")
+		return
+	}
 	var created detectionVersion
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		if err := lockDetectionWrites(ctx, tx, p.Tenant); err != nil {
@@ -254,6 +267,10 @@ func (s server) createDetection(w http.ResponseWriter, r *http.Request, p sessio
 }
 
 func detectionVersionNumber(w http.ResponseWriter, r *http.Request) (int, bool) {
+	if !uuidPattern.MatchString(r.PathValue("id")) {
+		problem(w, http.StatusNotFound, "Rule not found.")
+		return 0, false
+	}
 	version, err := strconv.ParseInt(r.PathValue("version"), 10, 32)
 	if err != nil || version < 1 {
 		problem(w, http.StatusNotFound, "Version not found.")
@@ -349,10 +366,12 @@ func (s server) dryRunDetection(w http.ResponseWriter, r *http.Request, p sessio
 		problem(w, http.StatusBadRequest, "Choose a lookback of 1 to 168 hours.")
 		return
 	}
-	ctx, id := r.Context(), r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	id := r.PathValue("id")
 	result := dryRunResult{Examples: []dryRunEvent{}}
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		item, err := scanDetection(tx.QueryRow(ctx, `SELECT `+detectionFields+`
+		item, err := scanDetection(tx.QueryRow(ctx, `SELECT `+detectionSummaryFields+`
 			FROM omnitrix.detection_versions WHERE tenant=$1 AND rule_id=$2 AND version=$3`, p.Tenant, id, version))
 		if err != nil {
 			return err
@@ -430,6 +449,7 @@ func (s server) dryRunDetection(w http.ResponseWriter, r *http.Request, p sessio
 		detectionError(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	reply(w, http.StatusOK, result)
 }
 

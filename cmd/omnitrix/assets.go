@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -38,12 +39,37 @@ func (s server) listAssets(w http.ResponseWriter, r *http.Request, p session) {
 	if !ok {
 		return
 	}
-	result := page[assetRow]{}
+	limit, ok := requestPageSize(w, r)
+	if !ok {
+		return
+	}
+	term, ok := queueSearch(w, r)
+	if !ok {
+		return
+	}
+	level := r.URL.Query().Get("criticality")
+	if !slices.Contains([]string{"", "critical", "high", "medium", "low"}, level) {
+		problem(w, http.StatusBadRequest, "Invalid asset criticality.")
+		return
+	}
+	var ip any
+	if addr, err := netip.ParseAddr(term); err == nil && addr.Zone() == "" {
+		ip = addr.String()
+	}
+	result := page[assetRow]{Items: []assetRow{}}
 	ctx := r.Context()
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if term != "" {
+			if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='5s'"); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.Query(ctx, `SELECT `+assetFields+` FROM omnitrix.assets
 			WHERE tenant=$1 AND (nullif($2,'') IS NULL OR id>nullif($2,'')::uuid)
-			ORDER BY id LIMIT $3`, p.Tenant, after, pageSize+1)
+			AND ($4='' OR criticality=$4)
+			AND ($5='' OR strpos(lower(hostname),lower($5))>0
+				OR strpos(lower(owner_name),lower($5))>0 OR ip=$6::inet)
+			ORDER BY id LIMIT $3`, p.Tenant, after, limit+1, level, term, ip)
 		if err != nil {
 			return err
 		}
@@ -56,9 +82,9 @@ func (s server) listAssets(w http.ResponseWriter, r *http.Request, p session) {
 		dbError(w, err)
 		return
 	}
-	if len(result.Items) > pageSize {
-		result.Items = result.Items[:pageSize]
-		result.Next = result.Items[pageSize-1].ID
+	if len(result.Items) > limit {
+		result.Items = result.Items[:limit]
+		result.Next = result.Items[limit-1].ID
 	}
 	reply(w, http.StatusOK, result)
 }
@@ -214,10 +240,15 @@ func (s server) assetDetail(w http.ResponseWriter, r *http.Request, p session) {
 	if !ok {
 		return
 	}
+	view := r.URL.Query().Get("view")
+	if !slices.Contains([]string{"", "overview", "device", "evidence"}, view) {
+		problem(w, http.StatusBadRequest, "Invalid asset detail view.")
+		return
+	}
 	result := struct {
-		Device   *discoveredHost     `json:"device,omitempty"`
-		Asset    assetRow            `json:"asset"`
-		Evidence page[assetEvidence] `json:"evidence"`
+		Device   *discoveredHost      `json:"device,omitempty"`
+		Asset    assetRow             `json:"asset"`
+		Evidence *page[assetEvidence] `json:"evidence,omitempty"`
 	}{}
 	ctx, id := r.Context(), r.PathValue("id")
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
@@ -226,10 +257,19 @@ func (s server) assetDetail(w http.ResponseWriter, r *http.Request, p session) {
 		if err != nil {
 			return err
 		}
-		result.Device, err = managedDevice(r, tx, p, id)
-		if err != nil {
+		if view == "overview" {
+			return nil
+		}
+		if view == "" || view == "device" {
+			result.Device, err = managedDevice(r, tx, p, id)
+			if err != nil || view == "device" {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='5s'"); err != nil {
 			return err
 		}
+		result.Evidence = &page[assetEvidence]{Items: []assetEvidence{}}
 		rows, err := tx.Query(ctx, `WITH links AS (
 			SELECT tenant,event_id FROM omnitrix.asset_events WHERE tenant=$1 AND asset_id=$2
 			AND (nullif($3,'') IS NULL OR event_id>nullif($3,'')::uuid) ORDER BY event_id LIMIT $4
@@ -255,7 +295,7 @@ func (s server) assetDetail(w http.ResponseWriter, r *http.Request, p session) {
 		dbError(w, err)
 		return
 	}
-	if len(result.Evidence.Items) > pageSize {
+	if result.Evidence != nil && len(result.Evidence.Items) > pageSize {
 		result.Evidence.Items = result.Evidence.Items[:pageSize]
 		result.Evidence.Next = result.Evidence.Items[pageSize-1].ID
 	}
@@ -272,16 +312,28 @@ func (s server) changeAssetEvidence(w http.ResponseWriter, r *http.Request, p se
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		action := "asset.event_unlinked"
 		if r.Method == http.MethodPut {
-			var found string
-			if err := tx.QueryRow(ctx, `SELECT e.id::text FROM omnitrix.assets a
+			// Validate and link in one round trip. Lock both records against
+			// deletion so retention cannot race the link installation.
+			var exists, inserted bool
+			err := tx.QueryRow(ctx, `WITH candidate AS (
+				SELECT a.tenant,a.id AS asset_id,e.id AS event_id
+				FROM omnitrix.assets a
 				JOIN omnitrix.events e ON e.tenant=a.tenant AND e.id=$3
-				WHERE a.tenant=$1 AND a.id=$2 FOR KEY SHARE OF a,e`, p.Tenant, id, eventID).Scan(&found); err != nil {
+				WHERE a.tenant=$1 AND a.id=$2 FOR KEY SHARE OF a,e
+			), linked AS (
+				INSERT INTO omnitrix.asset_events (tenant,asset_id,event_id)
+				SELECT tenant,asset_id,event_id FROM candidate
+				ON CONFLICT DO NOTHING RETURNING 1
+			)
+			SELECT EXISTS(SELECT FROM candidate),EXISTS(SELECT FROM linked)`, p.Tenant, id, eventID).Scan(&exists, &inserted)
+			if err != nil {
 				return err
 			}
-			tag, err := tx.Exec(ctx, `INSERT INTO omnitrix.asset_events (tenant,asset_id,event_id)
-				VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, p.Tenant, id, eventID)
-			if err != nil || tag.RowsAffected() == 0 {
-				return err
+			if !exists {
+				return pgx.ErrNoRows
+			}
+			if !inserted {
+				return nil
 			}
 			action = "asset.event_linked"
 		} else {

@@ -175,7 +175,8 @@ func (s server) complianceReport(w http.ResponseWriter, r *http.Request, p sessi
 		return
 	}
 	var report complianceReport
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		var err error
 		report, err = buildComplianceReport(ctx, tx, p.Tenant, input.Framework, input.From, input.To, now)
@@ -185,6 +186,10 @@ func (s server) complianceReport(w http.ResponseWriter, r *http.Request, p sessi
 		return audit(ctx, tx, p.Tenant, p.actor(), "compliance.report_generated", report.Framework,
 			map[string]any{"from": report.From, "to": report.To, "mapping_version": report.Version})
 	})
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && err != nil {
+		problem(w, http.StatusServiceUnavailable, "Report generation timed out. Try a shorter reporting window.")
+		return
+	}
 	if err != nil {
 		dbError(w, err)
 		return

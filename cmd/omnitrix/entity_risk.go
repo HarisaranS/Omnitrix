@@ -35,6 +35,10 @@ func (s server) entityRisk(w http.ResponseWriter, r *http.Request, p session) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		problem(w, http.StatusBadRequest, "Invalid assessment ID.")
+		return
+	}
 	var out entityRiskProfile
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		var k behaviorKey
@@ -70,28 +74,35 @@ func (s server) entityRisk(w http.ResponseWriter, r *http.Request, p session) {
 		b.Reason = fmt.Sprintf("Peak hourly behavior score %d/100", peak)
 		a := riskFactor{Label: "Detection", Max: 20, Reason: "No independent alert"}
 		c := riskFactor{Label: "Case history", Max: 15, Reason: "No active or confirmed case"}
-		rows, err := tx.Query(ctx, `SELECT a.id::text,a.event_id::text,a.severity,a.rule_id::text,coalesce(c.id::text,''),coalesce(c.status,'')
+		// Only the strongest match from each category contributes to the score.
+		rows, err := tx.Query(ctx, `WITH signals AS (
+ SELECT a.id,a.event_id,a.created_at,a.severity,a.rule_id,c.id AS case_id,c.status
  FROM omnitrix.alerts a LEFT JOIN omnitrix.cases c ON c.tenant=a.tenant AND (c.alert_id=a.id OR c.id=a.triage_case_id)
- WHERE a.tenant=$1 AND a.event_id=ANY($2::uuid[]) ORDER BY a.created_at DESC,a.id`, p.Tenant, ids)
+ WHERE a.tenant=$1 AND a.event_id=ANY($2::uuid[]) AND c.status IS DISTINCT FROM 'benign'
+ )
+ SELECT DISTINCT ON (category) category,points,event_id::text,reference,reason
+ FROM signals CROSS JOIN LATERAL (VALUES
+   ('detection',CASE WHEN rule_id NOT IN ($3::uuid,$4::uuid) THEN
+      CASE severity WHEN 'critical' THEN 20 WHEN 'high' THEN 15 WHEN 'medium' THEN 10 WHEN 'low' THEN 5 END END,
+       id::text,severity||' severity alert'),
+   ('case',CASE status WHEN 'confirmed' THEN 15 WHEN 'investigating' THEN 8 WHEN 'open' THEN 5 END,
+       case_id::text,status||' case')
+ ) AS ranked(category,points,reference,reason)
+ WHERE points>0 ORDER BY category,points DESC,created_at DESC,id,reference`, p.Tenant, ids, behaviorRuleID, iocRuleID)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var alert, event, severity, rule, caseID, status string
-			if err := rows.Scan(&alert, &event, &severity, &rule, &caseID, &status); err != nil {
+			var category, event, reference, reason string
+			var points int
+			if err := rows.Scan(&category, &points, &event, &reference, &reason); err != nil {
 				return err
 			}
-			if status == "benign" {
-				continue
-			}
-			points := map[string]int{"critical": 20, "high": 15, "medium": 10, "low": 5}[severity]
-			if rule != behaviorRuleID && rule != iocRuleID && points > a.Points {
-				a.Points, a.Reason, a.Event, a.Alert = points, severity+" severity alert", event, alert
-			}
-			points = map[string]int{"confirmed": 15, "investigating": 8, "open": 5}[status]
-			if points > c.Points {
-				c.Points, c.Reason, c.Event, c.Case = points, status+" case", event, caseID
+			if category == "detection" {
+				a.Points, a.Reason, a.Event, a.Alert = points, reason, event, reference
+			} else {
+				c.Points, c.Reason, c.Event, c.Case = points, reason, event, reference
 			}
 		}
 		if err := rows.Err(); err != nil {

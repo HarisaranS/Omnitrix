@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -24,22 +25,49 @@ func (s server) auditLog(w http.ResponseWriter, r *http.Request, p session) {
 	if !q.Has("days") {
 		days, err = 7, nil
 	}
-	if err != nil || (days != 1 && days != 7 && days != 30) || len(actor) > 256 || len(action) > 128 || strings.IndexFunc(actor+action, unicode.IsControl) >= 0 {
+	if err != nil || (days != 1 && days != 7 && days != 30) || len(actor) > 256 || len(action) > 128 ||
+		!utf8.ValidString(actor) || !utf8.ValidString(action) || strings.IndexFunc(actor+action, unicode.IsControl) >= 0 {
 		problem(w, 400, "Choose a 1, 7 or 30 day window and valid actor and action filters.")
 		return
 	}
-	const limit = 25
+	limit := 25
+	if q.Has("limit") {
+		limit, err = strconv.Atoi(q.Get("limit"))
+		if err != nil || limit < 1 || limit > 25 {
+			problem(w, 400, "Choose between 1 and 25 audit records per page.")
+			return
+		}
+	}
+	now := time.Now().UTC()
+	asOf := now
+	if q.Has("at") {
+		asOf, err = time.Parse(time.RFC3339Nano, q.Get("at"))
+		if err != nil || asOf.After(now) {
+			problem(w, 400, "Invalid audit snapshot time.")
+			return
+		}
+	}
+	query := `SELECT evidence_id::text,created_at,actor,action,resource
+		FROM omnitrix.audit WHERE tenant=@tenant AND created_at>=@from AND created_at<=@to`
+	args := pgx.NamedArgs{"tenant": p.Tenant, "from": asOf.Add(-time.Duration(days) * 24 * time.Hour), "to": asOf, "limit": limit + 1}
+	if actor != "" {
+		query += ` AND actor=@actor`
+		args["actor"] = actor
+	}
+	if action != "" {
+		query += ` AND action=@action`
+		args["action"] = action
+	}
+	if after != "" {
+		query += ` AND (created_at,evidence_id)<(SELECT created_at,evidence_id
+			FROM omnitrix.audit WHERE tenant=@tenant AND evidence_id=@after)`
+		args["after"] = after
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	result := page[complianceAuditRow]{Items: []complianceAuditRow{}}
+	result := page[complianceAuditRow]{Items: []complianceAuditRow{}, AsOf: &asOf}
 	err = s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT evidence_id::text,created_at,actor,action,resource
-  FROM omnitrix.audit WHERE tenant=$1
-    AND created_at >= statement_timestamp() - $2::int * interval '24 hours'
-    AND ($3::text='' OR actor=$3) AND ($4::text='' OR action=$4)
-    AND ($5::text='' OR (created_at,evidence_id) < (
-        SELECT created_at,evidence_id FROM omnitrix.audit WHERE tenant=$1 AND evidence_id=nullif($5,'')::uuid))
-  ORDER BY created_at DESC,audit.evidence_id DESC LIMIT $6`, p.Tenant, days, actor, action, after, limit+1)
+		rows, err := tx.Query(ctx, query+` ORDER BY created_at DESC,evidence_id DESC LIMIT @limit`, args)
 		if err != nil {
 			return err
 		}

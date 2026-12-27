@@ -20,14 +20,36 @@ type eventRow struct {
 	AlertID    *string         `json:"alert_id,omitempty"`
 }
 
+type eventListRecord struct {
+	ID         string            `json:"id"`
+	Source     string            `json:"source"`
+	SourceID   string            `json:"source_event_id"`
+	ReceivedAt time.Time         `json:"received_at"`
+	AlertID    *string           `json:"alert_id,omitempty"`
+	Event      eventListMetadata `json:"event"`
+}
+
+type eventListMetadata struct {
+	Time     int64  `json:"time"`
+	ClassUID int    `json:"class_uid"`
+	Actor    string `json:"actor,omitempty"`
+	Message  string `json:"message,omitempty"`
+}
+
 type eventEvidence struct {
 	eventRow
 	Raw string `json:"raw,omitempty"`
 }
 
-const eventFields = `e.id::text, e.source, e.source_event_id, e.received_at, e.normalized,
-    (SELECT a.id::text FROM omnitrix.alerts a WHERE (a.tenant,a.event_id) = (e.tenant,e.id)
-     ORDER BY a.created_at DESC, a.id DESC LIMIT 1)`
+const eventColumns = `e.id::text, e.source, e.source_event_id, e.received_at, `
+const eventAlertLink = `, (SELECT a.id::text FROM omnitrix.alerts a
+    WHERE (a.tenant,a.event_id) = (e.tenant,e.id) ORDER BY a.created_at DESC, a.id DESC LIMIT 1)`
+const eventFields = eventColumns + "e.normalized" + eventAlertLink
+const eventListFields = eventColumns + `jsonb_build_object(
+    'class_uid',e.normalized->'class_uid',
+    'time',e.normalized->'time',
+    'message',left(e.normalized->>'message',320),
+    'actor',left(e.normalized->>'actor',240))`
 
 func eventTargets(item *eventRow) []any {
 	return []any{&item.ID, &item.Source, &item.SourceID, &item.ReceivedAt, &item.Event, &item.AlertID}
@@ -53,6 +75,10 @@ func validEventFilters(text, actor, source string) bool {
 
 func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) {
 	after, ok := cursor(w, r)
+	if !ok {
+		return
+	}
+	limit, ok := requestPageSize(w, r)
 	if !ok {
 		return
 	}
@@ -102,6 +128,12 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 			}
 		}
 		projection := eventFields
+		if input.Get("view") == "records" {
+			projection = eventListFields + ", NULL::text"
+			if p.permits(alertsRead) {
+				projection = eventListFields + eventAlertLink
+			}
+		}
 		if aggregate {
 			projection = huntProjection
 		}
@@ -164,7 +196,7 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 		if text != "" {
 			ordering = "candidate.received_at DESC, candidate.event_id DESC"
 		}
-		filter(` ORDER BY `+ordering+` LIMIT $%d`, pageSize+1)
+		filter(` ORDER BY `+ordering+` LIMIT $%d`, limit+1)
 		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
 			return err
@@ -178,7 +210,7 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 				result.Items[i].AlertID = nil
 			}
 		}
-		return auditRead(ctx, tx, p, "events.searched", "", map[string]any{"returned": min(len(result.Items), pageSize)})
+		return auditRead(ctx, tx, p, "events.searched", "", map[string]any{"returned": min(len(result.Items), limit)})
 	})
 	if err != nil {
 		dbError(w, err)
@@ -188,9 +220,20 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 		reply(w, 200, summary)
 		return
 	}
-	if len(result.Items) > pageSize {
-		result.Next = result.Items[pageSize-1].ID
-		result.Items = result.Items[:pageSize]
+	if len(result.Items) > limit {
+		result.Next = result.Items[limit-1].ID
+		result.Items = result.Items[:limit]
+	}
+	if input.Get("view") == "records" {
+		items := make([]eventListRecord, 0, len(result.Items))
+		for _, item := range result.Items {
+			items = append(items, eventListRecord{
+				ID: item.ID, Source: item.Source, SourceID: item.SourceID, ReceivedAt: item.ReceivedAt, AlertID: item.AlertID,
+				Event: eventListMetadata{Time: item.Event.Time, ClassUID: item.Event.ClassUID, Actor: item.Event.Actor, Message: item.Event.Message},
+			})
+		}
+		reply(w, http.StatusOK, page[eventListRecord]{Items: items, Next: result.Next})
+		return
 	}
 	reply(w, http.StatusOK, result)
 }
@@ -198,11 +241,17 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 func (s server) eventDetail(w http.ResponseWriter, r *http.Request, p session) {
 	id := r.PathValue("id")
 	ctx := r.Context()
+	switch r.URL.Query().Get("view") {
+	case "raw":
+		s.eventRaw(w, r, p, id)
+		return
+	}
+	includeRaw := r.URL.Query().Get("view") != "summary"
 	var evidence eventEvidence
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		var raw []byte
-		err := tx.QueryRow(ctx, `SELECT `+eventFields+`, e.raw FROM omnitrix.events e WHERE e.tenant=$1 AND e.id=$2`,
-			p.Tenant, id).Scan(append(eventTargets(&evidence.eventRow), &raw)...)
+		err := tx.QueryRow(ctx, `SELECT `+eventFields+`, CASE WHEN $3 THEN e.raw END FROM omnitrix.events e WHERE e.tenant=$1 AND e.id=$2`,
+			p.Tenant, id, includeRaw).Scan(append(eventTargets(&evidence.eventRow), &raw)...)
 		if err != nil {
 			return err
 		}
@@ -221,4 +270,24 @@ func (s server) eventDetail(w http.ResponseWriter, r *http.Request, p session) {
 		return
 	}
 	reply(w, http.StatusOK, evidence)
+}
+
+func (s server) eventRaw(w http.ResponseWriter, r *http.Request, p session, id string) {
+	ctx := r.Context()
+	var raw []byte
+	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT raw FROM omnitrix.events WHERE tenant=$1 AND id=$2`, p.Tenant, id).Scan(&raw); err != nil {
+			return err
+		}
+		return auditRead(ctx, tx, p, "evidence.read", id, map[string]string{"entrypoint": "event_search", "view": "raw"})
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.archivedEvent(w, r, p, id)
+		return
+	}
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, map[string]string{"raw": string(raw)})
 }

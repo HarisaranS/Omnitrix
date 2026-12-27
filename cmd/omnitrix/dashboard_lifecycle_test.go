@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -58,9 +59,9 @@ func TestDashboardLifecycle(t *testing.T) {
 	seed(a, "replayed", time.Hour, true, "confirmed", &resolved)
 	seed(a, "future-source-time", -time.Second, false, "open", nil)
 	seed(b, "other", time.Hour, false, "confirmed", &resolved)
-	dashboard := func(tenant, subject string, status int) dashboardLifecycle {
+	dashboard := func(tenant, subject, view string, status int) dashboardResult {
 		t.Helper()
-		r := httptest.NewRequest("GET", "/api/v1/tenants/"+tenant+"/dashboard?range=7d", nil)
+		r := httptest.NewRequest("GET", "/api/v1/tenants/"+tenant+"/dashboard?range=7d&catalog=omit"+view, nil)
 		r.Header.Set("X-Omnitrix-Proxy-Secret", s.proxySecret)
 		r.Header.Set("X-Omnitrix-Subject", subject)
 		rec := httptest.NewRecorder()
@@ -72,16 +73,29 @@ func TestDashboardLifecycle(t *testing.T) {
 		if status == 200 && json.Unmarshal(rec.Body.Bytes(), &data) != nil {
 			t.Fatal("could not decode dashboard")
 		}
-		return data.Lifecycle
+		return data
 	}
-	dashboard(b, "analyst", 403)
-	got := dashboard(a, "analyst", 200)
+	dashboard(b, "analyst", "&view=overview", 403)
+	full := dashboard(a, "analyst", "", 200)
+	compact := dashboard(a, "analyst", "&view=overview", 200)
+	if len(full.RuleActivity) != 4 || compact.RuleActivity != nil || compact.AttackCoverage != nil ||
+		!reflect.DeepEqual(compact.Layout, full.Layout) || !reflect.DeepEqual(compact.Lifecycle, full.Lifecycle) {
+		t.Fatalf("unexpected overview projection: %+v", compact)
+	}
+	alertTotal := 0
+	for _, bucket := range compact.Buckets {
+		alertTotal += bucket.Alerts
+	}
+	if len(compact.Buckets) != 7 || alertTotal != 4 {
+		t.Fatalf("unexpected overview alert totals: %d buckets, %d alerts", len(compact.Buckets), alertTotal)
+	}
+	got := full.Lifecycle
 	if got.DetectionSamples != 2 || got.ResolutionSamples != 1 ||
 		got.MeanDetectionSeconds == nil || math.Abs(*got.MeanDetectionSeconds-30) > 0.001 ||
 		got.MeanResolutionSeconds == nil || math.Abs(*got.MeanResolutionSeconds-30) > 0.001 {
 		t.Fatalf("unexpected lifecycle metrics: %+v", got)
 	}
-	other := dashboard(b, "other", 200)
+	other := dashboard(b, "other", "&view=overview", 200).Lifecycle
 	if other.DetectionSamples != 1 || other.MeanDetectionSeconds == nil || math.Abs(*other.MeanDetectionSeconds-3600) > 0.001 {
 		t.Fatalf("unexpected other workspace lifecycle metrics: %+v", other)
 	}

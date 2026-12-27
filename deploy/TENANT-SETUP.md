@@ -17,6 +17,10 @@ Sign in and open **Setup → Team roles**. Add the immutable identity-provider `
 
 ## Connectors
 
+Use **Connectors → Event sources** to search by source or provider and filter by status. Open a card for current delivery and poll metrics, or select **Health history** to inspect retries and missing-data episodes. **MISP feeds** links feed health to the indicator catalog. **Tenable** shows the sync schedule and unresolved asset matches.
+
+Workspace administrators can open **Manage connectors** to register a source or choose **Source inventory** to review its configuration and verification evidence. The inventory loads verification for the selected source. Token rotation and revocation require confirmation.
+
 Open **Connectors** and register a source for the generic webhook, Microsoft Entra, or AWS CloudTrail. Choose a distinct source name and freshness threshold. Enter a reference such as `secret://example/entra-collector` for the secret manager entry where the collector token will live. The reference is metadata for operators and runners. Omnitrix stores the credential digest and shows the generated token once. Store it at the referenced location and mount it as `OMNITRIX_COLLECTOR_TOKEN_FILE` for the Entra or CloudTrail job. Entra also supports `ENTRA_CLIENT_SECRET_FILE`. Provider credentials and job scheduling are configured on the worker host. [Entra job setup](PILOT.md) · [CloudTrail job setup](CLOUDTRAIL.md)
 
 Send telemetry to `POST /api/v1/ingest/events` over HTTPS with the collector token as the bearer credential. Confirm that the source is recent in **Operations**. The workspace supports up to 64 managed sources. Deployment-defined sources appear in the inventory and are managed through the deployment configuration. Setup can edit the reference and freshness threshold, rotate a token, or revoke it. Rotation immediately replaces the prior token. Update the collector with the replacement before resuming delivery. Registration, updates, rotation, and revocation are audited.

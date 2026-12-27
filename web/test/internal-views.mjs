@@ -43,6 +43,7 @@ export async function testInternalViews({browser,origin,secret,caseURL}) {
       await check("layout",".dashboard-editor");
       for(const section of ["Alerts","Cases"]){
         await go(section);
+        if(section==="Cases") await button("List").click();
         const score=page.locator(".queue-card .priority-details").first();
         await score.locator("summary").click();
         await check(section+"-priority",".queue-card:has(.priority-details[open])");
@@ -75,6 +76,7 @@ export async function testInternalViews({browser,origin,secret,caseURL}) {
       await button("Add step").click();
       await check("playbook",".soar-builder");
       await go("Events");
+      if(await button("Show query").count()) await button("Show query").click();
       await page.locator(".hunt-advanced > summary").click();
       await check("query",".hunt-editor");
       await page.locator(".hunt-save > summary").click();

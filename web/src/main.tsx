@@ -1,12 +1,14 @@
-import { createContext, useContext, useLayoutEffect, useId, useEffect, useRef, useState } from "react";
+import { Fragment, createContext, useContext, useLayoutEffect, useMemo, useId, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 import "./console.css";
 import "./interiors.css";
 import { DelayPlots, UsageCard, ActivityBins, ReceiptAge, Freshness, Comparison, EvidenceGauge, trendPath, countAxis, Distribution, SeverityMix, severityLevels } from "./charts";
-import { AuditHandoff } from "./audit-handoff";
+import { constrainGraphPoint, layoutEvidenceGraph } from "./evidence-layout";
+import type { GraphPoint } from "./evidence-layout";
+import { AuditHandoff, ComplianceVerification } from "./audit-handoff";
 
 type Membership = { subject: string; tenant: string; role: "analyst" | "viewer" | "delegated"; scopes: string[]; dashboard_teams?: string[]; provider?: string; native_oidc?: boolean; native_saml?: boolean };
 type TriagePriority = { score: number; factors: { label: string; points: number }[] };
@@ -69,7 +71,7 @@ type Case = {
 };
 
 type Section = "connectors" | "vulnerabilities" | "behavior" | "automation" | "alerts" | "cases" | "events" | "compliance" | "operations" | "rules" | "notifications" | "setup" | "dashboard" | "assets" | "intel";
-type Selection = { section: "alerts" | "cases" | "events" | "audit"; id: string; initialTab?: InvestigationTab };
+type Selection = { section: "alerts" | "cases" | "events" | "audit"; id: string; initialTab?: InvestigationTab; initialDisposition?: CaseStatus };
 type Page<T> = { items: T[]; next?: string; as_of?: string };
 const statusLabels: Record<CaseStatus, string> = {
   open: "Open",
@@ -111,7 +113,14 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : "The request failed.";
 }
 
-function useRecord<T>(path: string, refresh: number) {
+declare global {
+  interface Window {
+    omnitrixSessionStartup?: Promise<Membership[] | undefined>;
+    omnitrixDashboardStartup?: Promise<{path:string;subject:string;data:unknown} | undefined>;
+  }
+}
+
+function useRecord<T>(path: string, refresh: number, startupSubject?: string, clearOnRequest = false) {
   const visible=useContext(ViewVisible);
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
@@ -120,10 +129,26 @@ function useRecord<T>(path: string, refresh: number) {
   useEffect(() => {
     if (!path || !visible) return;
     const request = new AbortController();
+    if (clearOnRequest) setData(undefined);
     setError("");
     setLogin(undefined);
     setSamlEnabled(false);
-    api<T>(path, { signal: request.signal }).then(
+    const load = async () => {
+      if (path === "session" && refresh === 0 && window.omnitrixSessionStartup) {
+        const startup = window.omnitrixSessionStartup;
+        delete window.omnitrixSessionStartup;
+        const memberships = await startup;
+        if (memberships) return memberships as T;
+      }
+      if (refresh === 0 && startupSubject && window.omnitrixDashboardStartup) {
+        const startup = window.omnitrixDashboardStartup;
+        delete window.omnitrixDashboardStartup;
+        const result = await startup;
+        if (result?.path === path && result.subject === startupSubject) return result.data as T;
+      }
+      return api<T>(path, {signal:request.signal});
+    };
+    void load().then(
       (value) => { if (!request.signal.aborted) setData(value); },
       (failure: unknown) => {
         if (request.signal.aborted) return;
@@ -133,7 +158,7 @@ function useRecord<T>(path: string, refresh: number) {
       },
     );
     return () => request.abort();
-  }, [path, refresh, visible]);
+  }, [path, refresh, visible, startupSubject, clearOnRequest]);
   return { data, error, login, samlEnabled, setData };
 }
 
@@ -141,12 +166,14 @@ function Severity({ level }: { level: string }) {
   return <span className={"severity severity-" + level}>{level}</span>;
 }
 
+const recordID = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
 function evidenceLocation() {
   const params = new URLSearchParams(window.location.search);
   const id = params.get("id") ?? "";
   const kind = params.get("evidence");
   const tenant = params.get("tenant") ?? "";
-  if (!tenant || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return undefined;
+  if (!tenant || !recordID.test(id)) return undefined;
   switch (kind) {
     case "alert": return { tenant, id, section: "alerts" as const };
     case "case": return { tenant, id, section: "cases" as const };
@@ -286,10 +313,13 @@ function consoleLocation() {
   const linked = evidenceLocation();
   const page = sections.find(item => item.id === params.get("page"))?.id;
   const tenant = params.get("tenant") ?? "";
+  const remediation = params.get("remediation") ?? undefined;
   const evidence = params.has("evidence") || params.has("id");
-  const duplicate = ["tenant","evidence","id","page"].some(key=>params.getAll(key).length>1);
+  const duplicate = ["tenant","evidence","id","page","remediation"].some(key=>params.getAll(key).length>1);
   const invalid = evidence ? !linked || params.has("page") : params.has("page") && (!page || !tenant);
-  return { linked, page, tenant, invalid:invalid || duplicate };
+  const invalidRemediation = remediation !== undefined &&
+    (evidence || page !== "vulnerabilities" || (remediation !== "new" && !recordID.test(remediation)));
+  return { linked, page, tenant, remediation, invalid:invalid || duplicate || invalidRemediation };
 }
 
 function ThemeToggle() {
@@ -312,6 +342,7 @@ function ThemeToggle() {
 }
 
 function App() {
+  const headerSearch = useRef<HTMLDivElement>(null);
   const [retry, setRetry] = useState(0);
   const { data: memberships, error, login, samlEnabled } = useRecord<Membership[]>("session", retry);
   const [route, setRoute] = useState(consoleLocation);
@@ -360,6 +391,7 @@ function App() {
           </span>
           <span className="brand-text"><strong>Omnitrix</strong><small>Security Operations</small></span>
         </a>
+        <div className="header-search" ref={headerSearch} />
         <div className="topbar-actions">
           <ThemeToggle />
           {signedIn ? (
@@ -378,7 +410,7 @@ function App() {
       </header>
       <main id="main" tabIndex={-1} className="app-main">
         {signOutError && <p role="alert" className="global-alert">{signOutError}</p>}
-        {membership ? <Workspace key={membership.tenant+":"+visit} membership={membership} linked={link} requested={route.page} /> : (
+        {membership ? <Workspace searchSlot={headerSearch.current} key={membership.tenant+":"+visit} membership={membership} linked={link} requested={route.page} requestedRemediation={route.remediation} /> : (
           <section className="auth-shell">
             <div className="auth-card">
               <div className="auth-brand">
@@ -434,7 +466,7 @@ const toolKeywords: Partial<Record<Section, string>> = {
   setup: "admin team permissions retention quotas"
 };
 
-function QuickNavigation({items,go}:{items:readonly (typeof sections)[number][];go:(s:Section)=>void}){
+function QuickNavigation({items,go,searchSlot}:{searchSlot:HTMLDivElement|null;items:readonly (typeof sections)[number][];go:(s:Section)=>void}){
   const ref=useRef<HTMLDialogElement>(null);
   const [query,setQuery]=useState("");
   const terms=query.trim().toLowerCase().split(/\s+/);
@@ -462,11 +494,13 @@ function QuickNavigation({items,go}:{items:readonly (typeof sections)[number][];
     return ()=>document.removeEventListener("keydown",shortcut);
   },[]);
   function choose(id:Section){ref.current?.close();go(id);}
-  return <>
-    <button className="quick-launch" title="Find a tool" type="button" onClick={open} aria-keyshortcuts="Control+k Meta+k">
+  const launcher = <button className="quick-launch" title="Find a tool" type="button" onClick={open} aria-keyshortcuts="Control+k Meta+k">
       <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="8" cy="8" r="5.7"/><path d="m12 12 5 5"/></svg>
       Find a tool <kbd>Ctrl K</kbd>
-    </button>
+    </button>;
+  return <>
+    {launcher}
+    {searchSlot && createPortal(launcher,searchSlot)}
     <dialog className="ops-dialog tool-search" ref={ref} aria-label="Find a tool" onKeyDown={move}>
       <header><h2>Find a tool</h2><button onClick={()=>ref.current?.close()}>Close</button></header>
       <input aria-label="Search tools" type="text" placeholder="Try MITRE, SOC 2 or failed records" value={query} onChange={e=>setQuery(e.target.value)}
@@ -551,7 +585,7 @@ function CaseDiscussion({path,item,membership,writable,saved}:{path:string;item:
   </>;
 }
 
-function Workspace({ membership, linked, requested }: { membership: Membership; linked?: Selection; requested?:Section }) {
+function Workspace({ membership, linked, requested, requestedRemediation, searchSlot }: { searchSlot:HTMLDivElement|null; membership: Membership; linked?: Selection; requested?:Section; requestedRemediation?:string }) {
   const permitted = sections.filter((item) => membership.scopes.includes(item.scope) && (item.id!=="behavior" || (membership.scopes.includes("alerts:read") && membership.scopes.includes("cases:read"))) && (item.id!=="automation" || membership.scopes.some(s=>s==="response:request"||s==="response:review")));
   const maySeeAlert = membership.scopes.includes("alerts:read") && membership.scopes.includes("events:read");
   const maySeeLink = !linked || (linked.section === "alerts" ? maySeeAlert
@@ -563,6 +597,7 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
   const [trail, setTrail] = useState<{ section: Section; selection: Selection }[]>([]);
   const [feedPivot,setFeedPivot]=useState("");
   const [assetPivot,setAssetPivot]=useState("");
+  const [remediation,setRemediation]=useState(requestedRemediation);
   const [lens, setLens] = useState<WorkLens>();
   const heading = useRef<HTMLHeadingElement>(null);
   const detail = useRef<HTMLElement>(null);
@@ -584,6 +619,7 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
     setExpanded(false);
     setSelection(undefined);
     setTrail([]);
+    setRemediation(undefined);
   }
   const restoreFocus = useRef(false);
   function closeDetail() {
@@ -606,6 +642,7 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
     setSelection(previous.selection);
   }
   const [refresh, setRefresh] = useState(0);
+  const [inboxRevision, setInboxRevision] = useState(0);
   const base = "tenants/" + encodeURIComponent(membership.tenant);
   const [huntInterval,setHuntInterval] = useState<Hunt>();
   const current = permitted.find((item) => item.id === active) ?? permitted.find(item=>item.id==="dashboard") ?? permitted[0];
@@ -617,7 +654,10 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
       const kinds = { alerts:"alert", cases:"case", events:"event", audit:"audit" };
       params.set("evidence",kinds[selection.section]);
       params.set("id",selection.id);
-    } else params.set("page",current.id);
+    } else {
+      params.set("page",current.id);
+      if (current.id === "vulnerabilities" && remediation) params.set("remediation",remediation);
+    }
     const address = "/?" + params;
     document.title = (selection ? kindsTitle(selection.section) + " · " : "") + current.heading + " | Omnitrix";
     if (lastAddress.current===address) return;
@@ -627,7 +667,7 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
     }
     else if (requested || linked) history.replaceState({consolePage:true},"",address+location.hash);
     lastAddress.current=address;
-  },[current,deniedLink,membership.tenant,selection,requested,linked]);
+  },[current,deniedLink,membership.tenant,selection,requested,linked,remediation]);
   const caseAccess = membership.scopes.includes("cases:read");
   const summary=useRecord<WorkSummary>(caseAccess && ["dashboard","cases"].includes(current?.id ?? "") ? base+"/case-workload" : "",refresh);
   const navKey = "omnitrix.compactNav:" + JSON.stringify([membership.tenant, membership.subject]);
@@ -685,8 +725,8 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
           <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14M14 8l-2 2 2 2"/></svg>
           <span>Navigation</span>
         </button>
-        <QuickNavigation items={permitted} go={id=>{
-          queueOrigin.current=null;setLens(undefined);setHuntInterval(undefined);setDeniedLink(false);
+        <QuickNavigation searchSlot={searchSlot} items={permitted} go={id=>{
+          queueOrigin.current=null;setLens(undefined);setHuntInterval(undefined);setDeniedLink(false);setAssetPivot("");
           setActive(id);clearDetail();requestAnimationFrame(()=>heading.current?.focus());
         }}/>
         <nav ref={navigation} className="sections" aria-label="Analyst tools">
@@ -700,7 +740,7 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
                   onClick={() => { queueOrigin.current = null; setLens(undefined); setHuntInterval(undefined); setDeniedLink(false); setAssetPivot(""); setActive(item.id); clearDetail(); }}>
                   <span className="nav-glyph"><SectionGlyph id={item.id} /></span>
                   <span className="nav-label">{item.label}</span>
-                  {item.id === "notifications" && <NotificationIndicator base={base} refresh={refresh} />}
+                  {item.id === "notifications" && <NotificationIndicator base={base} refresh={refresh+inboxRevision} />}
                 </button>
               ))}
             </div>;
@@ -734,6 +774,7 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
             <p className="page-subtitle">{sectionSubtitles[section]}</p>
           </div>
           {section !== "events" && section !== "compliance" && section !== "rules" && section !== "setup" && section !== "assets" &&
+            !(section === "vulnerabilities" && remediation) &&
             <div className="heading-actions">
               {section==="dashboard" && <button type="button" aria-pressed={autoRefresh}
                 onClick={()=>setAutoRefresh(value=>!value)}>Auto-refresh · 1 min</button>}
@@ -749,7 +790,7 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
               setRefresh(count => count + 1);
             }} />}
         <div className={selection ? "workspace with-detail" : "workspace"} data-expanded={expanded}>
-          {section === "compliance" ? <CompliancePanel base={base} tenant={membership.tenant} /> : section === "dashboard" ? (
+          {section === "compliance" ? <CompliancePanel key={base} base={base} tenant={membership.tenant} /> : section === "dashboard" ? (
             <DashboardWorkspace base={base} refresh={refresh} membership={membership} actions={{
               summary:summary.data, workloadError:summary.error, caseAccess,
               openCase:id=>{setLens(undefined);showCase(id);},
@@ -761,43 +802,77 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
           ) : section === "behavior" ? (
             <BehaviorPanel base={base} tenant={membership.tenant} refresh={refresh}/>
           ) : section === "vulnerabilities" ? (
-            <FindingWorkspace manage={membership.scopes.includes("tenant:setup")} key={base} base={base} refresh={refresh} writable={membership.scopes.includes("cases:coordinate")}
+            <FindingWorkspace manage={membership.scopes.includes("tenant:setup")} key={base} base={base} refresh={refresh} writable={membership.scopes.includes("cases:coordinate")} remediation={remediation} navigateRemediation={setRemediation}
               openAsset={id=>{setAssetPivot(id);setActive("assets");}}/>
           ) : section === "assets" ? (
             <AssetInventory base={base} membership={membership} initial={assetPivot} />
           ) : section === "setup" ? (
-            <TenantSetup base={base} tenant={membership.tenant} />
+            <TenantSetup key={base} base={base} tenant={membership.tenant} />
           ) : section === "notifications" ? (
-            <NotificationInbox base={base} refresh={refresh} changed={() => setRefresh((count) => count + 1)} openCase={showCase} />
+            <NotificationInbox key={base} base={base} refresh={refresh} summaryRevision={inboxRevision} selectedCase={selection?.section==="cases"?selection.id:undefined}
+              changed={() => setInboxRevision(count=>count+1)} openCase={(id,origin)=>{
+                queueOrigin.current=origin;
+                if (selection?.section==="cases" && selection.id===id) closeDetail();
+                else pivot({section:"cases",id,initialTab:"timeline"});
+              }} />
           ) : section === "automation" ? (
-            <AutomationWorkspace base={base} membership={membership} refresh={refresh} changed={()=>setRefresh(n=>n+1)}/>
+            <AutomationWorkspace key={base} base={base} membership={membership} refresh={refresh} changed={()=>setRefresh(n=>n+1)}/>
           ) : section === "rules" ? (
             <DetectionPanel base={base} membership={membership} />
           ) : section === "intel" ? (
-            <ThreatIntelligence initialFeed={feedPivot} base={base} refresh={refresh} canImport={membership.scopes.includes("tenant:setup")} />
+            <ThreatIntelligence initialFeed={feedPivot} base={base} tenant={membership.tenant} refresh={refresh}
+              canImport={membership.scopes.includes("tenant:setup")} canInvestigate={membership.scopes.includes("events:read")} />
           ) : section === "connectors" ? (
-            <Connections selectFeed={feed=>{setFeedPivot(feed);setActive("intel");}} base={base} membership={membership} refresh={refresh} hunt={source=>{setHuntInterval({...initialHunt,source});setActive("events");}}/>
+            <Connections key={base} selectFeed={feed=>{setFeedPivot(feed);setActive("intel");}} base={base} membership={membership} refresh={refresh} hunt={source=>{setHuntInterval({...initialHunt,source});setActive("events");}}/>
           ) : section === "operations" ? (
-            <OperationsPanel localMonitor={membership.tenant==="local"&&membership.role==="analyst"} base={base} refresh={refresh} tenant={membership.tenant} canReplay={membership.scopes.includes("tenant:setup")} />
+            <OperationsPanel key={base} localMonitor={membership.tenant==="local"&&membership.role==="analyst"} base={base} refresh={refresh} tenant={membership.tenant} canReplay={membership.scopes.includes("tenant:setup")} />
           ) : section === "events" ? (
             <EventSearch initial={huntInterval} base={base} selected={selection?.section === "events" ? selection.id : undefined}
-              onSelect={showEvent} onSearch={clearDetail} />
+              onSelect={(id,origin,keyboard) => {
+                queueOrigin.current = origin;
+                if (selection?.section === "events" && selection.id === id) {
+                  closeDetail();
+                  return;
+                }
+                moveFocus.current = keyboard;
+                setTrail([]);
+                setSelection({section:"events",id});
+              }} onSearch={clearDetail} />
           ) : (
             <Queue key={section} base={base} section={section} refresh={refresh}
               lens={section === "cases" ? lens : undefined} clearLens={() => setLens(undefined)}
               selected={selection?.section === section ? selection.id : undefined}
               onSelect={section === "cases" || maySeeAlert ? (id, origin, keyboard) => {
                 queueOrigin.current = origin;
+                if (section === "cases" && selection?.section === "cases" && selection.id === id) {
+                  closeDetail();
+                  return;
+                }
                 moveFocus.current = keyboard;
                 setTrail([]);
                 setSelection({ section, id });
               } : undefined}
               onFilter={() => { queueOrigin.current = null; clearDetail(); }}
+              moveCase={section === "cases" && mayWriteCase ? async (item, status, origin) => {
+                const active = (state:CaseStatus) => state === "open" || state === "investigating";
+                if (active(item.status) && active(status)) {
+                  await api<Case>(base + "/cases/" + item.id, {
+                    method:"PATCH", body:JSON.stringify({status, revision:item.revision}),
+                  });
+                  setRefresh(count=>count+1);
+                  return "Moved to " + statusLabels[status] + ".";
+                }
+                queueOrigin.current = origin;
+                moveFocus.current = true;
+                setTrail([]);
+                setSelection({section:"cases",id:item.id,initialTab:"response",initialDisposition:status});
+                return "Review the disposition in case details.";
+              } : undefined}
               canSlaFilter={section === "cases" || membership.scopes.includes("cases:read")}
               openGroupedCase={section === "alerts" && mayWriteCase && maySeeAlert && membership.scopes.includes("cases:read") ? showCase : undefined} />
           )}
           {selection && (
-            <section className="panel detail" aria-label="Investigation details" ref={detail} tabIndex={-1}
+            <section className="panel detail" data-record-kind={selection.section} aria-label="Investigation details" ref={detail} tabIndex={-1}
               onKeyDown={(event) => {
                 if (event.key === "Escape" && (event.target === event.currentTarget ||
                   (event.target instanceof HTMLElement && event.target.closest(".detail-toolbar")))) {
@@ -818,7 +893,7 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
                 <AlertDetail key={selection.id} path={base + "/alerts/" + selection.id} tenant={membership.tenant} refresh={refresh}
                   writable={mayWriteCase} base={base} membership={membership} saved={() => setRefresh(count => count + 1)} showCase={showCase} showEvent={showEvent} />
               ) : selection.section === "cases" ? (
-                <CaseDetail initialTab={selection.initialTab} key={selection.id} path={base + "/cases/" + selection.id} refresh={refresh}
+                <CaseDetail inboxPreview={section==="notifications"} initialTab={selection.initialTab} initialDisposition={selection.initialDisposition} key={selection.id+":"+(selection.initialDisposition??"")} path={base + "/cases/" + selection.id} refresh={refresh}
                   writable={mayWriteCase} base={base} membership={membership} showEvent={maySeeAlert ? showEvent : undefined} saved={() => setRefresh((count) => count + 1)}
                   showAlert={maySeeAlert ? showAlert : undefined} />
               ) : selection.section === "audit" ? (
@@ -835,7 +910,7 @@ function Workspace({ membership, linked, requested }: { membership: Membership; 
   );
 }
 
-type ComplianceEvidence = { id: string; kind: string; time: string; label: string; href: string };
+type ComplianceEvidence = { id: string; kind: "case" | "event" | "audit"; time: string; label: string; href: string };
 type ComplianceReport = {
   framework: keyof typeof frameworkLabel; edition: string; tenant: string; from: string; to: string;
   generated_at: string; scope: string; version: number;
@@ -847,6 +922,10 @@ const frameworkLabel = {
 };
 function FrameworkOptions() {
   return <>{Object.entries(frameworkLabel).map(([id,label]) => <option key={id} value={id}>{label}</option>)}</>;
+}
+
+function reportEvidenceLink(tenant:string,item:ComplianceEvidence) {
+  return recordID.test(item.id)&&["case","event","audit"].includes(item.kind)?evidenceURL(tenant,item.kind,item.id):undefined;
 }
 
 function downloadReport(report: ComplianceReport) {
@@ -873,8 +952,12 @@ function downloadReport(report: ComplianceReport) {
     const list = append(doc.body, "ul", "");
     for (const item of section.evidence) {
       const row = append(list, "li", item.kind + " · " + item.time + " · ");
-      const link = append(row, "a", item.label) as HTMLAnchorElement;
-      link.href = new URL(item.href, window.location.origin).href;
+      const destination=reportEvidenceLink(report.tenant,item);
+      if(destination){
+        const link=append(row,"a",item.label) as HTMLAnchorElement;
+        link.href=new URL(destination,window.location.origin).href;
+        link.rel="noopener noreferrer";
+      }else append(row,"span",item.label);
     }
   }
   const url = URL.createObjectURL(new Blob(["<!doctype html>\n", doc.documentElement.outerHTML], { type: "text/html;charset=utf-8" }));
@@ -908,45 +991,105 @@ function EmptyPanel({icon,title,children}:{icon:Section;title:string;children:Re
   return <div className="empty-panel"><span><SectionGlyph id={icon}/></span><strong>{title}</strong><p>{children}</p></div>;
 }
 
-function NotificationInbox({ base, refresh, changed, openCase }: {
-  base: string; refresh: number; changed: () => void; openCase: (id: string) => void;
+const inboxCategories = [
+  {kind:"", label:"All types"},
+  {kind:"assigned", label:"Assignments"},
+  {kind:"handoff", label:"Handoffs"},
+  {kind:"sla_breached", label:"SLA breaches"},
+] as const;
+
+function NotificationInbox({base, refresh, summaryRevision, changed, openCase, selectedCase}: {
+  base:string; refresh:number; summaryRevision:number; changed:()=>void; openCase:(id:string, origin:HTMLButtonElement)=>void; selectedCase?:string;
 }) {
-  const { current, error, loading, loadMore } = usePage<CaseNotification>(base + "/notifications", refresh);
-  const [updateError, setUpdateError] = useState("");
-  const [marking, setMarking] = useState("");
-  async function markRead(id: string) {
+  const {data:summary} = useRecord<Record<"total" | CaseNotification["kind"],number>>(
+    base+"/notifications/summary", refresh+summaryRevision);
+  const [kind,setKind] = useState("");
+  const [unreadOnly,setUnreadOnly] = useState(false);
+  const filters = new URLSearchParams();
+  if (kind) filters.set("kind",kind);
+  if (unreadOnly) filters.set("state","unread");
+  const filtered = filters.size > 0;
+  filters.set("limit",String(consolePageSize));
+  return <section className="panel notice inbox" aria-label="Case notifications">
+    <NotificationFeed key={base+":"+filters+":"+refresh} path={base+"/notifications?"+filters}
+      {...{base,changed,openCase,selectedCase,unreadOnly,filtered}} toolbar={pagination=><>
+      <div className="inbox-header">
+        <div className="inbox-heading"><h2>Inbox</h2>{summary && <span className="inbox-total">{summary.total.toLocaleString()} unread</span>}
+          {pagination}
+        </div>
+        <div className="inbox-toolbar">
+          <div className="queue-modes" role="group" aria-label="Notification read state">
+            <button type="button" aria-pressed={!unreadOnly} onClick={()=>setUnreadOnly(false)}>All notifications</button>
+            <button type="button" aria-pressed={unreadOnly} onClick={()=>setUnreadOnly(true)}>Unread</button>
+          </div>
+        </div>
+      </div>
+      <div className="inbox-types" role="group" aria-label="Notification type">
+        {inboxCategories.map(({kind:category,label})=><button key={category} type="button"
+          data-kind={category} aria-pressed={kind===category} onClick={()=>setKind(category)}>
+          <span>{label}</span>{category&&!!summary?.[category]&&<span className="inbox-tile-count">{summary[category].toLocaleString()}<small> unread</small></span>}
+        </button>)}
+      </div>
+    </>}/>
+  </section>;
+}
+
+function NotificationFeed({path,base,changed,openCase,selectedCase,unreadOnly,filtered,toolbar}:{
+  path:string; base:string; changed:()=>void; openCase:(id:string, origin:HTMLButtonElement)=>void;
+  selectedCase?:string; unreadOnly:boolean; filtered:boolean; toolbar:(pagination:ReactNode)=>ReactNode;
+}) {
+  const page=usePage<CaseNotification>(path,0,true);
+  const {current,error}=page;
+  const [read,setRead]=useState<Set<string>>(()=>new Set());
+  const [marking,setMarking]=useState("");
+  const [updateError,setUpdateError]=useState("");
+  const items=current?.items.filter(item=>!unreadOnly || (!item.read_at && !read.has(item.id))) ?? [];
+  const unread=items.filter(item=>!item.read_at && !read.has(item.id)).length;
+  async function markRead(id:string, origin:HTMLButtonElement) {
+    const hadFocus = document.activeElement === origin;
     setMarking(id);
     setUpdateError("");
     try {
-      await api(base + "/notifications/" + id + "/read", { method: "POST", body: "{}" });
+      await api(base+"/notifications/"+id+"/read",{method:"POST",body:"{}"});
+      if (origin===document.activeElement || (hadFocus && document.activeElement===document.body)) {
+        origin.closest(".inbox")?.querySelector<HTMLElement>("[aria-label='Notification read state'] button[aria-pressed=true]")?.focus();
+      }
+      setRead(previous=>new Set(previous).add(id));
       changed();
-    } catch (err) {
-      setUpdateError(message(err));
+    } catch (failure) {
+      setUpdateError(message(failure));
     } finally {
       setMarking("");
     }
   }
-  return <section className="panel notice inbox" aria-label="Case notifications">
-    <div className="resource-head"><h2>Inbox</h2>{current && <span>{current.items.filter(item=>!item.read_at).length} unread of {current.items.length} loaded</span>}</div>
+  return <>
+    {toolbar(<PageNavigation label="Notification pagination" {...page}/>)}
     {error && <p role="alert">{error}</p>}
     {updateError && <p role="alert">{updateError}</p>}
     {!current && !error && <p role="status">Loading notifications…</p>}
-    {current?.items.length === 0 && <EmptyPanel icon="notifications" title="No case notifications.">Assignments, handoffs and missed deadlines will appear here.</EmptyPanel>}
-    {current && current.items.length>1 && <Comparison label="Loaded notifications by reason"
-      items={Object.entries(notificationLabels).map(([key,name])=>({name,count:current.items.filter(item=>item.kind===key).length,
-        color:key==="sla_breached"?"var(--sev-high)":"var(--series-events)"}))}/>}
-    {current && <ul className="entity-events">
-      {current.items.map((item) => <li key={item.id} data-unread={!item.read_at}>
-        <strong>{notificationLabels[item.kind]}</strong>
-        <time>{formatDate(item.created_at)} · {item.read_at ? "Read" : "Unread"}</time>
-        <div className="form-actions">
-          <button onClick={() => openCase(item.case_id)}>{item.title}</button>
-          {!item.read_at && <button disabled={!!marking} onClick={() => void markRead(item.id)}>Mark as read</button>}
-        </div>
-      </li>)}
+    {current && <p className="inbox-count" role="status">{items.length} shown · {unread} unread</p>}
+    {current && items.length===0 && <EmptyPanel icon="notifications"
+      title={filtered?"No matching notifications.":"No case notifications."}>
+      {current.next?"Select Next to continue through your inbox.":filtered?"Try another notification type or read state.":"Assignments, handoffs and missed deadlines will appear here."}
+    </EmptyPanel>}
+    {items.length>0 && <ul className="inbox-list" aria-label="Notifications">
+      {items.map(item=>{
+        const isUnread=!item.read_at && !read.has(item.id);
+        return <li key={item.id} data-unread={isUnread} data-kind={item.kind}>
+          <div className="inbox-meta"><strong>{notificationLabels[item.kind]}</strong>
+            <span>{isUnread?"Unread":"Read"}</span></div>
+          <button type="button" className="inbox-case" aria-pressed={selectedCase===item.case_id}
+            onClick={event=>openCase(item.case_id,event.currentTarget)}>{item.title}</button>
+          <div className="inbox-actions">
+            <time dateTime={item.created_at}>{formatDate(item.created_at)}</time>
+            {isUnread && <button type="button" disabled={!!marking} onClick={event=>void markRead(item.id,event.currentTarget)}>
+              {marking===item.id?"Marking…":"Mark as read"}
+            </button>}
+          </div>
+        </li>;
+      })}
     </ul>}
-    {current?.next && <button disabled={loading} onClick={loadMore}>Load more notifications</button>}
-  </section>;
+  </>;
 }
 
 type SetupMember = { subject: string; role: string; managed: boolean; source?: "scim" };
@@ -961,48 +1104,52 @@ type SetupState = {
   test?: { event_id: string; alert_id?: string; pending: boolean };
 };
 
+const setupSteps={team:"Team roles",connectors:"Connector setup",verify:"Verify pipeline",data:"Data policy",aliases:"Entity aliases"} as const;
+type SetupStep=keyof typeof setupSteps;
+
 function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
-  const [step, setStep] = useConsoleView("setup","team",["team","connectors","verify","data","aliases"] as const);
+  const steps=Object.keys(setupSteps) as SetupStep[];
+  const [step, setStep] = useConsoleView<SetupStep>("setup","team",steps);
   const [refresh, setRefresh] = useState(0);
   const [testID, setTestID] = useState("");
-  const [waiting, setWaiting] = useState(false);
+  const [deadline,setDeadline] = useState(0);
   const [timedOut, setTimedOut] = useState(false);
   const path = base + "/setup";
-  const { data, error } = useRecord<SetupState>(path + (testID ? "?test=" + encodeURIComponent(testID) : ""), refresh);
-  const test = testID && data?.test?.event_id !== testID ? undefined : data?.test;
+  const team=useRecord<Pick<SetupState,"team">>(step==="team"?path+"?view=team":"",refresh);
+  const inventory=useRecord<Pick<SetupState,"connectors">>(step==="connectors"?path+"/connectors":"",refresh);
+  const check=useRecord<Pick<SetupState,"test">>(step==="verify"?path+"?"+new URLSearchParams({
+    view:"test",...(testID?{test:testID}:{}),
+  }):"",refresh);
+  const test = testID && check.data?.test?.event_id!==testID ? undefined : check.data?.test;
   const changed = () => setRefresh((count) => count + 1);
   useEffect(() => {
-    if (step !== "verify" || !waiting) return;
-    const timer = window.setInterval(() => setRefresh((count) => count + 1), 1500);
-    const timeout = window.setTimeout(() => { setWaiting(false); setTimedOut(true); }, 20000);
-    return () => { window.clearInterval(timer); window.clearTimeout(timeout); };
-  }, [step, waiting, testID]);
+    if (step !== "verify" || !deadline) return;
+    const timer = window.setInterval(changed,1500);
+    const timeout = window.setTimeout(() => { setDeadline(0); setTimedOut(true); },Math.max(0,deadline-Date.now()));
+    return () => {window.clearInterval(timer);window.clearTimeout(timeout);};
+  },[step,deadline]);
   useEffect(() => {
-    if (test && !test.pending) { setWaiting(false); setTimedOut(false); }
+    if (test && !test.pending) {setDeadline(0);setTimedOut(false);}
   }, [test]);
-  return <section className="panel notice settings">
-    <nav className="sections" aria-label="Setup steps">
-      <button aria-current={step === "team" ? "step" : undefined} onClick={() => setStep("team")}>Team roles</button>
-      <button aria-current={step === "connectors" ? "step" : undefined} onClick={() => setStep("connectors")}>Connector setup</button>
-      <button aria-current={step === "aliases" ? "step" : undefined} onClick={() => setStep("aliases")}>Entity aliases</button>
-      <button aria-current={step === "data" ? "step" : undefined} onClick={() => setStep("data")}>Data policy</button>
-      <button aria-current={step === "verify" ? "step" : undefined} onClick={() => setStep("verify")}>Verify pipeline</button>
+  return <section className="panel notice settings setup-workspace" aria-label="Workspace setup">
+    <nav className="setup-navigation" aria-label="Setup steps">
+      {steps.map(key=><button type="button" key={key} aria-current={key===step?"step":undefined} onClick={()=>setStep(key)}>{setupSteps[key]}</button>)}
     </nav>
-    {error && <p role="alert">{error}</p>}
-    {!data && !error && <p role="status">Loading setup…</p>}
-    {data && step === "team" && <>
-      <SetupTeam path={path} team={data.team} changed={changed} />
-      <button onClick={() => setStep("connectors")}>Continue to connectors</button>
+    {step==="team"&&<>
+      {team.data?<SetupTeam path={path} team={team.data.team} changed={changed}/>:
+        <p role={team.error?"alert":"status"}>{team.error||"Loading team directory…"}</p>}
+      <div className="setup-next"><button onClick={()=>setStep("connectors")}>Continue to connectors</button></div>
     </>}
-    {data && step === "connectors" && <>
-      <SetupConnectors tenant={tenant} path={path} connectors={data.connectors} changed={changed} />
-      <button onClick={() => setStep("verify")}>Continue to verification</button>
+    {step==="connectors"&&<>
+      {inventory.data?<SetupConnectors tenant={tenant} path={path} connectors={inventory.data.connectors} refresh={refresh} changed={changed}/>:
+        <p role={inventory.error?"alert":"status"}>{inventory.error||"Loading connectors…"}</p>}
+      <div className="setup-next"><button onClick={()=>setStep("verify")}>Continue to verification</button></div>
     </>}
-    {data && step === "aliases" && <WorkspaceAliases key={tenant} tenant={tenant} path={path} />}
-    {data && step === "data" && <WorkspaceDataPolicy path={path + "/data-policy"} />}
-    {data && step === "verify" &&
-      <SetupVerify path={path} tenant={tenant} test={test} waiting={waiting} timedOut={timedOut}
-        refresh={changed} queued={(id) => { setTestID(id); setTimedOut(false); setWaiting(true); changed(); }} />}
+    {step==="aliases"&&<WorkspaceAliases tenant={tenant} path={path}/>}
+    {step==="data"&&<WorkspaceDataPolicy path={path+"/data-policy"}/>}
+    {step==="verify"&&<SetupVerify path={path} tenant={tenant} test={test} waiting={!!deadline} timedOut={timedOut}
+      loadError={check.error} loading={!check.data&&!check.error}
+      refresh={changed} queued={id=>{setTestID(id);setTimedOut(false);setDeadline(Date.now()+20000);changed();}}/>}
   </section>;
 }
 
@@ -1385,6 +1532,7 @@ function WorkspaceDataPolicy({ path }: { path: string }) {
   const { data, error } = useRecord<DataPolicyView>(path, refresh);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if(busy)return;
     const form = new FormData(event.currentTarget);
     const policy = { daily_events: Number(form.get("daily_events")), daily_bytes: Number(form.get("daily_bytes")),
       retention_days: Number(form.get("retention_days")) };
@@ -1397,9 +1545,27 @@ function WorkspaceDataPolicy({ path }: { path: string }) {
     finally { setBusy(false); }
   }
   if (!data) return <p role={error ? "alert" : "status"}>{error || "Loading data policy…"}</p>;
-  return <>
+  return <div className="setup-data-layout">
+    <section className="setup-card" aria-label="Data settings">
     <h2>Ingestion quotas and retention</h2>
-    <p>{data.usage.day} UTC · {data.usage.accepted_events.toLocaleString()} accepted events · {data.usage.accepted_bytes.toLocaleString()} accepted bytes</p>
+    <form key={refresh} aria-label="Data policy settings" className="setup-fields" onSubmit={save}>
+      <fieldset disabled={busy}><legend>Daily quotas</legend>
+        <label>Daily event quota<input type="number" name="daily_events" min={0} max={10000000000} defaultValue={data.policy.daily_events} required /></label>
+        <label>Daily byte quota<input type="number" name="daily_bytes" min={0} max={1000000000000000} defaultValue={data.policy.daily_bytes} required /></label>
+        <p className="muted">Daily quotas reset at midnight UTC. Enter 0 for an unlimited quota.</p>
+      </fieldset>
+      <fieldset disabled={busy}><legend>Retention</legend>
+        <label>Retention days<input type="number" name="retention_days" min={0} max={3650} defaultValue={data.policy.retention_days} required /></label>
+        <p className="muted">With archive storage configured, expired processed events move to cold storage. Linked alert and case evidence is preserved. Enter 0 to disable automatic expiry.</p>
+      </fieldset>
+      <button className="primary" disabled={busy}>{busy?"Saving…":"Save data policy"}</button>
+    </form>
+    {status && <p role="status">{status}</p>}
+    {(saveError||error)&&<p role="alert">{saveError||error}</p>}
+    </section>
+    <section className="setup-card" aria-label="Ingestion usage">
+    <h2>Ingestion usage</h2>
+    <p className="muted">{data.usage.day} UTC</p>
     <div className="usage-grid">
       <UsageCard name="Daily events" used={data.usage.accepted_events} limit={data.policy.daily_events}/>
       <UsageCard name="Daily bytes" used={data.usage.accepted_bytes} limit={data.policy.daily_bytes}/>
@@ -1408,22 +1574,19 @@ function WorkspaceDataPolicy({ path }: { path: string }) {
         <small>Processed events</small>
       </div>
     </div>
-    <p>Use 0 for an unlimited daily quota or to disable automatic expiry. Retention moves expired processed events to cold storage. Alert evidence and events linked to cases are preserved.</p>
-    <form key={refresh} className="search-form notice" onSubmit={save}>
-      <label>Daily event quota<input type="number" name="daily_events" min={0} max={10000000000} defaultValue={data.policy.daily_events} required /></label>
-      <label>Daily byte quota<input type="number" name="daily_bytes" min={0} max={1000000000000000} defaultValue={data.policy.daily_bytes} required /></label>
-      <label>Retention days<input type="number" name="retention_days" min={0} max={3650} defaultValue={data.policy.retention_days} required /></label>
-      <button disabled={busy}>Save data policy</button>
-    </form>
-    {status && <p role="status">{status}</p>}
-    {saveError && <p role="alert">{saveError}</p>}
-  </>;
+    </section>
+  </div>;
 }
 
 function SetupTeam({ path, team, changed }: { path: string; team: SetupMember[]; changed: () => void }) {
   const [query,search]=useState("");
+  const [roleFilter,setRoleFilter]=useState("");
   const input=useRef<HTMLInputElement>(null);
-  const members=team.filter(p=>p.subject.toLowerCase().includes(query.toLowerCase().trim()));
+  const roleCounts=new Map<string,number>();
+  for(const person of team)roleCounts.set(person.role,(roleCounts.get(person.role)??0)+1);
+  const roles=[...roleCounts.keys()].sort();
+  const term=query.toLowerCase().trim();
+  const members=team.filter(person=>(!roleFilter||person.role===roleFilter)&&person.subject.toLowerCase().includes(term));
   const [subject, setSubject] = useState("");
   const [role, setRole] = useState("analyst");
   const [busy, setBusy] = useState(false);
@@ -1431,6 +1594,7 @@ function SetupTeam({ path, team, changed }: { path: string; team: SetupMember[];
   const [error, setError] = useState("");
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if(busy)return;
     setBusy(true); setError(""); setStatus("");
     try {
       await api(path + "/team", { method: "PUT", body: JSON.stringify({ subject, role }) });
@@ -1438,32 +1602,34 @@ function SetupTeam({ path, team, changed }: { path: string; team: SetupMember[];
     } catch (err) { setError(message(err)); }
     finally { setBusy(false); }
   }
-  return <>
-    <h2>Team roles</h2>
-    <div className="facts"><span>{team.length} members</span><span>{team.filter(person => person.source === "scim").length} SCIM managed</span></div>
-    {team.length>0 && <Distribution label="Workspace roles" items={Array.from(new Set(team.map(member=>member.role))).sort().map((role,i)=>({
-      name:role,count:team.filter(member=>member.role===role).length,color:["var(--series-events)","var(--sev-low)","var(--sev-medium)"][i] ?? "var(--muted)"
-    }))}/>}
-    <div className="admin-split"><aside className="admin-editor"><h3>Manage access</h3><p>Use the immutable subject from your identity provider. Analysts can investigate and update cases. Viewers have read-only access.</p>
-    <form className="search-form notice" onSubmit={save}>
-      <label>Identity subject<input ref={input} value={subject} onChange={(event) => setSubject(event.target.value)} required maxLength={255} /></label>
-      <label>Workspace role<select value={role} onChange={(event) => setRole(event.target.value)}>
+  return <div className="setup-team-layout">
+    <section className="setup-card" aria-label="Manage workspace access"><h2>Manage access</h2>
+    <p className="muted">Use the immutable subject from your identity provider. Analysts can investigate and update cases. Viewers have read-only access.</p>
+    <form className="setup-fields" onSubmit={save}>
+      <label>Identity subject<input ref={input} value={subject} onChange={(event) => setSubject(event.target.value)} required maxLength={255} disabled={busy}/></label>
+      <label>Workspace role<select value={role} onChange={(event) => setRole(event.target.value)} disabled={busy}>
         <option value="analyst">Analyst</option><option value="viewer">Viewer</option><option value="remove">Remove access</option>
       </select></label>
-      <button disabled={busy}>Save team role</button>
+      <button className="primary" disabled={busy}>Save team role</button>
     </form>
     {status && <p role="status">{status}</p>}
     {error && <p role="alert">{error}</p>}
-    </aside><section><h3>Member directory</h3>
-    <input type="search" aria-label="Search team" placeholder="Search identity subjects" value={query} onChange={e=>search(e.target.value)}/>
+    </section><section className="setup-card"><header className="setup-card-head"><h2>Member directory</h2><small>{team.length} members · {team.filter(person=>person.source==="scim").length} SCIM managed</small></header>
+    <div className="setup-directory-tools">
+      <label>Search team<input type="search" placeholder="Identity subject" value={query} onChange={e=>search(e.target.value)}/></label>
+      <label>Filter team by role<select value={roleFilter} onChange={e=>setRoleFilter(e.target.value)}>
+        <option value="">All roles</option>{roles.map(value=><option key={value} value={value}>{value} ({roleCounts.get(value)})</option>)}
+      </select></label>
+    </div>
     {!members.length&&<p>No matching members</p>}
-    <ul className="entity-events" aria-label="Workspace team">
+    <ul className="setup-directory" aria-label="Workspace team">
       {members.map((person) => <li key={person.subject}>
-        <span>{person.subject} · {person.role}{person.source === "scim" ? " · SCIM managed" : person.managed ? "" : " · Deployment managed"}</span>
+        <div><strong>{person.subject} · {person.role}</strong>
+          <small>{person.source==="scim"?"SCIM managed":person.managed?"Workspace managed":"Deployment managed"}</small></div>
         {person.managed && <button onClick={() => { setSubject(person.subject); setRole(person.role); input.current?.focus(); }}>Edit {person.subject}</button>}
       </li>)}
-    </ul></section></div>
-  </>;
+    </ul></section>
+  </div>;
 }
 
 const providerSetup: Record<string, { binary: string; permission: string; guide: string }> = {
@@ -1473,12 +1639,16 @@ const providerSetup: Record<string, { binary: string; permission: string; guide:
   defender: { binary: "defender-connector", permission: "Grant the Microsoft tenant application Microsoft Graph SecurityAlert.Read.All and administrator consent.", guide: "Defender deployment guide (deploy/DEFENDER.md)" },
 };
 
-function SetupConnectors({ path, tenant, connectors, changed, inventory }: {
-  inventory?:[string,(value:string)=>void];
+function SetupConnectors({ path, tenant, connectors, changed, initialSource="", refresh=0 }: {
+  initialSource?:string;refresh?:number;
   tenant: string; path: string; connectors: SetupConnector[]; changed: () => void;
 }) {
-  const localSearch=useState("");
-  const [inventoryQuery,searchInventory]=inventory??localSearch;
+  const [inventoryQuery,searchInventory]=useState(initialSource);
+  const [selected,inspect]=useState(initialSource);
+  const [tab,setTab]=useState(initialSource?"Source inventory":"Register");
+  const [confirmation,confirm]=useState<{action:"rotate"|"revoke";source:string}>();
+  const verification=useRecord<{connectors:SetupConnector[]}>(tab==="Source inventory"&&selected?
+    path+"/connectors?"+new URLSearchParams({source:selected}):"",refresh,undefined,true);
   const [limit,setLimit]=useState(12);
   const formRef=useRef<HTMLFormElement>(null);
   const needle=inventoryQuery.trim().toLowerCase();
@@ -1488,21 +1658,33 @@ function SetupConnectors({ path, tenant, connectors, changed, inventory }: {
   const [providerChoice, setProviderChoice] = useState("webhook");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice,setNotice] = useState("");
+  function changeTab(next:string) {
+    if(busy||next===tab)return;
+    setTab(next);setEditing(undefined);setCredential(undefined);confirm(undefined);setError("");setNotice("");
+  }
   async function save(action: string, source: string, provider = "", reference = "", minutes = 0, defenderTenant = "") {
-    setBusy(true); setError(""); setCredential(undefined);
+    if(busy)return;
+    setBusy(true); setError(""); setNotice(""); setCredential(undefined);
     try {
       const result = await api<{ token?: string }>(path + "/connectors", { method: "POST",
         body: JSON.stringify({ action, source, provider, secret_ref: reference, stale_after_minutes: minutes, defender_tenant_id: defenderTenant }) });
       if(action==="register"){
         formRef.current?.reset();
+        setProviderChoice("webhook");
         searchInventory("");
         setLimit(12);
       }
       if (result.token) setCredential({ source, token: result.token });
+      else setNotice(action==="revoke"?"Collector token revoked.":"Connector settings saved.");
+      confirm(undefined);
       setEditing(undefined);
       changed();
     } catch (err) { setError(message(err)); }
     finally { setBusy(false); }
+  }
+  function credentialAction(action:"rotate"|"revoke",source:string) {
+    confirm({action,source});setError("");setNotice("");setCredential(undefined);
   }
   function register(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1511,8 +1693,10 @@ function SetupConnectors({ path, tenant, connectors, changed, inventory }: {
       String(form.get("reference")), Number(form.get("freshness")), String(form.get("defender_tenant") ?? ""));
   }
   return <>
-    <div className="connector-layout"><section>
-    <h2>Connectors</h2>
+    <div className="connector-admin">
+    <ModuleViews label="Connector management views" options={["Register","Source inventory"]} active={tab} change={changeTab}/>
+    {(tab==="Register"||editing)&&<section className="connector-setup-form">
+    <h2>{editing?"Connector settings":"Register a connector"}</h2>
     <div className="facts"><span>{connectors.length} registered</span><span>{connectors.filter(item => item.active).length} active credentials</span><span>{connectors.filter(item => !item.active).length} revoked</span></div>
     <p>Store the collector token in your secret manager. The reference records where your runner should obtain the token. Send events to <code>/api/v1/ingest/events</code>.</p>
     <form ref={formRef} className="search-form notice" key={editing?.source ?? "new"} onSubmit={register}>
@@ -1524,62 +1708,82 @@ function SetupConnectors({ path, tenant, connectors, changed, inventory }: {
         {providerChoice === "defender" && <label>Microsoft Entra tenant ID<input name="defender_tenant" required maxLength={36} /></label>}
       </>}
       {!editing && providerSetup[providerChoice] && <p>{providerSetup[providerChoice].permission}</p>}
-      <label>Secret reference<input name="reference" placeholder="secret://workspace/collector" defaultValue={editing?.secret_ref} required maxLength={209} /></label>
+      <label>Secret reference<input name="reference" placeholder="secret://workspace/collector" defaultValue={editing?.secret_ref} required maxLength={209} autoComplete="off" spellCheck={false}/></label>
       <label>Stale after minutes<input name="freshness" type="number" min={1} max={10080} required defaultValue={editing?.stale_after_minutes ?? 60} /></label>
       <button disabled={busy}>{editing ? "Save connector settings" : "Register connector"}</button>
       {editing && <button type="button" onClick={() => setEditing(undefined)}>Cancel settings</button>}
     </form>
+    </section>}
     {error && <p role="alert">{error}</p>}
-    {credential && <section className="notice" aria-label="New collector token">
+    {notice && <p role="status">{notice}</p>}
+    {credential && <section className="notice connector-credential" aria-label="New collector token">
       <p>Save this one-time token for {credential.source} before leaving this step.</p>
-      <label>Collector token<input value={credential.token} readOnly autoComplete="off" spellCheck={false} /></label>
+      <label>Collector token<input value={credential.token} readOnly autoComplete="off" spellCheck={false} onFocus={e=>e.currentTarget.select()}/></label>
       <button onClick={() => setCredential(undefined)}>Hide token</button>
     </section>}
-    </section><section>
+    {tab==="Source inventory"&&!editing&&<section className="connector-managed-list">
     <div className="section-line"><h3>Source inventory</h3><button onClick={changed}>Refresh connector verification</button></div>
     <label className="inventory-search">Find a registered source
       <input type="search" placeholder="Name or provider" value={inventoryQuery} onChange={e=>{searchInventory(e.target.value);setLimit(12);}}/>
     </label>
     <ul className="entity-events" aria-label="Workspace connectors">
-      {matches.slice(0,limit).map((item) => <li key={(item.managed ? "managed:" : "deployment:") + item.source}>
-        <strong>{item.source} · {item.provider}</strong>
+      {matches.slice(0,limit).map(item=>{
+        const detail=verification.data?.connectors.find(record=>record.source===item.source&&record.managed===item.managed);
+        return <li key={(item.managed ? "managed:" : "deployment:") + item.source}>
+        <button className="connector-managed-row" type="button" aria-expanded={selected===item.source}
+          disabled={busy} onClick={()=>{inspect(selected===item.source?"":item.source);confirm(undefined);setCredential(undefined);setError("");setNotice("");}}>
+          <strong>{item.source}</strong><span>{item.provider} · {item.active?"Active":"Revoked"}</span></button>
+        {selected===item.source&&<div className="connector-managed-detail">
         <span>{item.active ? "Credential active" : "Credential revoked"} · Stale after {item.stale_after_minutes} minutes</span>
-        {item.defender_tenant_id && <span>Microsoft tenant {item.defender_tenant_id}</span>}
-        {item.secret_ref && <code>{item.secret_ref}</code>}
-        {item.active && providerSetup[item.provider] && <p>Configure the <code>{providerSetup[item.provider]?.binary}</code> job with the saved collector token and provider credentials. Run it once to check access, then schedule recurring collection. See {providerSetup[item.provider]?.guide}.</p>}
-        {item.poll_state ? <span>Last provider poll · {connectorStates[item.poll_state]}{item.poll_at && " · " + formatDate(item.poll_at)}
-          {item.poll_error && " · " + (connectorErrors[item.poll_error] ?? "Check the collector job")}
-        </span> : item.active && providerSetup[item.provider] && <span>Waiting for provider poll</span>}
-        {item.provider === "misp" ? <span>Review indicator counts and sync freshness in Threat intel.</span> : item.first_event_id ? <div className="form-actions">
-          <a href={evidenceURL(tenant, "event", item.first_event_id)}>First retained event</a>
-          {item.first_event_at && <time>{formatDate(item.first_event_at)}</time>}
-          {item.first_event_alert_id && <a href={evidenceURL(tenant, "alert", item.first_event_alert_id)}>Alert from first event</a>}
-          {item.recent_alert_id && item.recent_alert_id !== item.first_event_alert_id &&
-            <a href={evidenceURL(tenant, "alert", item.recent_alert_id)}>Alert from recent events</a>}
-        </div> : item.active && <span>Waiting for first event</span>}
+        {detail?.defender_tenant_id && <span>Microsoft tenant {detail.defender_tenant_id}</span>}
+        {detail?.secret_ref && <code>{detail.secret_ref}</code>}
+        {detail?<ConnectorVerification item={detail} tenant={tenant}/>:
+          verification.error?<p role="alert">{verification.error}</p>:<p role="status">Checking source verification…</p>}
         {item.managed && <div className="form-actions">
-          <button disabled={busy} onClick={() => { setEditing(item); requestAnimationFrame(()=>formRef.current?.querySelector("input")?.focus()); }}>Edit {item.source}</button>
-          <button disabled={busy} onClick={() => void save("rotate", item.source)}>Rotate {item.source} token</button>
-          {item.active && <button disabled={busy} onClick={() => void save("revoke", item.source)}>Revoke {item.source} token</button>}
+          <button disabled={busy||!detail} onClick={() => { setEditing(detail); requestAnimationFrame(()=>formRef.current?.querySelector("input")?.focus()); }}>Edit {item.source}</button>
+          <button disabled={busy} onClick={() => credentialAction("rotate", item.source)}>Rotate {item.source} token</button>
+          {item.active && <button disabled={busy} onClick={() => credentialAction("revoke", item.source)}>Revoke {item.source} token</button>}
         </div>}
-      </li>)}
+        {confirmation?.source===item.source&&<section className="connector-confirm" aria-label="Confirm credential change">
+          <p>{confirmation.action==="rotate"?"A replacement token will be issued. Update the runner before its next delivery.":"This credential will stop accepting new deliveries."}</p>
+          <div className="form-actions"><button disabled={busy} onClick={()=>confirm(undefined)}>Cancel</button>
+          <button className="primary" disabled={busy} onClick={()=>void save(confirmation.action,item.source)}>{confirmation.action==="rotate"?"Confirm rotation":"Confirm revocation"}</button></div>
+        </section>}
+        </div>}
+      </li>;})}
     </ul>
     {matches.length>limit&&<button onClick={()=>setLimit(n=>n+12)}>Show more sources ({matches.length-limit} remaining)</button>}
     {needle&&!matches.length&&<p role="status">No matching sources</p>}
     {!connectors.length && <p className="muted">No sources registered yet.</p>}
-    </section></div>
+    </section>}</div>
   </>;
 }
 
-function SetupVerify({ path, tenant, test, waiting, timedOut, refresh, queued }: {
+function ConnectorVerification({item,tenant}:{item:SetupConnector;tenant:string}) {
+  const provider=providerSetup[item.provider];
+  return <>
+    {item.active&&provider&&<p>Configure the <code>{provider.binary}</code> job with the saved collector token and provider credentials. Run it once to check access, then schedule collection. See {provider.guide}.</p>}
+    {item.poll_state ? <span>Last provider poll · {connectorStates[item.poll_state]}{item.poll_at&&" · "+formatDate(item.poll_at)}
+      {item.poll_error&&" · "+(connectorErrors[item.poll_error]??"Check the collector job")}</span> :
+      item.active&&provider&&<span>Waiting for provider poll</span>}
+    {item.provider==="misp"?<span>Review indicator counts and sync freshness under MISP feeds.</span>:
+      item.first_event_id?<div className="form-actions">
+        <a href={evidenceURL(tenant,"event",item.first_event_id)}>First retained event</a>
+        {item.first_event_at&&<time>{formatDate(item.first_event_at)}</time>}
+        {item.first_event_alert_id&&<a href={evidenceURL(tenant,"alert",item.first_event_alert_id)}>Alert from first event</a>}
+        {item.recent_alert_id&&item.recent_alert_id!==item.first_event_alert_id&&<a href={evidenceURL(tenant,"alert",item.recent_alert_id)}>Alert from recent events</a>}
+      </div>:item.active&&<span>Waiting for first event</span>}
+  </>;
+}
+
+function SetupVerify({ path, tenant, test, waiting, timedOut, refresh, queued,loadError,loading }: {
   path: string; tenant: string; test?: SetupState["test"]; waiting: boolean; timedOut: boolean; refresh: () => void; queued: (id: string) => void;
+  loadError:string;loading:boolean;
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  function link(kind: string, id: string) {
-    return "/?" + new URLSearchParams({ evidence: kind, id, tenant });
-  }
   async function send() {
+    if(busy)return;
     setBusy(true); setError("");
     try {
       const result = await api<{ event_id: string }>(path + "/test", { method: "POST", body: "{}" });
@@ -1588,18 +1792,26 @@ function SetupVerify({ path, tenant, test, waiting, timedOut, refresh, queued }:
     catch (err) { setError(message(err)); }
     finally { setBusy(false); }
   }
-  return <>
-    <h2>Verify pipeline</h2>
-    <p>Send a synthetic failed sign-in to verify durable intake, event search, and detection. Check real collector freshness in Operations after the runner sends data.</p>
-    <button disabled={busy} onClick={() => void send()}>Send pipeline test</button>
-    {error && <p role="alert">{error}</p>}
+  return <section className="setup-card" aria-label="Pipeline verification">
+    <header className="setup-card-head">
+      <div><h2>Verify pipeline</h2><p className="muted">Send a synthetic failed sign-in to check intake, event search, and detection.</p></div>
+      <button className="primary" disabled={busy||waiting} onClick={()=>void send()}>{busy?"Sending…":"Send pipeline test"}</button>
+    </header>
+    <ol className="setup-pipeline" aria-label="Pipeline test stages">
+      <li data-state={test?"complete":"waiting"}><strong>Intake</strong><span>{test?"Event received":waiting?"Checking receipt":"Awaiting a test"}</span></li>
+      <li data-state={test?"complete":"waiting"}><strong>Event search</strong>{test?
+        <a href={evidenceURL(tenant,"event",test.event_id)}>Open test event</a>:<span>Awaiting a stored event</span>}</li>
+      <li data-state={test?.alert_id?"complete":test&&!test.pending?"attention":"waiting"}><strong>Detection</strong>{test?.alert_id?
+        <a href={evidenceURL(tenant,"alert",test.alert_id)}>Open test alert</a>:
+        <span>{test&&!test.pending?"Processed without an alert":"Awaiting detection"}</span>}</li>
+    </ol>
+    {(error||loadError)&&<p role="alert">{error||loadError}</p>}
+    {loading&&!waiting&&<p role="status">Loading the latest test result…</p>}
     {!timedOut && (waiting || test?.pending) && <p role="status">Waiting for detection…</p>}
     {timedOut && <p role="status">Detection has not finished. Check again or review the queue in Operations.</p>}
-    {(timedOut || test?.pending) && <button onClick={refresh}>Refresh test result</button>}
-    {test && <p><a href={link("event", test.event_id)}>Open test event</a></p>}
-    {test?.alert_id && <p><a href={link("alert", test.alert_id)}>Open test alert</a></p>}
+    {(timedOut || test?.pending || loadError) && <button onClick={refresh}>Refresh test result</button>}
     {test && !test.pending && !test.alert_id && <p>The test was processed without an alert. Check that the failed sign-in rule is installed.</p>}
-  </>;
+  </section>;
 }
 
 type CaseDelivery = {
@@ -1795,7 +2007,7 @@ function AssignmentHistory({ path, refresh }: { path: string; refresh: number })
   const [before, setBefore] = useState<number>();
   const { data, error } = useRecord<{ items: CaseAssignment[]; next?: number }>(
     path + "/assignments" + (before ? "?before=" + before : ""), refresh);
-  return <section aria-label="Assignment history">
+  return <section className="case-section-content" aria-label="Assignment history">
     <h3>Assignment history</h3>
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading assignment history…</p>}
@@ -1900,7 +2112,7 @@ function DetectionPanel({ base, membership }: { base: string; membership: Member
   const [selected, setSelected] = useState("");
   const [creating, setCreating] = useState(false);
   const path = base + "/rules";
-  const { data, error } = useRecord<{ items: DetectionVersion[];published?:Record<string,{version:number;enabled:boolean}> }>(path, refresh);
+  const { data, error } = useRecord<{ items: DetectionVersion[];published?:Record<string,{version:number;enabled:boolean}> }>(path+"?view=summary", refresh);
   const canAuthor = membership.scopes.includes("rules:author");
   function saved(version: DetectionVersion) {
     setCreating(false);setStage("All rules");setQuery("");
@@ -1923,14 +2135,16 @@ function DetectionPanel({ base, membership }: { base: string; membership: Member
       {canAuthor && <button className="primary" onClick={e=>{origin.remember(e.currentTarget);setCreating(!creating);setSelected("");}}>{creating?"Cancel new rule":"New rule"}</button>}
     </header>
 
-    <div className="rule-library">
-      <input type="search" aria-label="Search rules" placeholder="Search rules, sources, authors or technique IDs" value={query} onChange={e=>setQuery(e.target.value)}/>
+    <div className="rule-library" role="search" aria-label="Filter detection rules">
+      <input type="search" aria-label="Search rules" placeholder="Rule, source, author or technique" maxLength={200} value={query} onChange={e=>setQuery(e.target.value)}/>
+      <div className="rule-stage-filters" role="group" aria-label="Rule status">
       {["All rules","Needs testing","Awaiting review","Published","Rejected"].map(label=>{
         const count=items.filter(v=>label==="All rules"||category(v)===label).length;
         return <button key={label} aria-pressed={stage===label} onClick={()=>setStage(label)}>{label} · {count}
           {!!items.length && label!=="All rules" && <i aria-hidden="true" style={{width:100*count/items.length+"%"}}/>}
         </button>;
       })}
+      </div>
     </div>
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading rules…</p>}
@@ -1943,9 +2157,11 @@ function DetectionPanel({ base, membership }: { base: string; membership: Member
         return <li key={item.id}>
           <button className="rule-row" aria-expanded={item.id===selected} aria-label={d.title+" · v"+item.version+" "+item.state}
             onClick={e=>{origin.remember(e.currentTarget);setCreating(false);setSelected(item.id===selected?"":item.id);}}>
-            <span><strong>{d.title}</strong><small>{d.sequence?d.sequence.steps.length+" ordered steps":d.source || "All sources"} · {d.attack_techniques?.join(", ") || "Unmapped"}</small></span>
-            <Severity level={d.severity}/><span>v{item.version} · {category(item)}<small>{live?"v"+live.version+(live.enabled?" active":" disabled"):"Never published"}</small></span>
-            <span>{item.id===selected?"●":"›"}</span>
+            <span className="rule-card-stage" data-state={item.state}>{category(item)}</span>
+            <Severity level={d.severity}/>
+            <strong className="rule-card-title">{d.title}</strong>
+            <span className="rule-card-meta">{d.sequence?d.sequence.steps.length+" ordered steps":d.source || "All sources"} · {d.attack_techniques?.join(", ") || "Unmapped"}</span>
+            <span className="rule-card-version">v{item.version}</span><small>{live?"v"+live.version+(live.enabled?" active":" disabled"):"Never published"}</small>
           </button>
 
         </li>;
@@ -1956,7 +2172,8 @@ function DetectionPanel({ base, membership }: { base: string; membership: Member
     close={()=>{setCreating(false);setSelected("");origin.restore();}}>
     <div className="rule-studio studio-content">
       <h2>{creating?"Create detection rule":items.find(item=>item.id===selected)?.definition.title}</h2>
-      {creating?<DetectionForm path={path} saved={saved}/>:<DetectionHistory path={path+"/"+selected+"/versions"} membership={membership} refresh={refresh} saved={saved}/>}
+      {creating?<DetectionForm path={path} saved={saved}/>:<DetectionHistory path={path+"/"+selected+"/versions"} membership={membership} refresh={refresh}
+        saved={saved} changed={()=>setRefresh(count=>count+1)}/>}
     </div>
   </RecordPane>}
   </div>;
@@ -2075,25 +2292,36 @@ function DetectionForm({ path, original, saved }: {
   </form>;
 }
 
-function DetectionHistory({ path, membership, refresh, saved }: {
-  path: string; membership: Membership; refresh: number; saved: (version: DetectionVersion) => void;
+function DetectionHistory({ path, membership, refresh, saved, changed }: {
+  path: string; membership: Membership; refresh: number; saved: (version: DetectionVersion) => void; changed:()=>void;
 }) {
   const [before, setBefore] = useState(0);
   const [editing, setEditing] = useState(false);
+  const [version, setVersion] = useState(0);
   const { data, error } = useRecord<{ items: DetectionVersion[]; next?: number }>(
     path + (before ? "?before=" + before : ""), refresh);
   const latest = data?.items[0];
-  return <div className="rule-history"><h3>Version history</h3>
+  const current = data?.items.find(item=>item.version===version) ?? latest;
+  const previous = current && data?.items.find(item=>item.version<current.version && (item.state==="published" || item.state==="superseded"))
+    || (current && data?.items.find(item=>item.version<current.version));
+  return <div className="rule-history">
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading versions…</p>}
+    <div className="rule-version-toolbar"><h3>Version history</h3>
+    {current && !editing && <label>Version<select value={current.version} onChange={event=>setVersion(Number(event.target.value))}>
+      {data?.items.map(item=><option key={item.version} value={item.version}>Version {item.version} · {item.state}</option>)}
+    </select></label>}
     {!before && latest && latest.state !== "draft" && membership.scopes.includes("rules:author") &&
       <button onClick={() => setEditing(!editing)}>{editing ? "Cancel draft" : "Draft next version"}</button>}
+    </div>
     {editing && latest && <DetectionForm key={latest.version} path={path} original={latest.definition}
-      saved={(item) => { setEditing(false); saved(item); }} />}
-    {!editing && data?.items.map((item,i) => <DetectionVersionPanel previous={data.items.slice(i+1).find(v=>v.state==="published") ?? data.items[i+1]} key={item.version} path={path + "/" + item.version}
-      item={item} membership={membership} saved={saved} />)}
-    {before > 0 && <button onClick={() => { setBefore(0); setEditing(false); }}>Latest versions</button>}
-    {data?.next && <button onClick={() => { setBefore(data.next!); setEditing(false); }}>Older versions</button>}
+      saved={(item) => { setEditing(false); setVersion(0); saved(item); }} />}
+    {!editing && current && <DetectionVersionPanel previous={previous} key={current.version} path={path + "/" + current.version}
+      item={current} membership={membership} changed={changed} />}
+    <div className="rule-version-pages">
+      {before > 0 && <button onClick={() => { setVersion(0); setBefore(0); }}>Latest versions</button>}
+      {data?.next && <button disabled={editing} onClick={() => { setVersion(0); setBefore(data.next!); }}>Older versions</button>}
+    </div>
   </div>;
 }
 
@@ -2128,9 +2356,9 @@ function RuleEvidence({ examples, tenant }: { examples: DetectionExample[]; tena
   </section>;
 }
 
-function DetectionVersionPanel({ path, item, membership, saved, previous }: {
+function DetectionVersionPanel({ path, item, membership, changed, previous }: {
   previous?:DetectionVersion;
-  path: string; item: DetectionVersion; membership: Membership; saved: (version: DetectionVersion) => void;
+  path: string; item: DetectionVersion; membership: Membership; changed:()=>void;
 }) {
   const [hours, setHours] = useState(24);
   const [run, setRun] = useState<DetectionRun>();
@@ -2139,15 +2367,16 @@ function DetectionVersionPanel({ path, item, membership, saved, previous }: {
   const d = item.definition;
   const reviewedByAnotherUser = membership.scopes.includes("rules:review") && item.author !== "user:" + membership.subject;
   async function act(action: "dry-run" | "publish" | "reject") {
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
       if (action === "dry-run") {
         setRun(await api<DetectionRun>(path + "/dry-run", { method: "POST", body: JSON.stringify({ hours }) }));
-        saved(item);
       } else {
-        saved(await api<DetectionVersion>(path + "/decision", { method: "POST", body: JSON.stringify({ decision: action }) }));
+        await api<DetectionVersion>(path + "/decision", { method: "POST", body: JSON.stringify({ decision: action }) });
       }
+      changed();
     } catch (err) {
       setError(message(err));
     } finally {
@@ -2155,8 +2384,7 @@ function DetectionVersionPanel({ path, item, membership, saved, previous }: {
     }
   }
   const result = run ?? item.last_dry_run;
-  return <details open={item.state === "draft"}>
-    <summary>Version {item.version} · {item.state}</summary>
+  return <div className="rule-version-card" aria-label={"Version "+item.version+" · "+item.state}>
     <div className="version-workspace">
     <section className="version-logic" aria-label="Rule configuration">
     <h4>Rule configuration</h4>
@@ -2197,7 +2425,7 @@ function DetectionVersionPanel({ path, item, membership, saved, previous }: {
     </>}
     {error && <p role="alert">{error}</p>}
     </div>
-  </details>;
+  </div>;
 }
 
 type MISPFeedHealth = {
@@ -2205,18 +2433,48 @@ type MISPFeedHealth = {
   attempt?: number; reported_at?: string; last_synced_at?: string; last_sync_count?: number;
 };
 
-function MISPFeedList({ base, refresh, selectFeed,standalone }: { standalone?:boolean; base: string; refresh: number; selectFeed: (feed: string) => void }) {
+function MISPFeedList({ base, refresh, selectFeed,standalone,inspector=false,historyRefresh=refresh }: { standalone?:boolean; inspector?:boolean; base: string; refresh: number; historyRefresh?:number; selectFeed: (feed: string) => void }) {
   const [history, setHistory] = useState("");
+  const [historyRevision,updateHistory]=useState(0);
+  const origin=useRecordOrigin();
   const { data, error } = useRecord<{ items: MISPFeedHealth[] }>(base + "/threat-intel/feeds", refresh);
   if (error) return <p role="alert">{error}</p>;
   if (!data?.items.length) return standalone?<p role="status">{data?"No MISP feeds are configured in this workspace.":"Checking MISP feeds…"}</p>:null;
+  if(inspector){
+    const item=data.items.find(feed=>feed.source===history);
+    return <div className="record-layout connection-list">
+      <section className="connection-catalog" aria-label="MISP feed inventory">
+        <header className="resource-head"><h3>MISP feed inventory</h3><small>{data.items.length} configured</small></header>
+        <div className="connection-cards">{data.items.map(feed=><button key={feed.source} className="connection-row"
+          aria-pressed={history===feed.source} onClick={e=>{
+            origin.remember(e.currentTarget);setHistory(history===feed.source?"":feed.source);
+          }}><span className="connection-card-name"><strong>{feed.source}</strong><small>MISP</small></span>
+          <span className="connection-card-poll" data-poll={feed.state}>{mispConnectionState(feed)}</span>
+          <small className="connection-card-receipt">{feed.last_synced_at?formatDate(feed.last_synced_at):"No successful sync yet"}</small>
+        </button>)}</div>
+      </section>
+      {item&&<RecordPane key={item.source} title="MISP feed details" back="← MISP feeds" scrollContent close={()=>{setHistory("");origin.restore();}}>
+        <div className="connector-reader"><header className="connector-record-head"><div><h2>{item.source}</h2><p>{mispConnectionState(item)}</p></div>
+          <button onClick={()=>selectFeed("misp/"+item.source)}>View indicators for {item.source}</button></header>
+          {item.active&&item.error_code&&<p role="status">{connectorErrors[item.error_code]??"Connector error"}</p>}
+          <dl className="connector-facts">
+            <div><dt>Last attempt</dt><dd>{item.reported_at?formatDate(item.reported_at):"None reported"}</dd></div>
+            <div><dt>Last successful sync</dt><dd>{item.last_synced_at?formatDate(item.last_synced_at):"None reported"}</dd></div>
+            <div><dt>Indicators in last sync</dt><dd>{item.last_sync_count??"—"}</dd></div>
+            {item.attempt!=null&&<div><dt>Attempt</dt><dd>{item.attempt}</dd></div>}
+          </dl>
+          <div className="resource-head"><h3>Health history</h3><button onClick={()=>updateHistory(n=>n+1)}>Refresh history</button></div>
+          <ConnectorHistory path={base+"/operations/health-history?source="+encodeURIComponent(item.source)} refresh={historyRefresh+historyRevision}/>
+        </div>
+      </RecordPane>}
+    </div>;
+  }
   return <section aria-labelledby="misp-feeds-heading">
     <h2 id="misp-feeds-heading">MISP feeds</h2>
     <ul className="entity-events" aria-label="MISP feed status">
       {data.items.map((item) => <li key={item.source}>
         <strong>{item.source}</strong>
-        <span>{item.active ? (item.state ? connectorStates[item.state] : "Waiting for first sync") : "Credential revoked"}
-          {item.active && item.stale && " · Stale"}</span>
+        <span>{mispConnectionState(item)}</span>
         {item.active && item.error_code && <span>{connectorErrors[item.error_code] ?? "Connector error"}</span>}
         {item.reported_at && <span>Last attempt {formatDate(item.reported_at)} · Attempt {item.attempt}</span>}
         {item.last_synced_at && <span>Last successful sync {formatDate(item.last_synced_at)} · {item.last_sync_count} indicators</span>}
@@ -2233,101 +2491,206 @@ function MISPFeedList({ base, refresh, selectFeed,standalone }: { standalone?:bo
   </section>;
 }
 
-type CatalogIndicator = Omit<IOCMatch, "fields" | "matched_at"> & { active: boolean; expires_at: string };
+function mispConnectionState(item:MISPFeedHealth) {
+  return item.active?(item.state?connectorStates[item.state]:"Waiting for first sync")+(item.stale?" · Stale":""):"Credential revoked";
+}
 
-function ThreatIntelligence({ base, refresh, canImport,initialFeed }: { initialFeed:string; base: string; refresh: number; canImport: boolean }) {
+type CatalogIndicator = Omit<IOCMatch, "fields" | "matched_at"> & {
+  active:boolean; expires_at:string; first_seen:string; last_seen:string;
+};
+type IndicatorMatch = {
+  event_id:string; source_event_id:string; source:string; matched_at:string;
+  fields:string[]; alert_id?:string; case_id?:string;
+};
+
+const indicatorTypes:Record<string,string>={domain:"Domain",ipv4:"IPv4",ipv6:"IPv6",sha256:"SHA-256"};
+function indicatorKey(item:CatalogIndicator) {return JSON.stringify([item.kind,item.value,item.feed]);}
+function indicatorStatus(item:CatalogIndicator) {
+  return !item.active?"Withdrawn":Date.parse(item.expires_at)<=Date.now()?"Expired":"Active";
+}
+
+function ThreatIntelligence({base,tenant,refresh,canImport,canInvestigate,initialFeed}:{
+  initialFeed:string;base:string;tenant:string;refresh:number;canImport:boolean;canInvestigate:boolean;
+}) {
   const origin=useRecordOrigin();
   const [importing,begin]=useState(false);
   const [selected,select]=useState<CatalogIndicator>();
-  function close(){begin(false);select(undefined);setError("");origin.restore();}
-  const [localRefresh, setLocalRefresh] = useState(0);
-  const [filter, setFilter] = useState(initialFeed);
-  const [content, setContent] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
-  const path = base + "/threat-intel";
-  const { data, error: listError } = useRecord<{ items: CatalogIndicator[]; limited: boolean }>(
-    path + (filter ? "?feed=" + encodeURIComponent(filter) : ""), refresh + localRefresh);
+  const [view,setView]=useState("Indicators");
+  const [revision,reload]=useState(0);
+  const [filter,setFilter]=useState({feed:initialFeed,q:"",kind:"",state:""});
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [status,setStatus]=useState("");
+  const path=base+"/threat-intel";
+  const query=path+"?"+new URLSearchParams({...filter,limit:String(consolePageSize)});
+  const filtered=Object.values(filter).some(Boolean);
 
-  async function importFeed(event: FormEvent<HTMLFormElement>) {
+  function close() {begin(false);select(undefined);setError("");origin.restore();}
+  function filterFeed(feed:string) {
+    setFilter({feed,q:"",kind:"",state:""});select(undefined);setView("Indicators");
+  }
+  async function importFeed(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const file = form.get("file");
-    const feed = String(form.get("feed")).trim();
-    setError("");
-    setStatus("");
-    setBusy(true);
+    if(busy)return;
+    const form=new FormData(event.currentTarget);
+    const file=form.get("file");
+    const feed=String(form.get("feed")).trim();
+    setError("");setStatus("");setBusy(true);
     try {
-      if (file instanceof File && file.size > 500 * 1024) throw new Error("Choose a JSON file under 500 KB.");
-      const entries: unknown = JSON.parse(file instanceof File && file.size > 0 ? await file.text() : content);
-      const result = await api<{ imported: number; withdrawn: number }>(path, {
-        method: "POST", body: JSON.stringify({ feed, indicators: entries }),
+      const hasFile=file instanceof File && file.size>0;
+      const pasted=String(form.get("content") ?? "");
+      if((hasFile ? file.size:new TextEncoder().encode(pasted).length)>500*1024) {
+        throw new Error("Choose or paste a JSON array under 500 KB.");
+      }
+      const entries:unknown=JSON.parse(hasFile?await file.text():pasted);
+      if(!Array.isArray(entries)||entries.length===0||entries.length>500)throw new Error("Enter between 1 and 500 indicators.");
+      const result=await api<{ imported:number; withdrawn:number }>(path,{
+        method:"POST",body:JSON.stringify({feed,indicators:entries}),
       });
-      close();setContent("");
-      setStatus("Imported " + result.imported + " indicators from " + feed + ".");
-      setFilter(feed);
-      setLocalRefresh((value) => value + 1);
-    } catch (failure) {
-      setError(failure instanceof SyntaxError ? "Enter a valid JSON array of indicators." : message(failure));
-    } finally {
-      setBusy(false);
-    }
+      close();
+      setStatus("Imported "+result.imported+" indicators from "+feed+"."+(result.withdrawn?" Withdrawn indicators: "+result.withdrawn+".":""));
+      filterFeed(feed);reload(value=>value+1);
+    } catch(failure) {
+      setError(failure instanceof SyntaxError?"Enter a valid JSON array of indicators.":message(failure));
+    } finally {setBusy(false);}
   }
 
-  const item=data?.items.find(i=>i.value===selected?.value&&i.feed===selected.feed&&i.kind===selected.kind);
-  return <div className="record-layout studio-layout intel-studio"><section className="panel notice">
-    <div className="resource-head"><h2>Indicator library</h2>{data && <span>{data.items.length} shown</span>}
-      {canImport&&<button className="primary" disabled={importing} onClick={e=>{origin.remember(e.currentTarget);select(undefined);begin(true);setStatus("");}}>Import indicator feed</button>}</div>
-    <MISPFeedList base={base} refresh={refresh} selectFeed={setFilter} />
-
-    {status && <p role="status">{status}</p>}
-    <form className="search-form feed-filter" onSubmit={(event) => {
-      event.preventDefault();
-      setFilter(String(new FormData(event.currentTarget).get("catalogFeed")).trim());
-    }}>
-      <label>Filter by feed<input key={filter} defaultValue={filter} name="catalogFeed" maxLength={128} /></label>
-      <button className="primary">Filter indicators</button>
-      {filter && <button type="button" onClick={() => setFilter("")}>Show all feeds</button>}
-    </form>
-    {listError && <p role="alert">{listError}</p>}
-    {!data && !listError && <p role="status">Loading indicators…</p>}
-    {data?.limited && <p>Showing the 100 most recently updated indicators.</p>}
-    {data?.items.length === 0 && <EmptyPanel icon="intel" title="No indicators found.">{filter?"Choose Show all feeds to clear this filter.":canImport?"Import a feed to match indicators against incoming events.":"Indicators will appear when a workspace administrator imports a feed."}</EmptyPanel>}
-    {!!data?.items.length && <div className="dashboard-scroll" tabIndex={0} role="region" aria-label="Indicator catalog"><table>
-      <thead><tr><th scope="col">Indicator</th><th scope="col">Type</th><th scope="col">Feed</th><th scope="col">Confidence</th>
-        <th scope="col">Status</th><th scope="col">Expires</th></tr></thead>
-      <tbody>{data.items.map((item) => <tr key={item.feed + ":" + item.kind + ":" + item.value}>
-        <th scope="row"><button className="indicator-value" aria-pressed={selected?.value===item.value&&selected.feed===item.feed&&selected.kind===item.kind} onClick={e=>{origin.remember(e.currentTarget);begin(false);select(item);}}>{item.value}</button></th><td>{item.kind}</td><td>{item.feed}</td><td><span className="confidence-score">{item.confidence}
-          <i aria-hidden="true" style={{left:item.confidence+"%"}}/></span></td>
-        <td>{!item.active ? "Withdrawn" : new Date(item.expires_at).getTime() <= Date.now() ? "Expired" : "Active"}</td>
-        <td>{formatDate(item.expires_at)}</td>
-      </tr>)}</tbody>
-    </table></div>}
-  </section>
-  {importing&&canImport&&<RecordPane title="Indicator import" back="← Indicator library" close={()=>{if(!busy)close();}}>
-    <div className="studio-content"><h3>Import indicators</h3>
-    {error&&<p role="alert">{error}</p>}
-      <form className="notice search-form record-editor feed-import" onSubmit={importFeed}>
-        <label>Feed name<input name="feed" required maxLength={128} /></label>
-        <label>Indicator JSON file<input name="file" type="file" accept=".json,application/json" /></label>
-        <label>Indicator JSON<textarea name="content" rows={5} maxLength={500 * 1024}
-          placeholder={'[{"kind":"domain","value":"example.org","confidence":80}]'}
-          value={content} onChange={(event) => setContent(event.target.value)} /></label>
-        <p>Import up to 500 IPv4, IPv6, domain, or SHA-256 indicators. Use <code>active: false</code> to withdraw an indicator.</p>
-        <button type="submit" className="primary" disabled={busy}>Import indicators</button>
-      </form>
-    </div></RecordPane>}
-  {item&&!importing&&<RecordPane key={item.value+item.feed} title="Indicator details" back="← Indicator library" close={close}>
-    <div className="studio-content indicator-summary">
-      <h3>{item.value}</h3>
-      <dl><dt>Type</dt><dd>{item.kind}</dd><dt>Feed</dt><dd>{item.feed}</dd>
-        <dt>Confidence</dt><dd>{item.confidence} / 100</dd>
-        <dt>Status</dt><dd>{!item.active?"Withdrawn":Date.parse(item.expires_at)<=Date.now()?"Expired":"Active"}</dd>
-        <dt>Expires</dt><dd>{formatDate(item.expires_at)}</dd></dl>
-      <button onClick={()=>{setFilter(item.feed);close();}}>Show this feed</button>
-    </div></RecordPane>}
+  return <div className="record-layout studio-layout intel-studio">
+    <section className="panel notice intel-library" aria-label="Threat intelligence library">
+      <div className="resource-head"><h2>Indicator library</h2>
+        {canImport&&<button className="primary" disabled={importing} onClick={event=>{
+          origin.remember(event.currentTarget);select(undefined);begin(true);setStatus("");
+        }}>Import indicator feed</button>}
+      </div>
+      <ModuleViews label="Threat intelligence views" options={["Indicators","Feed health"]} active={view}
+        change={next=>{setView(next);select(undefined);}}/>
+      {status && <p role="status">{status}</p>}
+      {view==="Feed health" ? <MISPFeedList base={base} refresh={refresh} selectFeed={filterFeed} standalone/> : <>
+        <form key={JSON.stringify(filter)} className="search-form feed-filter" role="search" aria-label="Filter indicators"
+          onSubmit={event=>{
+            event.preventDefault();
+            const data=new FormData(event.currentTarget);
+            select(undefined);
+            setFilter({feed:String(data.get("feed")).trim(),q:String(data.get("q")).trim(),kind:String(data.get("kind")),state:String(data.get("state"))});
+          }}>
+          <label>Indicator value<input name="q" type="search" maxLength={253} defaultValue={filter.q} placeholder="Domain, IP, or file hash"/></label>
+          <label>Filter by feed<input name="feed" maxLength={128} defaultValue={filter.feed} placeholder="Any feed"/></label>
+          <label>Type<select name="kind" defaultValue={filter.kind}><option value="">All types</option>
+            {Object.entries(indicatorTypes).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label>Status<select name="state" defaultValue={filter.state}><option value="">All statuses</option>
+            <option value="active">Active</option><option value="expired">Expired</option><option value="withdrawn">Withdrawn</option>
+          </select></label>
+          <div className="editor-actions">
+            <button className="primary">Filter indicators</button>
+            {filtered && <button type="button" onClick={()=>filterFeed("")}>{filter.feed?"Show all feeds":"Clear filters"}</button>}
+          </div>
+        </form>
+        <IndicatorCatalog key={query} path={query} refresh={refresh+revision} selected={selected} filtered={filtered}
+          select={(item,button)=>{
+            origin.remember(button);begin(false);
+            if(selected&&indicatorKey(selected)===indicatorKey(item))close();
+            else select(item);
+          }}/>
+      </>}
+    </section>
+    {importing&&canImport&&<RecordPane title="Indicator import" back="← Indicator library" close={()=>{if(!busy)close();}}>
+      <div className="studio-content"><h3>Import indicators</h3>
+        {error&&<p role="alert">{error}</p>}
+        <form className="notice search-form record-editor feed-import" onSubmit={importFeed}>
+          <label>Feed name<input name="feed" required maxLength={128} disabled={busy}/></label>
+          <label>Indicator JSON file<input name="file" type="file" accept=".json,application/json" disabled={busy}/></label>
+          <label>Indicator JSON<textarea name="content" rows={5} maxLength={500*1024} disabled={busy}
+            placeholder={'[{"kind":"domain","value":"example.org","confidence":80}]'} /></label>
+          <p>Import up to 500 IPv4, IPv6, domain, or SHA-256 indicators. Use <code>active: false</code> to withdraw an indicator.</p>
+          <button type="submit" className="primary" disabled={busy}>{busy?"Importing…":"Import indicators"}</button>
+        </form>
+      </div>
+    </RecordPane>}
+    {selected&&!importing&&<RecordPane key={indicatorKey(selected)} title="Indicator details" back="← Indicator library" close={close}>
+      <IndicatorDetails item={selected} path={path} tenant={tenant} refresh={refresh} canInvestigate={canInvestigate}
+        selectFeed={()=>{filterFeed(selected.feed);origin.restore();}}/>
+    </RecordPane>}
   </div>;
+}
+
+function IndicatorCatalog({path,refresh,selected,filtered,select}:{
+  path:string;refresh:number;selected?:CatalogIndicator;filtered:boolean;
+  select:(item:CatalogIndicator,button:HTMLButtonElement)=>void;
+}) {
+  const page=usePage<CatalogIndicator>(path,refresh,true);
+  const {current,error,pageNumber}=page;
+  const items=current?.items??[];
+  return <section className="indicator-catalog" aria-label="Indicator catalog">
+    <div className="indicator-toolbar">
+      <span className="muted">{current ? items.length+" on this page":"Recently updated"}</span>
+      <PageNavigation label="Indicator pagination" {...page}/>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {!current && !error && <p role="status">Loading indicators…</p>}
+    {current && !items.length && <EmptyPanel icon="intel" title="No indicators found.">
+      {pageNumber>1?"Select Previous to return to the preceding page.":filtered?"Try a different value, feed, type, or status.":"Indicators will appear after a feed is imported or synced."}
+    </EmptyPanel>}
+    {items.length>0 && <ul className="indicator-cards" aria-label="Indicators on this page">
+      {items.map(item=><li key={indicatorKey(item)}>
+        <button className="indicator-value" type="button" aria-label={item.value}
+          aria-pressed={selected!==undefined&&indicatorKey(item)===indicatorKey(selected)}
+          onClick={event=>select(item,event.currentTarget)}>
+          <span className="indicator-card-type">{indicatorTypes[item.kind]}</span>
+          <span className="indicator-status" data-state={indicatorStatus(item)}>{indicatorStatus(item)}</span>
+          <strong>{item.value}</strong>
+          <span className="indicator-card-feed">{item.feed}</span>
+          <span className="indicator-confidence"><meter min={0} max={100} value={item.confidence} aria-label="Confidence"/><b>{item.confidence}/100</b></span>
+        </button>
+      </li>)}
+    </ul>}
+  </section>;
+}
+
+function IndicatorDetails({item,path,tenant,refresh,canInvestigate,selectFeed}:{
+  item:CatalogIndicator;path:string;tenant:string;refresh:number;canInvestigate:boolean;selectFeed:()=>void;
+}) {
+  const [view,setView]=useState("Overview");
+  const [requested,request]=useState(false);
+  const query=new URLSearchParams({kind:item.kind,value:item.value,feed:item.feed});
+  const {data,error}=useRecord<{items:IndicatorMatch[];limited:boolean}>(
+    requested&&canInvestigate ? path+"/matches?"+query : "",refresh);
+  return <article className="studio-content indicator-detail" aria-label="Selected indicator">
+    <header className="indicator-detail-head">
+      <small>{indicatorTypes[item.kind]} · {item.feed}</small>
+      <h3>{item.value}</h3>
+      <div className="indicator-detail-actions">
+        <span className="indicator-status" data-state={indicatorStatus(item)}>{indicatorStatus(item)}</span>
+        <button type="button" onClick={selectFeed}>Show this feed</button>
+      </div>
+    </header>
+    <ModuleViews label="Indicator views" options={canInvestigate?["Overview","Matched activity"]:["Overview"]} active={view}
+      change={next=>{setView(next);if(next==="Matched activity")request(true);}}/>
+    {view==="Overview" && <dl className="indicator-facts">
+      <div><dt>Confidence</dt><dd>{item.confidence} / 100</dd></div>
+      <div><dt>Expires</dt><dd>{formatDate(item.expires_at)}</dd></div>
+      <div><dt>First seen</dt><dd>{formatDate(item.first_seen)}</dd></div>
+      <div><dt>Last updated</dt><dd>{formatDate(item.last_seen)}</dd></div>
+    </dl>}
+    {view==="Matched activity" && canInvestigate && <section aria-label="Indicator investigation links" className="indicator-activity">
+      {error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading matched activity…</p> : <>
+        {!data.items.length && <p>No retained events matched this indicator and feed.</p>}
+        {data.limited && <p className="muted">Showing the latest 20 retained matches.</p>}
+        {data.items.length>0 && <ul className="indicator-matches">
+          {data.items.map(match=><li key={match.event_id}>
+            <strong>{match.source_event_id}</strong>
+            <small>{match.source} · {formatDate(match.matched_at)}</small>
+            <span>{match.fields.join(", ")}</span>
+            <div className="indicator-detail-actions">
+              <a href={evidenceURL(tenant,"event",match.event_id)}>Open event</a>
+              {match.alert_id&&<a href={evidenceURL(tenant,"alert",match.alert_id)}>Open alert</a>}
+              {match.case_id&&<a href={evidenceURL(tenant,"case",match.case_id)}>View case</a>}
+            </div>
+          </li>)}
+        </ul>}
+      </>}
+    </section>}
+  </article>;
 }
 
 type Asset = { id: string; hostname: string; ip: string; owner: string; criticality: string; revision: number };
@@ -2338,10 +2701,11 @@ function isVisiblePaneTop(node: HTMLElement) {
   return top >= 72 && top <= window.innerHeight / 2;
 }
 
-function RecordPane({title,back,close,children,focusOnOpen=true}:{
-  title:string;back:string;close:()=>void;children:ReactNode;focusOnOpen?:boolean;
+function RecordPane({title,back,close,children,focusOnOpen=true,scrollContent=false}:{
+  title:string;back:string;close:()=>void;children:ReactNode;focusOnOpen?:boolean;scrollContent?:boolean;
 }){
   const pane=useRef<HTMLElement>(null);
+  const body=useRef<HTMLDivElement>(null);
   const [expanded,expand]=useState(false);
   useLayoutEffect(()=>{
     const node=pane.current;
@@ -2351,7 +2715,7 @@ function RecordPane({title,back,close,children,focusOnOpen=true}:{
       node.scrollIntoView({block:"start"});
   },[]);
   return <section ref={pane} tabIndex={-1} className="record-pane" aria-label={title}
-    data-full={expanded} onKeyDown={e=>{
+    data-full={expanded} data-scroll-content={scrollContent||undefined} onKeyDown={e=>{
       if(e.key==="Escape"&&!e.defaultPrevented&&!(e.target as Element).closest("form,input,textarea,select,[contenteditable]")){
         e.preventDefault();close();
       }
@@ -2359,10 +2723,14 @@ function RecordPane({title,back,close,children,focusOnOpen=true}:{
     <div className="record-tools">
       <button onClick={close}>{back}</button>
       <button className="record-expand" aria-pressed={expanded} onClick={()=>{
-        expand(!expanded);pane.current?.scrollTo(0,0);
+        expand(!expanded);
+        if(scrollContent){
+          body.current?.scrollTo(0,0);
+          requestAnimationFrame(()=>pane.current?.scrollIntoView({block:"start"}));
+        }else pane.current?.scrollTo(0,0);
       }}>{expanded?"Show list":"Expand details"}</button>
     </div>
-    {children}
+    {scrollContent?<div ref={body} className="record-pane-content" tabIndex={0} role="region" aria-label="Scrollable details">{children}</div>:children}
   </section>;
 }
 
@@ -2377,52 +2745,59 @@ function useRecordOrigin(){
 }
 
 function AssetInventory({ base, membership,initial }: { base: string; membership: Membership; initial:string }) {
-  const [term,search]=useState("");
+  const [term,setTerm]=useState("");
+  const [query,setQuery]=useState("");
+  const [criticality,setCriticality]=useState("");
   const origin=useRecordOrigin();
   const [selected, setSelected] = useState(initial);
-  const [after, setAfter] = useState("");
   const [creating, setCreating] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [discovering, setDiscovering] = useState(false);
   const path = base + "/assets";
-  const { data, error } = useRecord<Page<Asset>>(path + (after ? "?after=" + after : ""), refresh);
-  const hosts=data?.items.filter(a=>[a.hostname,a.owner,a.ip,a.criticality].join(" ").toLowerCase().includes(term.trim().toLowerCase()));
+  const params = new URLSearchParams({limit:String(consolePageSize)});
+  if(query)params.set("q",query);
+  if(criticality)params.set("criticality",criticality);
+  const request = path+"?"+params;
+  const filtered=!!(query || criticality);
+  function filter(nextQuery:string,nextCriticality:string) {
+    setSelected("");
+    setCreating(false);
+    setQuery(nextQuery);
+    setCriticality(nextCriticality);
+  }
   const writable = membership.scopes.includes("tenant:setup");
   function changed() {
     setRefresh((value) => value + 1);
   }
 
   return <div className="asset-inventory record-layout">
-    <section className="panel notice" aria-label="Workspace assets">
-      <div className="resource-head"><h2>{discovering ? "Device discovery" : "Managed hosts"}</h2>{!discovering && data && <span>{data.items.length} on this page</span>}
+    <section className="panel notice asset-inventory-list" aria-label="Workspace assets">
+      <div className="resource-head"><h2>{discovering ? "Device discovery" : "Managed hosts"}</h2>
       {membership.scopes.includes("events:read") && <button aria-expanded={discovering}
         onClick={() => { setDiscovering(!discovering); setCreating(false); setSelected(""); }}>
         {discovering ? "Back to inventory" : "Discover devices"}</button>}
       {writable && !discovering && <button className="primary" onClick={e => {if(creating){setCreating(false);return;}origin.remember(e.currentTarget);setSelected("");setCreating(true);}}>{creating ? "Cancel new asset" : "New asset"}</button>}</div>
       {discovering ? <DeviceDiscovery writable={writable} key={base} tenant={membership.tenant} path={base + "/asset-discoveries"}
-        saved={asset => { setDiscovering(false); setAfter(""); setSelected(asset.id); changed(); }} /> : <>
-      {data && <Comparison label="Asset criticality on this page" items={severityLevels.map(level=>({
-        name:level,count:data.items.filter(asset=>asset.criticality===level).length,color:"var(--sev-"+level+")"
-      }))}/>}
-      {!data && !error && <p role="status">Loading assets…</p>}
-      {error && <p role="alert">{error}</p>}
-      {!creating && data?.items.length === 0 && <EmptyPanel icon="assets" title="No assets on this page.">{after?"Return to the first page to view registered assets.":writable?"Choose New asset to register a host, owner and criticality.":"A workspace administrator can register hosts and assign owners."}</EmptyPanel>}
-      {!!data?.items.length&&<label className="inventory-search">Filter this page<input type="search" placeholder="Host, IP, owner or criticality" value={term} onChange={e=>search(e.target.value)}/></label>}
-      {!!data?.items.length&&!hosts?.length&&<p role="status">No matching hosts on this page.</p>}
-      <ul className="entity-events host-rows">
-        {hosts?.map((asset) => <li key={asset.id}>
-          <button aria-label={asset.hostname} aria-pressed={asset.id === selected} onClick={e => {origin.remember(e.currentTarget);setCreating(false);setSelected(asset.id);}}><span><strong>{asset.hostname}</strong><small>{asset.ip||"No IP recorded"}</small></span>
-            <span>{asset.owner||"Unassigned"} · {asset.criticality}</span></button>
-        </li>)}
-      </ul>
-      {after && <button onClick={() => setAfter("")}>First asset page</button>}
-      {data?.next && <button onClick={() => setAfter(data.next!)}>More assets</button>}
+        saved={asset => { setDiscovering(false); setSelected(asset.id); changed(); }} /> : <>
+      <form className="queue-search-bar asset-search-bar" role="search" aria-label="Search asset inventory"
+        onSubmit={event=>{event.preventDefault();filter(term.trim(),criticality);}}>
+        <label>Find assets<input type="search" maxLength={120} placeholder="Hostname, owner, or exact IP"
+          value={term} onChange={event=>setTerm(event.target.value)}/></label>
+        <button className="primary" type="submit">Search assets</button>
+        {filtered && <button type="button" onClick={()=>{setTerm("");filter("","");}}>Clear filters</button>}
+      </form>
+      <ManagedAssetList key={request} path={request} {...{refresh,selected,creating,filtered,writable,criticality}}
+        filter={level=>filter(query,level)} select={(asset,trigger)=>{
+          origin.remember(trigger);
+          setCreating(false);
+          if (selected===asset.id) {setSelected("");origin.restore();}
+          else setSelected(asset.id);
+        }}/>
     </>}</section>
-    {(creating||selected)&&<RecordPane key={selected||"new"} title="Asset workspace" back="← Inventory"
+    {(creating||selected)&&<RecordPane key={selected||"new"} title="Asset workspace" back="← Inventory" scrollContent
       close={()=>{setCreating(false);setSelected("");origin.restore();}}>
       {creating && <AssetForm path={path} saved={(asset) => {
         setCreating(false);
-        setAfter("");
         setSelected(asset.id);
         changed();
       }} />}
@@ -2430,6 +2805,42 @@ function AssetInventory({ base, membership,initial }: { base: string; membership
       writable={writable} refresh={refresh} changed={changed} />}
     </RecordPane>}
   </div>;
+}
+
+function ManagedAssetList({path,refresh,selected,creating,filtered,writable,criticality,filter,select}:{
+  path:string;refresh:number;selected:string;creating:boolean;filtered:boolean;writable:boolean;criticality:string;
+  filter:(level:string)=>void;select:(asset:Asset,trigger:HTMLButtonElement)=>void;
+}) {
+  const page=usePage<Asset>(path,refresh,true);
+  const {current,error,pageNumber}=page;
+  const hosts=current?.items ?? [];
+  return <>
+    <div className="asset-inventory-toolbar">
+      <div className="asset-criticality" role="group" aria-label="Filter assets by criticality">
+        {["",...severityLevels].map(level=><button key={level} type="button"
+          data-level={level} aria-pressed={level===criticality} onClick={()=>filter(level)}>
+          {level || "All levels"}
+        </button>)}
+      </div>
+      <PageNavigation label="Asset pagination" {...page}/>
+    </div>
+    {!current && !error && <p role="status">Loading assets…</p>}
+    {error && <p role="alert">{error}</p>}
+    {current && hosts.length>0 && <p className="asset-page-count">{hosts.length} assets on this page</p>}
+    {!creating && current && hosts.length===0 && <EmptyPanel icon="assets"
+      title={pageNumber>1?"No assets on this page.":filtered?"No matching assets.":"No managed assets."}>
+      {pageNumber>1?"Select Previous to return to the preceding page.":filtered?"Try another hostname, owner, IP, or criticality.":
+        writable?"Choose New asset to register a host.":"A workspace administrator can register hosts."}
+    </EmptyPanel>}
+    {hosts.length>0 && <ul className="entity-events host-rows" aria-label="Managed assets">
+      {hosts.map(asset=><li key={asset.id}>
+        <button aria-label={asset.hostname} aria-pressed={asset.id===selected} onClick={event=>select(asset,event.currentTarget)}>
+          <span className="asset-row-identity"><strong>{asset.hostname}</strong><small>{asset.ip || "No IP recorded"}</small></span>
+          <span className="asset-row-context"><Severity level={asset.criticality}/><small>{asset.owner || "Unassigned"}</small></span>
+        </button>
+      </li>)}
+    </ul>}
+  </>;
 }
 
 type ObservedHost = { id: string; device_id?: string; provider?: string; first_seen: string; snapshot: string; hostname: string; platform: string; source: string; event_id?: string; last_seen: string; observations: number };
@@ -2515,66 +2926,123 @@ function AssetForm({ path, original, observed, saved }: { path: string; observed
 function AssetDetails({ path, tenant, writable, refresh, changed }: {
   path: string; tenant: string; writable: boolean; refresh: number; changed: () => void;
 }) {
-  const [after, setAfter] = useState("");
+  const [view,setView] = useState("Overview");
   const [editing, setEditing] = useState(false);
+  const {data,error} = useRecord<{asset:Asset}>(path+"?view=overview",refresh);
+  if (!data) return <p role={error ? "alert" : "status"}>{error || "Loading asset…"}</p>;
+  const {asset} = data;
+  return <section className="panel notice asset-reader" aria-label="Asset details">
+    <header className="asset-reader-header">
+      <span className="asset-reader-label">Managed asset</span>
+      <h2>{asset.hostname}</h2>
+      <dl className="asset-facts">
+        <div><dt>Owner</dt><dd>{asset.owner || "Unassigned"}</dd></div>
+        <div><dt>Criticality</dt><dd><Severity level={asset.criticality}/></dd></div>
+        <div><dt>IP address</dt><dd>{asset.ip || "No IP recorded"}</dd></div>
+      </dl>
+    </header>
+    <ModuleViews label="Asset view" options={["Overview","Device profile","Evidence"]} active={view} change={setView}/>
+    {error && <p role="alert">{error}</p>}
+    {view==="Overview" && <div className="asset-view-content">
+      {writable ? <button type="button" className="asset-edit-toggle" aria-expanded={editing} onClick={()=>setEditing(!editing)}>
+        {editing ? "Cancel edit" : "Edit asset"}
+      </button> : <p className="muted">Your workspace role can view this asset.</p>}
+      {editing && <AssetForm path={path} original={asset} saved={()=>{setEditing(false);changed();}}/>}
+    </div>}
+    {view==="Device profile" && <ManagedAssetDevice path={path} tenant={tenant} refresh={refresh}/>}
+    {view==="Evidence" && <AssetEvidencePanel {...{path,tenant,writable,refresh}}/>}
+  </section>;
+}
+
+function ManagedAssetDevice({path,tenant,refresh}:{path:string;tenant:string;refresh:number}) {
+  const {data,error}=useRecord<{device?:ObservedHost}>(path+"?view=device",refresh);
+  return <div className="asset-view-content">
+    {error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading device profile…</p> :
+      data.device ? <DeviceProfile device={data.device} tenant={tenant}/> :
+        <p>No discovered device is linked to this asset.</p>}
+  </div>;
+}
+
+function AssetEvidencePanel({path,tenant,writable,refresh}:{
+  path:string;tenant:string;writable:boolean;refresh:number;
+}) {
+  const [after, setAfter] = useState("");
+  const [revision,setRevision] = useState(0);
+  const [unlink,setUnlink] = useState<string>();
+  const mutation = useRef(false);
+  const [linking,setLinking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
-  const { data, error } = useRecord<{ asset: Asset; device?: ObservedHost; evidence: Page<AssetEvidence> }>(
-    path + (after ? "?after=" + after : ""), refresh);
+  const {data,error}=useRecord<{evidence:Page<AssetEvidence>}>(
+    path+"?"+new URLSearchParams({view:"evidence",...(after?{after}:{})}),refresh+revision,undefined,true);
 
   async function changeLink(id: string, method: "PUT" | "DELETE") {
+    if (mutation.current) return false;
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+      setFeedback({error:true,text:"Enter the full event ID."});
+      return false;
+    }
+    mutation.current=true;
     setBusy(true);
     setFeedback(undefined);
     try {
       await api(path + "/events/" + encodeURIComponent(id), { method, body: "{}" });
       setAfter("");
-      changed();
+      setRevision(value=>value+1);
+      setUnlink(undefined);
       setFeedback({ error: false, text: method === "PUT" ? "Event linked." : "Event unlinked." });
       return true;
     } catch (err) {
       setFeedback({ error: true, text: message(err) });
       return false;
     } finally {
+      mutation.current=false;
       setBusy(false);
     }
   }
 
-  if (!data) return <p role={error ? "alert" : "status"}>{error || "Loading asset…"}</p>;
-  const { asset, evidence } = data;
-  return <section className="panel notice" aria-label="Asset details">
-    <h2>{asset.hostname}</h2>
-    <dl><dt>Owner</dt><dd>{asset.owner}</dd><dt>Criticality</dt><dd>{asset.criticality}</dd>
-      {asset.ip && <><dt>IP address</dt><dd>{asset.ip}</dd></>}
-    </dl>
-    {writable && <button onClick={() => setEditing(!editing)}>{editing ? "Cancel edit" : "Edit asset"}</button>}
-    {editing && <AssetForm path={path} original={asset} saved={() => { setEditing(false); changed(); }} />}
-    {data.device && <details className="device-profile"><summary>Device profile · {data.device.hostname || data.device.device_id}</summary>
-      <DeviceProfile device={data.device} tenant={tenant} />
-    </details>}
-    <h3>Related evidence</h3>
-    {writable && <form className="search-form" onSubmit={async (event) => {
+  if (!data) return <div className="asset-view-content">
+    {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
+    <p role={error ? "alert" : "status"}>{error || "Loading linked evidence…"}</p>
+  </div>;
+  const {evidence} = data;
+  return <section className="asset-view-content asset-evidence" aria-label="Related evidence">
+    <div className="resource-head"><h3>Related evidence</h3>
+      {writable && <button type="button" disabled={busy} aria-expanded={linking} onClick={()=>setLinking(!linking)}>
+        {linking ? "Cancel linking" : "Add event link"}
+      </button>}
+    </div>
+    {writable && linking && <form className="search-form asset-link-form" onSubmit={async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
-      if (await changeLink(String(new FormData(form).get("event")).trim(), "PUT")) form.reset();
+      if (await changeLink(String(new FormData(form).get("event")).trim(), "PUT")) {
+        form.reset();
+        setLinking(false);
+      }
     }}>
       <label>Event ID<input name="event" required maxLength={36} /></label>
-      <button disabled={busy}>Link event</button>
+      <button className="primary" disabled={busy}>Link event</button>
     </form>}
+    {error && <p role="alert">{error}</p>}
     {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
     {evidence.items.length === 0 && <p>No linked events on this page.</p>}
     <ul className="entity-events">
       {evidence.items.map((item) => <li key={item.id}>
-        <a href={evidenceURL(tenant, "event", item.id)}>{item.source_event_id}</a>
+        <a className="asset-event-link" href={evidenceURL(tenant, "event", item.id)}>{item.source_event_id}</a>
         <span>{item.source}</span>
         {item.alerts.map((alert) => <div key={alert.id}>
           <a href={evidenceURL(tenant, "alert", alert.id)}>{alert.title}</a>
           {alert.case_id && <> · <a href={evidenceURL(tenant, "case", alert.case_id)}>Open related case</a></>}
         </div>)}
-        {writable && <div><button disabled={busy} onClick={() => void changeLink(item.id, "DELETE")}>Unlink event</button></div>}
+        {writable && (unlink===item.id ? <div className="asset-unlink-confirm">
+          <p>Remove this link from the asset? The event remains in the workspace.</p>
+          <button type="button" disabled={busy} onClick={()=>void changeLink(item.id,"DELETE")}>Confirm unlink</button>
+          <button type="button" disabled={busy} onClick={()=>setUnlink(undefined)}>Cancel</button>
+        </div> : <div><button type="button" disabled={busy} onClick={()=>setUnlink(item.id)}>Unlink event</button></div>)}
       </li>)}
     </ul>
-    {after && <button onClick={() => setAfter("")}>First evidence page</button>}
-    {evidence.next && <button onClick={() => setAfter(evidence.next!)}>More evidence</button>}
+    {after && <button disabled={busy} onClick={() => {setUnlink(undefined);setAfter("");}}>First evidence page</button>}
+    {evidence.next && <button disabled={busy} onClick={() => {setUnlink(undefined);setAfter(evidence.next!);}}>More evidence</button>}
   </section>;
 }
 
@@ -2655,26 +3123,40 @@ type CommandActions = {
   hunt?: (interval:Hunt) => void;
 };
 
-function CommandCenter({base, refresh, actions, data, widgets}: {
+function AssignmentSummary({work,review}:{work:WorkSummary;review:()=>void}) {
+  if (!work.active) return <p>No active assignments.</p>;
+  const assigned=work.active-work.unassigned;
+  const share=Math.round(100*assigned/work.active);
+  return <div className="assignment-summary">
+    <strong className="assignment-share" aria-label={share+" percent assigned"}>{share}%</strong>
+    <div><strong>Case ownership</strong>
+      <p>{assigned.toLocaleString()} of {work.active.toLocaleString()} active cases assigned</p>
+      {work.unassigned>0 ? <button type="button" onClick={review}>Review unassigned →</button> : <small>All cases assigned</small>}
+    </div>
+  </div>;
+}
+
+function CommandCenter({base, refresh, actions, data, widgets, casesFirst, health}: {
+  health:ReactNode;
+  casesFirst:boolean;
   base:string; refresh:number; actions:CommandActions; data?:DashboardData; widgets:DashboardWidget[];
 }) {
-  const incidents = useRecord<Page<Case>>(actions.caseAccess ? base+"/cases?status=active&sort=priority" : "",refresh);
+  const incidents = useRecord<Page<Case>>(actions.caseAccess ? base+"/cases?status=active&sort=priority&view=queue&limit=5" : "",refresh);
 
   const work = actions.summary;
 
   const visible = (name:string) => widgets.some(widget=>widget.visible && widget.id===name);
   const owners = work?.analysts ?? [];
   const largest = Math.max(1,work?.unassigned ?? 0,...owners.map(row=>row.active));
-  return <div className="cc-grid">
-    {data && (visible("detection") || visible("ingestion")) &&
+  const activity=data && (visible("detection") || visible("ingestion")) &&
       <SignalActivity key={data.range+":"+visible("detection")+":"+visible("ingestion")} data={data}
-        showAlerts={visible("detection")} showEvents={visible("ingestion")} hunt={actions.hunt}/>}
-    {actions.caseAccess && <>
+        showAlerts={visible("detection")} showEvents={visible("ingestion")} hunt={actions.hunt}/>;
+  const queue=actions.caseAccess && <Fragment key="cases">
       <section className="cc-panel cc-incidents" aria-label="Priority incidents">
         <div className="cc-head"><h2>Priority incidents</h2><button onClick={actions.openQueue}>View active queue →</button></div>
         {!incidents.data ? <p>{incidents.error || "Loading active cases…"}</p> :
           incidents.data.items.length===0 ? <p>No open or investigating cases.</p> :
-          <ol>{incidents.data.items.slice(0,5).map(item=><li key={item.id}>
+          <ol>{incidents.data.items.map(item=><li key={item.id}>
             <button type="button" className="cc-case" onClick={()=>actions.openCase(item.id)}>
               <strong className={"cc-score "+item.severity} aria-label={"Priority "+(item.triage_priority?.score ?? "unknown")}>
                 {item.triage_priority && <svg viewBox="0 0 40 40" aria-hidden="true">
@@ -2684,42 +3166,91 @@ function CommandCenter({base, refresh, actions, data, widgets}: {
                 </svg>}
                 {item.triage_priority?.score ?? "—"}
               </strong>
-              <span><b>{item.title}</b><small>#{item.id.slice(0,8)} · {item.severity} · {item.assigned_to || "Unassigned"}</small></span>
+              <span className="cc-incident-name"><b>{item.title}</b>
+                <span className="cc-incident-meta"><Severity level={item.severity}/><small>{item.assigned_to || "Unassigned"} · {statusLabels[item.status]}</small></span>
+                {casesFirst && <small className="case-guidance">{queueInstruction(item)}</small>}</span>
               <span className="cc-deadline" data-state={item.sla_status}>{slaLabels[item.sla_status]}
-                {item.sla_deadline && <small>{formatDate(item.sla_deadline)}</small>}</span>
+                {item.sla_deadline && <small><time dateTime={item.sla_deadline}>{formatDate(item.sla_deadline)}</time></small>}</span>
             </button>
           </li>)}</ol>}
-        {incidents.data && <small>Top five active cases by priority · Scores out of 100</small>}
+        {incidents.data && incidents.data.items.length>0 && <small>Ranked by priority · Scores out of 100</small>}
       </section>
-      <section className="cc-panel" aria-label="Analyst workload">
+      <section className="cc-panel cc-workload" aria-label="Analyst workload">
         <div className="cc-head"><h2>Analyst workload</h2><small>Active cases</small></div>
         {!work ? <p>{actions.workloadError || "Loading assignments…"}</p> : <>
-          {work.unassigned>0 && <div className="cc-load"><span>Unassigned</span><strong>{work.unassigned}</strong><meter aria-label="Unassigned cases" max={largest} value={work.unassigned}/></div>}
+          <AssignmentSummary work={work} review={()=>actions.openLens("unassigned")}/>
+          {work.unassigned>0 && owners.length>0 && <div className="cc-load"><span>Unassigned</span><strong>{work.unassigned}</strong><meter aria-label="Unassigned cases" max={largest} value={work.unassigned}/></div>}
           {owners.map(row=><div className="cc-load" key={row.owner}>
             <span>{row.owner}</span><strong>{row.active}</strong>
             <meter aria-label={row.owner+" active cases"} max={largest} value={row.active}/>
             {(row.due_soon>0 || row.overdue>0) && <small>{row.due_soon} due within 1h · {row.overdue} overdue</small>}
           </div>)}
-          {!owners.length && <p>{work.active ? "No active cases have an owner." : "No active assignments."}</p>}
+
           {owners.length>0 && <small>Showing {owners.length} of {work.owner_count} owners · Bars relative to largest workload</small>}
         </>}
       </section>
-    </>}
-  </div>;
+    </Fragment>;
+  return <div className="cc-grid">{casesFirst ? [queue,activity] : [activity,queue]}{health}</div>;
 }
 
-function SourceDashboard({base,refresh,data,actions,widgets}: {
-  base:string; refresh:number; data:DashboardData; actions:CommandActions; widgets:DashboardWidget[];
+function ConnectorHealth({data,error,operations,details}: {
+  data?:OperationsStatus; error:string; operations:()=>void; details?:()=>void;
 }) {
-  const ops = useRecord<OperationsStatus>(base+"/operations?overview=1",refresh);
-  const fleet = ops.data?.fleet;
+  const fleet=data?.fleet;
+  const freshness = fleet ? [
+    {label:"Recent", count:fleet.recent, state:"recent"},
+    {label:"Stale", count:fleet.stale, state:"stale"},
+    {label:"Waiting", count:fleet.waiting, state:"waiting"},
+  ] : [];
+  return <section className="cc-panel cc-fleet cc-wide" aria-label="Connector health">
+    <div className="cc-head">
+      <div><h2>Connector health</h2>{data && <small>Checked <time dateTime={data.checked_at}>{formatDate(data.checked_at)}</time></small>}</div>
+      <div className="cc-switch">{details && <button type="button" onClick={details}>View sources →</button>}
+        <button type="button" onClick={operations}>Open operations →</button></div>
+    </div>
+    {data && fleet ? <>
+      <div className="fleet-grid">
+        <div className="cc-freshness">
+          <strong>{fleet.total.toLocaleString()} monitored {fleet.total===1?"source":"sources"}</strong>
+          <div className="cc-freshness-bar" aria-hidden="true">{freshness.filter(item=>item.count>0).map(item=>
+            <i key={item.state} data-state={item.state} style={{flexGrow:item.count}}/>)}</div>
+          <dl>{freshness.map(item=><div key={item.state} data-state={item.state}>
+            <dt>{item.label}</dt><dd>{item.count.toLocaleString()}</dd>
+          </div>)}</dl>
+        </div>
+        <dl className="cc-health">
+          <div><dt>Poll errors</dt><dd data-warning={fleet.errors>0}>{fleet.errors.toLocaleString()}</dd></div>
+          <div><dt>Retrying</dt><dd data-warning={fleet.retrying>0}>{fleet.retrying.toLocaleString()}</dd></div>
+          <div><dt>Pending events</dt><dd>{data.pending>data.capacity ? data.capacity.toLocaleString()+"+" : data.pending.toLocaleString()}</dd></div>
+        </dl>
+      </div>
+      {!details && data.sources.length>0 && <>
+        <ul className="cc-source-list">
+          {data.sources.map(source=><li className="cc-source" key={source.source}>
+            <strong>{source.source}</strong>
+            <span className={"source-state "+source.status}>{sourceStatus[source.status]}</span>
+            <span>{source.run_state ? connectorStates[source.run_state] : "No poll status"}</span>
+            <span>{source.last_received_at ? <>Last event <time dateTime={source.last_received_at}>{formatDate(source.last_received_at)}</time></> : "No receipts"}</span>
+            <span>{source.ingestion_lag_seconds==null ? "Lag unavailable" : Math.round(source.ingestion_lag_seconds)+" s lag"}</span>
+          </li>)}
+        </ul>
+        <small>Showing {data.sources.length} of {fleet.total} sources · Problems first</small>
+      </>}
+    </> : <p role={error ? "alert" : "status"}>{error || (data ? "Connector summary unavailable." : "Checking sources…")}</p>}
+  </section>;
+}
+
+function SourceDashboard({data,actions,widgets,health}: {
+  data?:DashboardData; actions:CommandActions; widgets:DashboardWidget[]; health:ReactNode;
+}) {
   const visible = (id:string) => widgets.some(widget => widget.visible && widget.id === id);
   const counts = new Map<string,number>();
-  for (const row of data.rule_activity) counts.set(row.source,(counts.get(row.source) ?? 0)+row.alerts);
+  for (const row of data?.rule_activity ?? []) counts.set(row.source,(counts.get(row.source) ?? 0)+row.alerts);
   const top = [...counts].sort((a,b) => b[1]-a[1]).slice(0,8);
-  const start = data.buckets[0]?.starts_at;
+  const start = data?.buckets[0]?.starts_at;
   return <div className="cc-grid source-dashboard">
-    {visible("rule-activity") && <section className="cc-panel" aria-label="Alerts by source">
+    {health}
+    {data && visible("rule-activity") && <section className="cc-panel" aria-label="Alerts by source">
       <div className="cc-head"><h2>Alerts by source</h2><small>Top 8 · {data.range}</small></div>
       {top.length === 0 && <p>No alerts recorded in this period.</p>}
       {top.map(([source,total]) => <button className="source-bar" key={source} disabled={!actions.hunt || !start}
@@ -2730,26 +3261,7 @@ function SourceDashboard({base,refresh,data,actions,widgets}: {
       {top.length > 0 && actions.hunt && <small>Select a source to search its events for this period.</small>}
       {(data.rule_activity_limited || data.detection_limited) && <p role="status">Partial counts from the available rule activity.</p>}
     </section>}
-    <section className="cc-panel cc-fleet cc-wide" aria-label="Connector health">
-      <div className="cc-head"><h2>Connector health</h2><button onClick={actions.operations}>Open operations →</button></div>
-      {fleet && ops.data ? <>
-        <div className="fleet-grid">
-        <Freshness label="Monitored sources" recent={fleet.recent} stale={fleet.stale} waiting={fleet.waiting}/>
-        <div className="cc-health">
-          <span><b>{fleet.errors}</b> Poll errors</span><span><b>{fleet.retrying}</b> Retrying</span>
-          <span><b>{ops.data.pending>ops.data.capacity ? ops.data.capacity.toLocaleString()+"+" : ops.data.pending.toLocaleString()}</b> Pending events</span>
-        </div>
-        </div>
-        {ops.data.sources.map(s=><div key={s.source} className="cc-source">
-          <strong>{s.source}</strong><span className={"source-state "+s.status}>{sourceStatus[s.status]}</span>
-          <span>{s.run_state ? connectorStates[s.run_state] : "No poll status"}</span>
-          <span>{s.last_received_at ? "Last event "+formatDate(s.last_received_at) : "No receipts"}</span>
-          <span>{s.ingestion_lag_seconds==null ? "Lag unavailable" : Math.round(s.ingestion_lag_seconds)+" s lag"}</span>
-        </div>)}
-        <small>{fleet.total ? "Showing "+ops.data.sources.length+" of "+fleet.total+" sources · Problems first" : "No monitored sources"} · Checked {formatDate(ops.data.checked_at)}</small>
-      </> : <p>{ops.error || (ops.data ? "Connector summary unavailable." : "Checking sources…")}</p>}
-    </section>
-    {visible("rule-activity") && <section className="cc-panel active-rules">
+    {data && visible("rule-activity") && <section className="cc-panel active-rules">
       <h2>Top detections</h2>
       <small>By rule version and source · Selected period</small>
       {!data.rule_activity.length && <p>No detections for this period.</p>}
@@ -2763,20 +3275,60 @@ function SourceDashboard({base,refresh,data,actions,widgets}: {
   </div>;
 }
 
+function SeverityTimeline({buckets,selected,inspect,setInspect,choose,expanded}:{
+  buckets:DashboardBucket[];selected?:DashboardBucket;inspect?:DashboardBucket;
+  setInspect:(time?:string)=>void;choose:(time:string)=>void;expanded:boolean;
+}) {
+  const peak=Math.max(1,...buckets.flatMap(b=>severityLevels.map(level=>b[level])));
+  const current=inspect ?? selected;
+  const busiest=buckets.reduce<DashboardBucket|undefined>((best,b)=>b.alerts>(best?.alerts??0)?b:best,undefined);
+  const columns=useRef<HTMLDivElement>(null);
+  const stamp=(b:DashboardBucket)=>new Date(b.starts_at).toISOString().slice(0,16).replace("T"," ");
+  const counts=(b:DashboardBucket)=>severityLevels.map(level=>b[level]+" "+level).join(", ");
+  return <div className="severity-time" data-expanded={expanded}>
+    <div ref={columns} className="heat-scroll" role="group" aria-label="Alert severity by interval">
+      <div className="heat-labels" aria-hidden="true">{severityLevels.map(level=><span key={level}>{level}</span>)}</div>
+      {buckets.map((b,index)=><button key={b.starts_at} type="button" aria-pressed={selected===b}
+        aria-label={stamp(b)+" UTC, "+counts(b)}
+        onPointerEnter={()=>setInspect(b.starts_at)} onPointerLeave={()=>setInspect()}
+        onFocus={()=>setInspect(b.starts_at)} onBlur={()=>setInspect()}
+        onClick={()=>choose(selected===b?"":b.starts_at)}>
+        {severityLevels.map(level=><span key={level} aria-hidden="true">
+          {b[level]>0 && <i style={{background:"var(--sev-"+level+")",opacity:0.35+0.65*Math.sqrt(b[level]/peak)}}/>}
+        </span>)}
+        <small aria-hidden="true">{buckets.length<=7 ? stamp(b).slice(5,10) : index%3===0 ? stamp(b).slice(11,13) : ""}</small>
+      </button>)}
+    </div>
+    <div className="heat-key"><span aria-live="polite">{current ? stamp(current)+" UTC · "+counts(current) :
+      "Darker cells mean more alerts. Gray cells mean zero."}</span>
+      {busiest && <button type="button" onClick={()=>{
+        choose(busiest.starts_at);
+        const column=columns.current?.querySelectorAll("button")[buckets.indexOf(busiest)];
+        column?.focus({preventScroll:true});
+        column?.scrollIntoView({block:"nearest",inline:"center"});
+      }}>Peak alerts · {busiest.alerts}</button>}
+    </div>
+  </div>;
+}
+
 function SignalActivity({data,showAlerts,showEvents,hunt}:{
   data:DashboardData; showAlerts:boolean; showEvents:boolean; hunt?:CommandActions["hunt"];
 }) {
-  const [metric,setMetric]=useState<"alerts"|"ingested"|"trend">(showAlerts&&showEvents?"trend":showAlerts?"alerts":"ingested");
+  const [metric,setMetric]=useState<"alerts"|"ingested"|"trend"|"map">(showAlerts&&showEvents?"trend":showAlerts?"alerts":"ingested");
   const [chosen,choose]=useState("");
   const {buckets}=data;
   const [inspected,setInspect]=useState<string>();
   const inspect=buckets.find(bucket=>bucket.starts_at===inspected);
   const [expanded,setExpanded]=useState(false);
-  const series:("ingested"|"alerts")[]=metric==="trend"?["ingested","alerts"]:[metric];
+  const series:("ingested"|"alerts")[]=metric==="trend"?["ingested","alerts"]:[metric==="map"?"alerts":metric];
   const axis=countAxis(Math.max(0,...buckets.flatMap(b=>series.map(key=>b[key]))));
   const peak=axis[0] ?? 1;
+  const hasActivity=buckets.some(bucket=>series.some(key=>bucket[key]>0));
   const colors={critical:"var(--sev-critical)",high:"var(--sev-high)",medium:"var(--sev-medium)",low:"var(--sev-low)"};
-  const paths=Object.fromEntries(series.map(key=>[key,trendPath(buckets.map(b=>b[key]),peak)]));
+  const paths=useMemo(()=>({
+    ingested:trendPath(buckets.map(b=>b.ingested),peak),
+    alerts:trendPath(buckets.map(b=>b.alerts),peak)
+  }),[buckets,peak]);
   const gradient = useId();
   const seriesColor={ingested:"var(--series-events)",alerts:"var(--series-alerts)"};
   const seriesLabel={ingested:"Live events",alerts:"Alerts"};
@@ -2788,22 +3340,26 @@ function SignalActivity({data,showAlerts,showEvents,hunt}:{
   return <>
     <section className={"cc-panel cc-activity"+(showAlerts&&!expanded?"":" cc-wide")} aria-label="Security activity">
       <div className="cc-head"><h2>Security activity</h2>
-        <div className="cc-switch">
+        <div className="cc-switch" role="group" aria-label="Chart controls">
           {showAlerts&&showEvents && <button aria-pressed={metric==="trend"} onClick={()=>setMetric("trend")}>Trend graph</button>}
           {showAlerts && <button aria-pressed={metric==="alerts"} onClick={()=>setMetric("alerts")}>Alert volume</button>}
           {showEvents && <button aria-pressed={metric==="ingested"} onClick={()=>setMetric("ingested")}>Event volume</button>}
+          {showAlerts && <button aria-pressed={metric==="map"} onClick={()=>setMetric("map")}>Heatmap</button>}
           <button aria-pressed={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?"Compact":"Expand"}</button>
         </div>
       </div>
       <div className="cc-readout" aria-live="polite">
         {showEvents && <span><b>{sum("ingested").toLocaleString()}</b> Live events</span>}
-        {showAlerts && <><span><b>{sum("alerts").toLocaleString()}</b> Alerts</span><span><b>{(sum("critical")+sum("high")).toLocaleString()}</b> High or critical</span></>}
+        {showAlerts && <><span className="alert-total"><b>{sum("alerts").toLocaleString()}</b> Alerts</span><span className="urgent-total"><b>{(sum("critical")+sum("high")).toLocaleString()}</b> High or critical</span></>}
       </div>
       {(data.ingestion_limited || data.detection_limited) && <p role="status">Sample limit reached. Earlier counts may be incomplete.</p>}
+      {metric==="map" ? <SeverityTimeline buckets={buckets} selected={selected} inspect={inspect}
+        setInspect={setInspect} choose={choose} expanded={expanded}/> : <>
       <div className="plot" data-expanded={expanded}>
         <div className="plot-scale" aria-hidden="true">{axis.map(tick=><small key={tick}>{tick.toLocaleString()}</small>)}</div>
         <div className="cc-bars" data-series={metric}>
           <div className="plot-grid" aria-hidden="true">{axis.map(tick=><i key={tick}/>)}</div>
+          {!hasActivity && <p className="cc-plot-empty">No {metric==="alerts"?"alerts":metric==="ingested"?"live events":"activity"} in this period</p>}
           {inspect && <div className="chart-tip" aria-hidden="true" data-right={buckets.indexOf(inspect) >= buckets.length/2}
             style={{left:(buckets.indexOf(inspect)+0.5)*100/buckets.length+"%"}}>
             <small>{stamp(inspect)} UTC</small>
@@ -2838,12 +3394,13 @@ function SignalActivity({data,showAlerts,showEvents,hunt}:{
         {metric==="alerts" ? severityLevels.map(level=><span key={level}><i style={{background:colors[level]}}/>{level} <b>{inspect?inspect[level]:scope.reduce((n,b)=>n+b[level],0)}</b></span>) :
           series.map(key=><span key={key}><i style={{background:seriesColor[key]}}/>{seriesLabel[key]} <b>{(inspect?inspect[key]:sum(key)).toLocaleString()}</b></span>)}
       </div>
+      </>}
       <div className="cc-caption"><small>{selected?stamp(selected)+" UTC · "+data.bucket_hours+"h bucket":"Select an interval to inspect · UTC"} · Current bucket partial</small>
         {selected && <button onClick={()=>choose("")}>All intervals</button>}
         {selected && showEvents && hunt && end>Date.parse(selected.starts_at) && <button onClick={()=>hunt({...initialHunt,period:"custom",from:new Date(selected.starts_at).toISOString(),to:new Date(end).toISOString()})}>Explore receipts →</button>}
       </div>
     </section>
-    {showAlerts && <section className={"cc-panel cc-mix"+(expanded?" cc-wide expanded-mix":"")}><SeverityMix buckets={scope}/>
+    {showAlerts && <section aria-label="Alert severity mix" className={"cc-panel cc-mix"+(expanded?" cc-wide expanded-mix":"")}><SeverityMix buckets={scope}/>
       {selected?<div className="cc-times" role="region" aria-label="Selected interval" aria-live="polite">
         <small>{stamp(selected)} UTC · Interval summary</small>
         {showEvents&&<><span>Replayed receipts <b>{selected.replayed.toLocaleString()}</b></span>
@@ -2870,14 +3427,16 @@ function DashboardWorkspace({ base, refresh, membership, actions }: { actions: C
         {id || "Workspace dashboard"}
       </button>)}
     </div>}
-    <Dashboards actions={actions} key={team} base={base} refresh={refresh} team={team} preference={preference + ":" + team}
+    <Dashboards subject={membership.subject} actions={actions} key={team} base={base} refresh={refresh} team={team} preference={preference + ":" + team}
       canCustomize={membership.scopes.includes("tenant:setup")} />
   </>;
 }
 
-function Dashboards({ base, refresh, canCustomize, team, preference, actions }: { actions: CommandActions; base: string; refresh: number; canCustomize: boolean; team: string; preference: string }) {
+function Dashboards({ base, refresh, canCustomize, team, preference, actions, subject }: { subject:string; actions: CommandActions; base: string; refresh: number; canCustomize: boolean; team: string; preference: string }) {
   const [view,setView]=useConsoleView<string>("dashboard","Overview",["Overview","Sources","Coverage","Analytics"]);
   const [range, setRange] = useState<DashboardRange>();
+  const orderKey=preference+":cases-first";
+  const [casesFirst,setCasesFirst]=useState(()=>dashboardPreference(orderKey)==="true");
   const [reload, setReload] = useState(0);
   const [draft, setDraft] = useState<DashboardLayout>();
   const [busy, setBusy] = useState(false);
@@ -2895,8 +3454,15 @@ function Dashboards({ base, refresh, canCustomize, team, preference, actions }: 
   const selected = selection === "" ? undefined : catalog?.presets.find(({ name }) => name === selection)
     ?? catalog?.presets.find(({ name }) => name === catalog.default);
   const effectiveRange = range ?? selected?.layout.default_range;
+  const overview = view === "Overview" && !draft;
+  const dashboardPath = path + "?catalog=omit" + (overview ? "&view=overview" : "") + (effectiveRange ? "&range=" + effectiveRange : "");
   const { data, error, login, setData } = useRecord<DashboardData>(
-    path + (effectiveRange ? "?range=" + effectiveRange : ""), refresh + reload);
+    !team || catalog || catalogError ? dashboardPath : "", refresh + reload, overview && !team && !effectiveRange ? subject : undefined);
+  const health = useRecord<OperationsStatus>(!draft && (view === "Overview" || view === "Sources") ? base+"/operations?overview=1" : "",refresh);
+  const connectorHealth = <ConnectorHealth data={health.data} error={health.error} operations={actions.operations}
+    details={view==="Overview" ? ()=>setView("Sources") : undefined}/>;
+  const { data: attackMatrix, error: attackMatrixError } = useRecord<DashboardData["attack_matrix"]>(
+    view === "Coverage" && !draft ? path + "/attack-catalog" : "", 0);
   function choosePreset(name: string) {
     setSelection(name);
     dashboardPreference(preference, name);
@@ -3125,7 +3691,7 @@ function Dashboards({ base, refresh, canCustomize, team, preference, actions }: 
     {team && catalogError && <p role="alert">{catalogError}</p>}
     {!draft && saveError && <p role="alert">{saveError}</p>}
     {saved && <p role="status">{saved}</p>}
-    {draft && data && <div className="record-layout studio-layout layout-designer">
+    {draft && data?.rule_activity && <div className="record-layout studio-layout layout-designer">
       <div className="widget-preview"><h2>Layout preview</h2>
         <DashboardResults coverage={()=>{closeEditor();setView("Coverage");}} data={data} widgets={draft.widgets}/>
       </div>
@@ -3175,15 +3741,21 @@ function Dashboards({ base, refresh, canCustomize, team, preference, actions }: 
         <button type="button" disabled={busy} onClick={() => { closeEditor(); setReload((count) => count + 1); }}>Reload saved layout</button>
       </div>}
     </form></RecordPane></div>}
-    {!data && <p role={error ? "alert" : "status"}>{error || "Loading dashboards…"}</p>}
+    {(!data || (view!=="Overview" && !data.rule_activity) || (draft && !data.rule_activity)) &&
+      <p role={error ? "alert" : "status"}>{error || "Loading dashboard metrics…"}</p>}
     {login && <a href={login}>Sign in again</a>}
     {!draft && view === "Overview" && actions.caseAccess &&
-      <Workload data={actions.summary} error={actions.workloadError} open={actions.openLens} active={undefined}/>}
-    {!draft && data && view === "Sources" &&
-      <SourceDashboard data={data} base={base} refresh={refresh} actions={actions} widgets={selected?.layout.widgets ?? data.layout.widgets}/>}
-    {!draft && data && view === "Coverage" && <div className="dashboard-widget"><AttackCoverage data={data}/></div>}
-    {!draft && view === "Overview" && <CommandCenter base={base} refresh={refresh} actions={actions} data={data} widgets={selected?.layout.widgets ?? data?.layout.widgets ?? []}/>}
-    {data && !draft && view === "Analytics" && <DashboardResults coverage={() => setView("Coverage")} data={data} widgets={selected?.layout.widgets ?? data.layout.widgets} />}
+      <Workload orderControl={<button className="case-order" type="button" aria-pressed={casesFirst}
+        onClick={()=>{setCasesFirst(!casesFirst);dashboardPreference(orderKey,String(!casesFirst));}}>
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 6l4-4 4 4M7 2v16M11 10h7m-7 4h5m-5 4h3"/></svg>
+        Cases first</button>} data={actions.summary} error={actions.workloadError} open={actions.openLens} active={undefined}/>}
+    {!draft && view === "Sources" &&
+      <SourceDashboard data={data?.rule_activity ? data : undefined} health={connectorHealth}
+        actions={actions} widgets={selected?.layout.widgets ?? data?.layout.widgets ?? []}/>}
+    {!draft && data && view === "Coverage" && <div className="dashboard-widget">{attackMatrix && data.attack_coverage ? <AttackCoverage data={{...data, attack_matrix:attackMatrix}}/> :
+      <p role={attackMatrixError ? "alert" : "status"}>{attackMatrixError || "Loading ATT&CK catalog…"}</p>}</div>}
+    {!draft && view === "Overview" && <CommandCenter health={connectorHealth} casesFirst={casesFirst} base={base} refresh={refresh} actions={actions} data={data} widgets={selected?.layout.widgets ?? data?.layout.widgets ?? []}/>}
+    {data?.rule_activity && !draft && view === "Analytics" && <DashboardResults coverage={() => setView("Coverage")} data={data} widgets={selected?.layout.widgets ?? data.layout.widgets} />}
   </section>;
 }
 
@@ -3559,51 +4131,70 @@ function PipelineChart({path,refresh,metric}:{path:string;refresh:number;metric:
   const measured=buckets.filter(b=>b.alert_seconds!==null).length;
   const label=(b:TimingBucket)=>formatDate(b.start)+" – "+formatDate(b.end);
   const metricLabel=(b:TimingBucket)=>label(b)+" · "+durationLabel(b[metric])+(b.limited?" · Sampled":"");
-  return <>
+  return <div className="operations-chart">
+    <div className="operations-chart-main">
     <div className="pipeline-heading">
       <h3>{timingMetrics[metric]} · p95</h3>
-      <span>{measured ? breached+" of "+measured+" measured periods missed the alert target" : "No qualifying alert measurements"} · Target under {target} s</span>
+      {metric==="alert_seconds"&&<span>{measured ? breached+" of "+measured+" measured periods missed the alert target" : "No qualifying alert measurements"} · Target under {target} s</span>}
     </div>
     <p className="muted">{metric==="ingest_seconds" ? "Event time to receipt. Replays and ahead-of-clock events are excluded." :
       metric==="process_seconds" ? "Receipt to completion of initial detection processing. Pending events are excluded." :
       "Receipt to the first high or critical alert per event. Only events with qualifying alerts are measured."}</p>
-    <div className="pipeline-plot" role="group" aria-label="Select a measurement period">
+    <div className="pipeline-plot" role="group" aria-label="Select a measurement period" onKeyDown={event=>{
+      const target=event.target as HTMLButtonElement;
+      const buttons=Array.from(event.currentTarget.querySelectorAll("button"));
+      const active=buttons.indexOf(target);
+      if(active<0)return;
+      const next=event.key==="ArrowLeft"?active-1:event.key==="ArrowRight"?active+1:event.key==="Home"?0:event.key==="End"?buttons.length-1:undefined;
+      if(next===undefined)return;
+      event.preventDefault();
+      const nextIndex=Math.min(buttons.length-1,Math.max(0,next));
+      choose(nextIndex);
+      buttons[nextIndex]?.focus();
+    }}>
       {buckets.map((b,i)=>{
         const value=b[metric];
-        return <button key={i} aria-label={metricLabel(b)} title={metricLabel(b)} aria-pressed={index===i}
+        return <button key={i} aria-label={metricLabel(b)} title={metricLabel(b)} aria-pressed={index===i} tabIndex={index===i?0:-1}
           data-missed={metric==="alert_seconds" && value!==null && value>=target}
+          data-sampled={value!==null}
           onClick={()=>choose(i)}>
           {value!==null && <span style={{height:Math.max(3,value/max*100)+"%"}}/>}
         </button>;
       })}
     </div>
     <div className="pipeline-axis"><span>{formatDate(first.start)}</span><span>{formatDate(last.end)}</span></div>
+    <p className="muted">Each period measures its latest {data.limit} retained events. An empty bar means no usable measurement.</p>
+    </div>
     <section aria-label="Period breakdown" aria-live="polite" className="pipeline-period">
+      <h3>Period breakdown</h3>
       <strong>{label(current)}</strong>
       <p>{current.events} events {current.limited ? "sampled · latest "+data.limit+" only" : "in period"} · {current.pending} pending · {current.alerts} with qualifying alerts</p>
       <dl>{(Object.keys(timingMetrics) as TimingMetric[]).map(k=><div key={k}><dt>{timingMetrics[k]} · p95</dt><dd>{durationLabel(current[k])}</dd></div>)}</dl>
       <small>{current.replayed} replays · {current.ahead} ahead of server clock</small>
     </section>
-    <p className="muted">Select a period to inspect it. Each period uses up to its latest {data.limit} retained events. Empty bars have no measurement.
-      {buckets.some(b=>b.limited) && " At least one period was sampled."}</p>
-  </>;
+  </div>;
 }
 
-function PipelinePanel({base,refresh,source,clear}:{base:string;refresh:number;source:string;clear:()=>void}) {
+function PipelinePanel({base,refresh,source,clear,back}:{base:string;refresh:number;source:string;clear:()=>void;back:()=>void}) {
   const [range,setRange]=useState("24h");
   const [metric,setMetric]=useState<TimingMetric>("ingest_seconds");
   const path=base+"/operations/performance?"+new URLSearchParams({range,source});
   return <section className="pipeline-panel" aria-label="Pipeline performance">
-    <div className="pipeline-heading">
+    <header className="pipeline-toolbar">
+      <div className="pipeline-source-heading">
+        <button onClick={back}>← Ingestion sources</button>
       <h2>{source||"All sources"}</h2>
-      {source && <button onClick={clear}>Show all sources</button>}
+      </div>
+      <div className="pipeline-controls">
       <label>Window<select value={range} onChange={e=>setRange(e.target.value)}>
         <option value="24h">24 hours · hourly</option><option value="7d">7 days · daily</option>
       </select></label>
       <label>Measurement<select value={metric} onChange={e=>setMetric(e.target.value as TimingMetric)}>
         {Object.entries(timingMetrics).map(([key,label])=><option value={key} key={key}>{label}</option>)}
       </select></label>
-    </div>
+      {source && <button onClick={clear}>Show all sources</button>}
+      </div>
+    </header>
     <PipelineChart key={path} {...{path,refresh,metric}}/>
   </section>;
 }
@@ -3616,16 +4207,18 @@ function Connections({base,membership,refresh,hunt,selectFeed}:{selectFeed:(feed
   const admin=membership.scopes.includes("tenant:setup");
   const views=["Event sources","MISP feeds",...(membership.scopes.includes("assets:read")?["Tenable"]:[])];
   const [view,setView]=useConsoleView<string>("connectors","Event sources",views);
-  const [manage,setManage]=useState(false);
-  const inventory=useState("");
+  const [management,setManagement]=useState<string>();
+  const manage=management!==undefined;
   const [version,bump]=useState(0);
+  const [configurationRevision,updateConfiguration]=useState(0);
   const [search,setSearch]=useState("");
   const [query,apply]=useState("");
   const [state,filter]=useState("");
-  const [after,page]=useState("");
+  const [cursors,page]=useState<string[]>([]);
+  const after=cursors.at(-1)??"";
   const [live,toggle]=useState(true);
-  const path=base+"/connectors?"+new URLSearchParams({q:query,state,after});
-  const config=useRecord<SetupState>(manage&&admin?base+"/setup":"",version+refresh);
+  const path=base+"/connectors?"+new URLSearchParams({q:query,state,after,limit:String(consolePageSize)});
+  const config=useRecord<{connectors:SetupConnector[]}>(manage&&admin?base+"/setup/connectors":"",configurationRevision+refresh);
   useEffect(()=>{
     if(!live||manage||view==="Tenable")return;
     const check=()=>{if(!document.hidden)bump(v=>v+1);};
@@ -3633,86 +4226,113 @@ function Connections({base,membership,refresh,hunt,selectFeed}:{selectFeed:(feed
     document.addEventListener("visibilitychange",check);
     return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",check);};
   },[live,manage,view]);
-  const manager=manage&&admin?<RecordPane title="Connector management" back="← Live connections" close={()=>{setManage(false);page("");origin.restore();}}><div className="panel notice settings">
+  function closeManagement(){setManagement(undefined);origin.restore();}
+  function openManagement(source:string,trigger:HTMLElement){origin.remember(trigger);setManagement(source);}
+  const manager=manage&&admin?<RecordPane title="Connector management" back="← Live connections" scrollContent close={closeManagement}><div className="connector-reader">
     {config.error?<p role="alert">{config.error}</p>:config.data?
-      <SetupConnectors inventory={inventory} path={base+"/setup"} tenant={membership.tenant} connectors={config.data.connectors} changed={()=>bump(v=>v+1)}/>:
+      <SetupConnectors key={management} initialSource={management} path={base+"/setup"} tenant={membership.tenant}
+        connectors={config.data.connectors} refresh={configurationRevision+refresh} changed={()=>{updateConfiguration(v=>v+1);bump(v=>v+1);}}/>:
       <p role="status">Loading configuration…</p>}
   </div></RecordPane>:null;
   return <div className="record-layout studio-layout connector-studio"><div className="connections">
     <div className="resource-head">
       <h2>Live connections</h2>
       {!manage&&view!=="Tenable"&&<button aria-pressed={live} onClick={()=>{toggle(!live);bump(v=>v+1);}}>{live?"Pause updates":"Resume updates"}</button>}
-      {admin&&<button className="primary" aria-expanded={manage} onClick={e=>{origin.remember(e.currentTarget);setManage(!manage);}}>{manage?"Close management":"Manage connectors"}</button>}
+      {admin&&<button className="primary" aria-expanded={manage} onClick={e=>{if(manage)closeManagement();else openManagement("",e.currentTarget);}}>{manage?"Close management":"Manage connectors"}</button>}
     </div>
-    <ModuleViews label="Connector type" options={views} active={view} change={next=>{setView(next);setManage(false);}}/>
-    {view==="MISP feeds"?<div className="panel notice"><MISPFeedList base={base} refresh={version+refresh} selectFeed={selectFeed} standalone/></div>:
-      view==="Tenable"?<div className="finding-space"><TenablePanel base={base} manage={admin} refresh={refresh}/></div>:<>
-    <form className="connection-filters" onSubmit={e=>{e.preventDefault();apply(search.trim());page("");}}>
+    <ModuleViews label="Connector type" options={views} active={view} change={next=>{setView(next);setManagement(undefined);}}/>
+    {view==="MISP feeds"?<MISPFeedList base={base} refresh={version+refresh} historyRefresh={refresh} selectFeed={selectFeed} standalone inspector/>:
+      view==="Tenable"?<TenablePanel base={base} manage={admin} refresh={refresh} standalone/>:<>
+    <form className="connection-filters" role="search" aria-label="Search event connections" onSubmit={e=>{e.preventDefault();apply(search.trim());page([]);}}>
       <label>Source or provider<input type="search" maxLength={120} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search all event sources"/></label>
-      <label>Connection status<select value={state} onChange={e=>{filter(e.target.value);page("");}}>
+      <label>Connection status<select value={state} onChange={e=>{filter(e.target.value);page([]);}}>
         <option value="">All statuses</option><option value="attention">Needs attention</option>
         <option value="recent">Recent events</option><option value="waiting">Waiting for events</option>
         <option value="stale">Stale</option><option value="retrying">Retrying</option><option value="error">Poll failed</option>
       </select></label>
       <button>Search</button>
-      {(search||state||query)&&<button type="button" onClick={()=>{filter("");setSearch("");apply("");page("");}}>Reset</button>}
+      {(search||state||query)&&<button type="button" onClick={()=>{filter("");setSearch("");apply("");page([]);}}>Reset</button>}
     </form>
-    <ConnectionList key={path+String(manage)} inspect={manage?inventory[1]:undefined} path={path} base={base} refresh={refresh+version} live={live&&!manage} after={after} page={page}
+    <ConnectionList key={path} managing={manage} configure={admin?openManagement:undefined} path={path} base={base} refresh={refresh+version}
+      historyRefresh={refresh} live={live&&!manage} pageNumber={cursors.length+1}
+      previous={()=>page(cursors.slice(0,-1))} next={cursor=>page([...cursors,cursor])}
       hunt={membership.scopes.includes("events:read")?hunt:undefined}/></>}
   </div>{manager}</div>;
 }
 
-function ConnectionList({base,path,refresh,live,after,page,hunt,inspect}:{
-  inspect?:(value:string)=>void;
-  base:string;path:string;refresh:number;live:boolean;after:string;page:(key:string)=>void;hunt?:(source:string)=>void;
+function ConnectionList({base,path,refresh,historyRefresh,live,pageNumber,previous,next,hunt,managing,configure}:{
+  configure?:(source:string,trigger:HTMLElement)=>void;
+  managing:boolean;base:string;path:string;refresh:number;historyRefresh:number;live:boolean;pageNumber:number;
+  previous:()=>void;next:(key:string)=>void;hunt?:(source:string)=>void;
 }){
   const {data,error}=useRecord<LiveInventory>(path,refresh);
   const [selected,select]=useState("");
   const origin=useRecordOrigin();
-  const source=data?.sources.find(item=>item.source===selected);
+  const source=managing?undefined:data?.sources.find(item=>item.source===selected);
   if(error)return <p role="alert">{error}</p>;
   if(!data)return <p role="status">Checking connections…</p>;
   const fleet=data.fleet;
   return <>
-    <div className="connection-totals">
+    <dl className="connection-totals" aria-label="All configured event sources">
       {([["Event sources",fleet.total],["Recent events",fleet.recent],["Waiting",fleet.waiting],["Stale",fleet.stale],["Poll failures",fleet.errors],["Retrying",fleet.retrying]] as const).map(([name,n])=>
-        <div key={name}><span>{name}</span><strong>{n}</strong></div>)}
-    </div>
-    <p className="muted">{live?"Updates every 15 seconds":"Updates paused"} · Checked {formatDate(data.checked_at)} · Totals cover all configured event sources.</p>
+        <div key={name}><dt>{name}</dt><dd><strong>{n}</strong></dd></div>)}
+    </dl>
     <div className="record-layout connection-list">
-      <section className="panel" aria-label="Event connections">
+      <section className="connection-catalog" aria-label="Event connections">
+        <header className="resource-head"><div><h3>Event connections</h3>
+          <small>{live?"Updates every 15 seconds":"Updates paused"} · Checked {formatDate(data.checked_at)}</small></div>
+          <PageNavigation label="Event connection pages" current={{items:data.sources,next:data.next}} loading={false}
+            pageNumber={pageNumber} previousPage={previous} loadMore={()=>{if(data.next)next(data.next);}}/>
+        </header>
         {data.sources.length===0&&<p className="notice">{fleet.total?"No sources match this view.":"No active event collectors configured."}</p>}
+        <div className="connection-cards">
         {data.sources.map(item=><button className="connection-row" key={item.source} aria-pressed={selected===item.source}
-          onClick={e=>{if(inspect){inspect(item.source);return;}origin.remember(e.currentTarget);select(item.source);}}>
-          <span><strong>{item.source}</strong><small>{item.provider}</small></span>
-          <span><span className={"source-state "+item.status}>{item.status==="recent"?"Recent events":sourceStatus[item.status]}</span>
-            <small>{item.last_received_at?"Last event · "+formatDate(item.last_received_at):"No receipt yet"}</small></span>
-          <span data-poll={item.run_state}>{item.run_state?connectorStates[item.run_state]:"No poll report"}
-            <small>{item.ingestion_lag_seconds!=null?Math.round(item.ingestion_lag_seconds)+" s lag":"Lag unavailable"}</small></span>
-          <span aria-hidden="true">›</span>
+          onClick={e=>{if(managing&&configure){configure(item.source,e.currentTarget);return;}origin.remember(e.currentTarget);
+            if(selected===item.source){select("");origin.restore();}else select(item.source);}}>
+          <span className="connection-card-name"><strong>{item.source}</strong><small>{item.provider}</small></span>
+          <span className={"source-state "+item.status}>{item.status==="recent"?"Recent events":sourceStatus[item.status]}</span>
+          <span className="connection-card-poll" data-poll={item.run_state}>{item.run_state?connectorStates[item.run_state]:"No poll report"}</span>
+          <small className="connection-card-receipt">{item.last_received_at?formatDate(item.last_received_at):"No receipt yet"}</small>
         </button>)}
-        {after&&<button onClick={()=>page("")}>First page</button>}
-        {data.next&&<button onClick={()=>page(data.next!)}>Next page</button>}
-      </section>
-      {source&&<RecordPane key={source.source} title="Connection details" back="← Connections" close={()=>{select("");origin.restore();}}>
-        <div className="notice">
-          <h2>{source.source}</h2><p>{source.provider}</p>
-          {source.missing_since&&<p role="status">Missing data since {formatDate(source.missing_since)}</p>}
-          {source.error_code&&<p role="status">{connectorErrors[source.error_code]??"Provider reported a problem."}</p>}
-          <dl>
-            <dt>Last event</dt><dd>{source.last_received_at?formatDate(source.last_received_at):"Waiting for first event"}</dd>
-            <dt>Stale after</dt><dd>{source.stale_after_minutes} min</dd>
-            <dt>Latest poll</dt><dd>{source.run_state?connectorStates[source.run_state]:"No poll report"} {source.reported_at&&formatDate(source.reported_at)}</dd>
-            <dt>Last successful poll</dt><dd>{source.last_success_at?formatDate(source.last_success_at):"None reported"}</dd>
-            {source.attempt!=null&&<><dt>Attempt</dt><dd>{source.attempt}</dd></>}
-          </dl>
-          {hunt&&<button onClick={()=>hunt(source.source)}>Search events</button>}
-          <h3>Health history</h3>
-          <ConnectorHistory path={base+"/operations/health-history?source="+encodeURIComponent(source.source)} refresh={refresh}/>
         </div>
+      </section>
+      {source&&<RecordPane key={source.source} title="Connection details" back="← Connections" scrollContent close={()=>{select("");origin.restore();}}>
+        <ConnectionReader base={base} source={source} refresh={historyRefresh} hunt={hunt} configure={configure}/>
       </RecordPane>}
     </div>
   </>;
+}
+
+function ConnectionReader({base,source,refresh,hunt,configure}:{
+  base:string;source:LiveSource;refresh:number;hunt?:(name:string)=>void;configure?:(name:string,trigger:HTMLElement)=>void;
+}) {
+  const [tab,show]=useState("Overview");
+  const [revision,reload]=useState(0);
+  return <div className="connector-reader">
+    <header className="connector-record-head"><div><h2>{source.source}</h2><p>{source.provider}</p></div>
+      <span className={"source-state "+source.status}>{source.status==="recent"?"Recent events":sourceStatus[source.status]}</span>
+      <div className="form-actions">
+        {hunt&&<button onClick={()=>hunt(source.source)}>Search events</button>}
+        {configure&&<button onClick={e=>configure(source.source,e.currentTarget)}>Manage source</button>}
+      </div>
+    </header>
+    <ModuleViews label="Connection detail views" options={["Overview","Health history"]} active={tab} change={show}/>
+    {tab==="Overview"?<section aria-label="Connection overview">
+          {source.missing_since&&<p role="status">Missing data since {formatDate(source.missing_since)}</p>}
+          {source.error_code&&<p role="status">{connectorErrors[source.error_code]??"Provider reported a problem."}</p>}
+          <dl className="connector-facts">
+            <div><dt>Last event</dt><dd>{source.last_received_at?formatDate(source.last_received_at):"Waiting for first event"}</dd></div>
+            <div><dt>Ingestion lag</dt><dd>{source.ingestion_lag_seconds!=null?Math.round(source.ingestion_lag_seconds)+" s":"Unavailable"}</dd></div>
+            <div><dt>Stale after</dt><dd>{source.stale_after_minutes} min</dd></div>
+            <div><dt>Latest poll</dt><dd>{source.run_state?connectorStates[source.run_state]:"No poll report"} {source.reported_at&&formatDate(source.reported_at)}</dd></div>
+            <div><dt>Last successful poll</dt><dd>{source.last_success_at?formatDate(source.last_success_at):"None reported"}</dd></div>
+            {source.attempt!=null&&<div><dt>Attempt</dt><dd>{source.attempt}</dd></div>}
+          </dl>
+    </section>:<section aria-label="Connection health history">
+      <div className="resource-head"><h3>Recorded changes</h3><button onClick={()=>reload(r=>r+1)}>Refresh history</button></div>
+      <ConnectorHistory path={base+"/operations/health-history?source="+encodeURIComponent(source.source)} refresh={refresh+revision}/>
+    </section>}
+  </div>;
 }
 
 type LoadSource={source:string;expected:number;stored:number;alerts:number;duplicates:number;missing:number;pending:number;mismatches:number;lag:number|null};
@@ -3720,14 +4340,21 @@ type LoadSnapshot={battery?:number|null;workflow?:Record<string,string>;intakeTi
 
 function LivePipeline({base}:{base:string}){
   const [tick,update]=useState(0);
+  const [live,toggle]=useState(true);
+  const [view,setView]=useState("Overview");
+  const [interval,inspectInterval]=useState<number>();
   useEffect(()=>{
+    if(!live)return;
     const refresh=()=>{if(!document.hidden)update(v=>v+1);};
     const timer=setInterval(refresh,15000);
     document.addEventListener("visibilitychange",refresh);
     return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
-  },[]);
+  },[live]);
   const {data:d,error}=useRecord<LoadSnapshot>(base+"/operations/live",tick);
-  if(!d)return <p role="status">{error||"Loading pipeline measurements…"}</p>;
+  if(!d)return <section className="load-board" aria-label="Live pipeline">
+    <div className="resource-head"><h2>Local benchmark</h2><button onClick={()=>update(v=>v+1)}>Refresh snapshot</button></div>
+    <p role={error?"alert":"status"}>{error||"Loading pipeline measurements…"}</p>
+  </section>;
   const stale=d.status==="RUNNING"&&Date.now()/1000-d.updated>150;
   const sum=(key:"missing"|"duplicates"|"expected"|"mismatches")=>d.sources.reduce((n,s)=>n+s[key],0);
   const rate=d.rates[d.rates.length-1];
@@ -3742,41 +4369,56 @@ function LivePipeline({base}:{base:string}){
     ["Rule mismatches",d.sources.length?sum("mismatches"):"—"]
   ];
   return <section className="load-board" aria-label="Live pipeline">
-    <div className="resource-head"><h2>Five-source load test</h2><button onClick={()=>update(v=>v+1)}>Refresh snapshot</button></div>
-    <p role="status">{stale?"STALE":d.status} · Last sample {new Date(d.updated*1000).toLocaleString()} · Simulated sources · Sampled every minute</p>
-    <div className="load-grid">
-      <div>Run started<b>{new Date(d.started*1000).toLocaleTimeString()}</b></div>
-      <div>Sleep protection<b>{running?(d.protected?"Active":"Inactive"):"—"}</b></div>
-      <div>Intake gaps<b>{d.gaps}</b></div>
-      <div>Resource gaps<b>{d.resourceGaps}</b></div>
-    </div>
-    {(d.gaps>0||d.resourceGaps>0)&&<strong className="load-warning">Sampling gap over 90 seconds · Continuous 24-hour coverage unverified</strong>}
-    {running&&d.battery!=null&&<strong className="load-warning">On battery · {d.battery}% remaining. Connect power before sleep protection releases at 20%.</strong>}
-    {running&&!d.protected&&<strong className="load-warning">Sleep protection unavailable. Check host power.</strong>}
-    {d.errors&&<strong role="alert">A concurrent workflow reported an error. Check the test log.</strong>}
-    <div className="load-grid">{cards.map(([label,value])=><div key={label}>{label}<b>{value}</b></div>)}</div>
-    <p>{d.sources.length?"Integrity and detection lag cover settled events "+(d.end-sum("expected")+1).toLocaleString()+"–"+d.end.toLocaleString()+".":d.reconciled?"Final database reconciliation passed.":"Integrity measurements unavailable."}</p>
-    <h3>Ingestion · {d.accepted.toLocaleString()} / 4,320,000 events</h3>
-    <div className="load-bars" aria-label="Recent intake intervals">{d.rates.map((v,i)=><span key={i} title={v===null?"Sampling gap":v+" events/s"} style={{height:v===null?"100%":Math.max(2,v/peak*100)+"%",background:v===null?"var(--sev-medium)":"var(--accent)"}}/>)}</div>
-    <p>Last {d.rates.length} intervals · Peak {peak} events/s · {d.retries.toLocaleString()} intentional replay receipts excluded</p>
-    <h3>Connector delivery</h3>
-    {d.sources.map(s=><div className="load-source" key={s.source}>
-      <strong>{s.source}</strong><span>{!running?"Last sample":s.missing+s.duplicates+s.mismatches+s.pending||s.expected!==s.stored?"Check delivery":"Healthy"}</span>
-      <span>{s.stored} / {s.expected} events</span><span>{s.alerts} alerts</span><span>p95 {s.lag===null?"—":s.lag+" ms"}</span>
-      {!!(s.missing+s.duplicates+s.mismatches+s.pending)&&<small>{s.missing} missing · {s.duplicates} duplicate alerts · {s.mismatches} mismatches · {s.pending} pending</small>}
-    </div>)}
-    {d.workflow&&Object.keys(d.workflow).length>0&&<>
-      <h3>Workflow latency · p95</h3>
-      <div className="load-grid">{Object.entries(d.workflow).map(([name,value])=><div key={name}>{name.charAt(0).toUpperCase()+name.slice(1)}<b>{value}</b></div>)}</div>
+    <header className="operations-live-head">
+      <div><h2>Local benchmark</h2><p>Simulated sources · Last sample {formatDate(new Date(d.updated*1000).toISOString())}</p></div>
+      <span className="operations-state" data-state={stale||d.status.startsWith("FAIL")?"failed":"benchmark"} role="status">
+        {stale?"STALE":d.status.startsWith("FAIL")?"Failed · exit "+d.status.slice(5):d.status==="PASS"?"Passed":"Running"}
+      </span>
+      <div className="form-actions"><button aria-pressed={live} onClick={()=>{toggle(!live);if(!live)update(n=>n+1);}}>{live?"Pause updates":"Resume updates"}</button>
+        <button onClick={()=>update(v=>v+1)}>Refresh snapshot</button></div>
+    </header>
+    <ModuleViews label="Live pipeline views" options={["Overview","Connector delivery","Host and workers"]} active={view} change={setView}/>
+    {(d.gaps>0||d.resourceGaps>0)&&<p className="load-warning">Sampling gap over 90 seconds · Continuous 24-hour coverage unverified</p>}
+    {running&&d.battery!=null&&<p className="load-warning">On battery · {d.battery}% remaining. Connect power before sleep protection releases at 20%.</p>}
+    {!d.protected&&running&&<p className="load-warning">Sleep protection unavailable. Check host power.</p>}
+    {d.errors&&<p role="alert">A concurrent workflow reported an error. Check the test log.</p>}
+    {view==="Overview"&&<>
+      <div className="load-grid">{cards.map(([label,value])=><div key={label}>{label}<b>{value}</b></div>)}</div>
+      <section className="operations-chart-main" aria-label="Benchmark ingestion">
+        <h3>Ingestion · {d.accepted.toLocaleString()} / 4,320,000 events</h3>
+        {d.rates.length>0?<div className="load-bars" role="group" aria-label="Recent intake intervals">{d.rates.map((value,i)=>
+          <button key={i} data-gap={value===null} aria-pressed={interval===i} aria-label={`Interval ${i+1} · ${value===null?"Sampling gap":value+" events/s"}`}
+            onClick={()=>inspectInterval(i)}><span style={{height:value===null?"100%":Math.max(2,value/peak*100)+"%"}}/></button>)}</div>:<p>No throughput samples yet.</p>}
+        {interval!==undefined&&interval<d.rates.length&&<p role="status">Interval {interval+1} · {d.rates[interval]===null?"Sampling gap":d.rates[interval]+" events/s"}</p>}
+        <p>Last {d.rates.length} intervals · Peak {d.rates.length?Math.max(0,...d.rates.map(v=>v??0))+" events/s":"unavailable"} · {d.retries.toLocaleString()} intentional replay receipts excluded</p>
+      </section>
+      {!!d.workflow&&Object.keys(d.workflow).length>0&&<section className="operations-chart-main" aria-label="Benchmark workflow latency">
+        <h3>Workflow latency · p95</h3>
+        <div className="load-grid">{Object.entries(d.workflow).map(([name,value])=><div key={name}>{name.charAt(0).toUpperCase()+name.slice(1)}<b>{value}</b></div>)}</div>
+      </section>}
     </>}
-    <h3>Host and workers</h3>
-    {d.resourceTime&&d.intakeTime&&<p>Resources sampled at {new Date(d.resourceTime*1000).toLocaleTimeString()} · Intake reported at {new Date(d.intakeTime*1000).toLocaleTimeString()}</p>}
-    <div className="load-grid">{[["Host CPU",d.cpu+"%"],["Available memory",(d.memory/1048576).toFixed(1)+" GiB"],["Runner RSS",Math.round(d.rss/1024)+" MiB"],["Free disk",(d.disk/1073741824).toFixed(1)+" GiB"],["Detection queue",d.pending],["Behavior queue",d.behavior]].map(([k,v])=><div key={k}>{k}<b>{v}</b></div>)}</div>
+    {view==="Connector delivery"&&<section className="operations-catalog" aria-label="Benchmark connector delivery">
+      <p>{d.sources.length?"Integrity and detection lag cover settled events "+(d.end-sum("expected")+1).toLocaleString()+"–"+d.end.toLocaleString()+".":d.reconciled?"Final database reconciliation passed.":"Integrity measurements unavailable."}</p>
+      <div className="operations-cards">{d.sources.map(s=><article className="load-source" key={s.source}>
+        <header><strong>{s.source}</strong><span>{!running?"Last sample":s.missing+s.duplicates+s.mismatches+s.pending||s.expected!==s.stored?"Check delivery":"Healthy"}</span></header>
+        <p>{s.stored} / {s.expected} events · {s.alerts} alerts · p95 {s.lag===null?"—":s.lag+" ms"}</p>
+        {!!(s.missing+s.duplicates+s.mismatches+s.pending)&&<small>{s.missing} missing · {s.duplicates} duplicate alerts · {s.mismatches} mismatches · {s.pending} pending</small>}
+      </article>)}</div>
+    </section>}
+    {view==="Host and workers"&&<section className="operations-catalog" aria-label="Benchmark host and workers">
+      {d.resourceTime&&d.intakeTime&&<p>Resources sampled at {formatDate(new Date(d.resourceTime*1000).toISOString())} · Intake reported at {formatDate(new Date(d.intakeTime*1000).toISOString())}</p>}
+      <div className="load-grid">
+        <div>Run started<b>{formatDate(new Date(d.started*1000).toISOString())}</b></div>
+        <div>Sleep protection<b>{running?(d.protected?"Active":"Inactive"):"—"}</b></div>
+        <div>Intake gaps<b>{d.gaps}</b></div>
+        <div>Resource gaps<b>{d.resourceGaps}</b></div>
+        {[["Host CPU",d.cpu+"%"],["Available memory",(d.memory/1048576).toFixed(1)+" GiB"],["Runner RSS",Math.round(d.rss/1024)+" MiB"],["Free disk",(d.disk/1073741824).toFixed(1)+" GiB"],["Detection queue",d.pending],["Behavior queue",d.behavior]].map(([k,v])=><div key={k}>{k}<b>{v}</b></div>)}
+      </div>
+    </section>}
   </section>
 }
 
 function OperationsPanel({ base, refresh, tenant, canReplay,localMonitor }: { localMonitor:boolean; base: string; refresh: number; tenant: string; canReplay: boolean }) {
-  const [cursor, setCursor] = useState("");
   const [source,setSource] = useState("");
   const options=["Source health","Performance","Failed records",...(localMonitor?["Live pipeline"]:[])];
   const [view,setView] = useConsoleView<string>("operations","Source health",options);
@@ -3784,27 +4426,50 @@ function OperationsPanel({ base, refresh, tenant, canReplay,localMonitor }: { lo
     <ModuleViews label="Operations view" options={options} active={view} change={setView}/>
     {localMonitor&&view==="Live pipeline"&&<LivePipeline base={base}/>}
     <RetainedView visible={view === "Source health"}>
-    <OperationsPage trends={name=>{setSource(name);setView("Performance");}} key={cursor} base={base} refresh={refresh} cursor={cursor} navigate={setCursor} />
+      <OperationsPage trends={name=>{setSource(name);setView("Performance");}} base={base} refresh={refresh}/>
     </RetainedView>
-    {view==="Performance" && <PipelinePanel base={base} refresh={refresh} source={source} clear={()=>setSource("")}/>}
+    {view==="Performance" && <PipelinePanel base={base} refresh={refresh} source={source} clear={()=>setSource("")}
+      back={()=>setView("Source health")}/>}
     <RetainedView visible={view === "Failed records"}>
       <FailedRecords path={base + "/operations/failed-records"} refresh={refresh} tenant={tenant} canReplay={canReplay} />
     </RetainedView>
   </section>;
 }
 
-function OperationsPage({ base, refresh, cursor, navigate, trends }: {
+function OperationsPage({base,refresh,trends}: {
   trends:(source:string)=>void;
-  base: string; refresh: number; cursor: string; navigate: (cursor: string) => void;
+  base:string;refresh:number;
 }) {
-  const path = base + "/operations" + (cursor ? "?after=" + encodeURIComponent(cursor) : "");
+  const [search,setSearch]=useState("");
+  const [query,apply]=useState("");
+  const [state,filter]=useState("");
+  const [cursors,page]=useState<string[]>([]);
+  const params=new URLSearchParams({q:query,state,after:cursors.at(-1)??"",limit:String(consolePageSize)});
+  function resetPage(){page([]);}
+  return <div className="operations-health">
+    <form className="operations-filters" role="search" aria-label="Search source health" onSubmit={e=>{e.preventDefault();apply(search.trim());resetPage();}}>
+      <label>Source or provider<input type="search" maxLength={128} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search configured sources"/></label>
+      <label>Health status<select value={state} onChange={e=>{filter(e.target.value);resetPage();}}>
+        <option value="">All statuses</option><option value="attention">Needs attention</option><option value="recent">Receiving events</option>
+        <option value="waiting">Waiting for first event</option><option value="stale">Stale</option>
+        <option value="retrying">Retrying</option><option value="error">Poll failed</option>
+      </select></label>
+      <button>Search</button>
+      {(query||state||search)&&<button type="button" onClick={()=>{apply("");setSearch("");filter("");resetPage();}}>Reset</button>}
+    </form>
+    <SourceHealthPage key={params.toString()} path={base+"/operations?"+params} base={base} refresh={refresh}
+      pageNumber={cursors.length+1} previous={()=>page(cursors.slice(0,-1))} next={cursor=>page([...cursors,cursor])} trends={trends}/>
+  </div>;
+}
+
+function SourceHealthPage({path,base,refresh,pageNumber,previous,next,trends}:{
+  path:string;base:string;refresh:number;pageNumber:number;previous:()=>void;next:(cursor:string)=>void;trends:(source:string)=>void;
+}) {
   const { data, error, login } = useRecord<OperationsStatus>(path, refresh);
   const [history, setHistory] = useState("");
   const origin=useRecordOrigin();
-  const [search,filter]=useState("");
-  const sources=data?.sources.filter(item=>item.source.toLowerCase().includes(search.trim().toLowerCase()))??[];
+  const selected=data?.sources.find(source=>source.source===history);
   return <>
-    {cursor && <button onClick={() => navigate("")}>First page</button>}
     {login && <p><a href={login}>Sign in again</a></p>}
     {!data ? <p role={error ? "alert" : "status"}>{error || "Loading ingestion operations…"}</p> : <>
       <div className="operations-summary">
@@ -3814,52 +4479,54 @@ function OperationsPage({ base, refresh, cursor, navigate, trends }: {
       <progress aria-label="Detection queue usage" value={data.pending} max={Math.max(1,data.capacity)} /></section>
       <section><h2>Missing sources</h2><strong>{data.missing_sources}</strong>
       <p className="muted">Checked {formatDate(data.checked_at)}</p></section>
-      {data.sources.length>0 && <Freshness label="Source freshness on this page"
-        recent={data.sources.filter(s=>s.status==="recent").length}
-        stale={data.sources.filter(s=>s.status==="stale").length}
-        waiting={data.sources.filter(s=>s.status==="waiting").length}/>}
-      </div>
-      <div className="resource-head"><h2>Ingestion sources</h2>
-        {data.sources.length>1&&<input type="search" aria-label="Filter sources on this page"
-          placeholder="Filter sources on this page" value={search} onChange={e=>filter(e.target.value)}/>}
+      {!!data.fleet?.total && <Freshness label="Source freshness across the workspace"
+        recent={data.fleet.recent} stale={data.fleet.stale} waiting={data.fleet.waiting}/>}
       </div>
       {data.missing_sources > 0 && <p role="status">{data.missing_sources} active missing-data {data.missing_sources === 1 ? "alert" : "alerts"}</p>}
-      {data.sources.length === 0 && <p>{cursor ? "No more sources." : "This tenant has no configured ingestion sources."}</p>}
-      <div className="record-layout source-layout"><div>
-      {data.sources.length>0&&!sources.length&&<p role="status">No matching sources on this page.</p>}
+      <div className="record-layout source-layout"><section className="operations-catalog" aria-label="Ingestion sources">
+      <header className="resource-head source-list-toolbar"><h2>Ingestion sources</h2>
+        <PageNavigation label="Source health pages" current={{items:data.sources,next:data.next}} loading={false} pageNumber={pageNumber}
+          previousPage={previous} loadMore={()=>{if(data.next)next(data.next);}}/>
+      </header>
+      {data.sources.length===0&&<p>{data.fleet?.total?"No sources match these filters.":"This workspace has no configured ingestion sources."}</p>}
       <ul className="source-list">
-        {sources.map((source) => <li key={source.source}>
-          <strong>{source.source}</strong> <span className={"source-state " + source.status}>{sourceStatus[source.status]}</span>
-          <p>{source.last_received_at ? "Last event received " + formatDate(source.last_received_at) : "No events received yet."}
+        {data.sources.map(source=><li key={source.source}>
+          <header><strong>{source.source}</strong><span className={"source-state "+source.status}>{sourceStatus[source.status]}</span></header>
+          <div className="source-list-facts">
+          <div><p>{source.last_received_at ? "Last event received " + formatDate(source.last_received_at) : "No events received yet."}
             {!source.last_received_at && <> Stale after {source.stale_after_minutes} minutes.</>}</p>
-          {source.last_received_at && <ReceiptAge checked={data.checked_at} received={source.last_received_at} limit={source.stale_after_minutes}/>}
           {source.missing_since && <p><strong>Missing data</strong> since {formatDate(source.missing_since)}</p>}
           {source.ingestion_lag_seconds !== undefined && <p>
             Latest ingestion lag {Math.round(source.ingestion_lag_seconds)} s
             {source.ingestion_lag_seconds < 0 ? " · Source clock ahead" : ""}
           </p>}
-          <button aria-label={"Health history for "+source.source} aria-expanded={history === source.source} onClick={e => {origin.remember(e.currentTarget);setHistory(history === source.source ? "" : source.source);}}>
-            {history===source.source?"Hide history":"Health history"}
-          </button>
-          <button aria-label={"Performance for "+source.source} onClick={()=>trends(source.source)}>View trends</button>
           {source.run_state && <p>
             <strong>{connectorStates[source.run_state]}</strong>
             {source.attempt && <> · Attempt {source.attempt}</>}
             {source.error_code && <> · {connectorErrors[source.error_code] ?? "Connector error"}</>}
           </p>}
-          {source.reported_at && <p className="muted poll-times">
-            {source.last_success_at && <span>Last successful poll {formatDate(source.last_success_at)}</span>}
-            {source.reported_at!==source.last_success_at && <span>Status reported {formatDate(source.reported_at)}</span>}
-          </p>}
+          </div>
+          {source.last_received_at && <ReceiptAge checked={data.checked_at} received={source.last_received_at} limit={source.stale_after_minutes}/>}
+          </div>
+          <div className="form-actions">
+            <button aria-label={"Health history for "+source.source} aria-expanded={history===source.source}
+              onClick={e=>{origin.remember(e.currentTarget);setHistory(history===source.source?"":source.source);}}>
+              {history===source.source?"Hide history":"Health history"}
+            </button>
+            <button aria-label={"Performance for "+source.source} onClick={()=>trends(source.source)}>View trends</button>
+          </div>
         </li>)}
       </ul>
-      {data.next && <button onClick={() => navigate(data.next ?? "")}>Next page</button>}
-      </div>
-      {history&&<RecordPane key={history} title="Source health history" back="← Sources"
+      </section>
+      {selected&&<RecordPane key={history} title="Source health history" back="← Sources" scrollContent
         close={()=>{setHistory("");origin.restore();}}>
-        <div className="notice">
-          <h3>{history}</h3>
-          <button onClick={()=>trends(history)}>Open performance</button>
+        <div className="operations-reader">
+          <header className="resource-head"><h3>{history}</h3><button onClick={()=>trends(history)}>Open performance</button></header>
+          <dl className="connector-facts">
+            <div><dt>Stale after</dt><dd>{selected.stale_after_minutes} min</dd></div>
+            <div><dt>Last successful poll</dt><dd>{selected.last_success_at?formatDate(selected.last_success_at):"None reported"}</dd></div>
+            <div><dt>Status reported</dt><dd>{selected.reported_at?formatDate(selected.reported_at):"None reported"}</dd></div>
+          </dl>
           <ConnectorHistory path={base+"/operations/health-history?source="+encodeURIComponent(history)} refresh={refresh}/>
         </div>
       </RecordPane>}
@@ -3883,6 +4550,11 @@ function ConnectorHistory({ path, refresh }: { path: string; refresh: number }) 
     {current && current.items.length>1 && <figure className="health-strip">
       <figcaption>Latest {Math.min(32,current.items.length)} changes · Oldest to newest</figcaption>
       <div>{current.items.slice(0,32).reverse().map(item=><a key={item.id} href={"#health-"+item.id}
+        onClick={e=>{
+          e.preventDefault();
+          const entry=document.getElementById("health-"+item.id);
+          entry?.focus({preventScroll:true});entry?.scrollIntoView({block:"nearest"});
+        }}
         data-state={item.state ?? item.kind} title={(item.state?connectorStates[item.state]:healthChanges[item.kind])+" · "+formatDate(item.recorded_at)}
         aria-label={(item.state?connectorStates[item.state]:healthChanges[item.kind])+" · "+formatDate(item.recorded_at)}/>)}</div>
     </figure>}
@@ -3890,6 +4562,7 @@ function ConnectorHistory({ path, refresh }: { path: string; refresh: number }) 
       {current.items.map((item) => <li key={item.id} id={"health-"+item.id} tabIndex={-1}>
         <strong>{item.state ? connectorStates[item.state] : healthChanges[item.kind]}</strong>
         <time>{formatDate(item.recorded_at)}</time>
+        {item.attempt!=null&&<span>Attempt {item.attempt}</span>}
         {item.error_code && <span>{connectorErrors[item.error_code] ?? "Connector error"}</span>}
       </li>)}
     </ol>}
@@ -3899,69 +4572,105 @@ function ConnectorHistory({ path, refresh }: { path: string; refresh: number }) 
 
 type FailedRecord = {
   id: string; source: string; source_event_id?: string; reason: "invalid" | "conflict";
-  created_at: string; replay_event_id?: string; payload?: string;
+  created_at: string; replay_event_id?: string; payload?: string; replayable: boolean;
 };
 
 function FailedRecords({ path, refresh, tenant, canReplay }: {
   path: string; refresh: number; tenant: string; canReplay: boolean;
 }) {
+  const [search,setSearch]=useState("");
+  const [query,apply]=useState("");
+  const [state,filter]=useState("");
+  const params=new URLSearchParams({q:query,state,limit:String(consolePageSize)});
+  return <div className="operations-quarantine">
+    <form className="operations-filters" role="search" aria-label="Search failed records" onSubmit={e=>{e.preventDefault();apply(search.trim());}}>
+      <label>Source or event ID<input type="search" value={search} maxLength={120} onChange={e=>setSearch(e.target.value)} placeholder="Search failed records"/></label>
+      <label>Record status<select value={state} onChange={e=>filter(e.target.value)}>
+        <option value="">All records</option><option value="invalid">Invalid events</option>
+        <option value="conflict">Event ID conflicts</option><option value="replayed">Replayed</option>
+      </select></label>
+      <button>Search</button>
+      {(search||query||state)&&<button type="button" onClick={()=>{setSearch("");apply("");filter("");}}>Reset</button>}
+    </form>
+    <FailedRecordQueue key={params.toString()} path={path} listPath={path+"?"+params} refresh={refresh} tenant={tenant} canReplay={canReplay}/>
+  </div>;
+}
+
+function FailedRecordQueue({path,listPath,refresh,tenant,canReplay}:{
+  path:string;listPath:string;refresh:number;tenant:string;canReplay:boolean;
+}) {
   const origin=useRecordOrigin();
   const [selected, setSelected] = useState("");
   const [updates, setUpdates] = useState(0);
-  const { current, error, loading, loadMore } = usePage<FailedRecord>(path, refresh + updates);
-  return <div className="record-layout studio-layout"><div><h2>Failed intake</h2>
+  const [replayed,setReplayed]=useState("");
+  const page=usePage<FailedRecord>(listPath,refresh+updates,true);
+  const {current,error}=page;
+  return <div className="record-layout studio-layout operations-failures"><section className="operations-catalog" aria-label="Failed intake">
+    <header className="resource-head"><h2>Failed intake</h2><PageNavigation label="Failed record pages" {...page}/></header>
     {error && <p role="alert">{error}</p>}
     {!current && !error && <p role="status">Loading failed records…</p>}
-    {current?.items.length === 0 && <p>No failed records in the queue.</p>}
-    {current && <ul className="entity-events" aria-label="Failed record queue">
+    {replayed&&<p role="status">Record replayed. <a href={evidenceURL(tenant,"event",replayed)}>View accepted event</a></p>}
+    {current?.items.length===0&&<p>No failed records match this view.</p>}
+    {current && <ul className="operations-cards" aria-label="Failed record queue">
       {current.items.map((item) => <li key={item.id}>
-        <strong>{item.source_event_id ?? item.id} · {item.source}</strong>
-        <span>{item.reason === "conflict" ? "Event ID conflict" : "Invalid event"} · {formatDate(item.created_at)}</span>
-        {item.replay_event_id ? <a href={"/?" + new URLSearchParams({ tenant, evidence: "event", id: item.replay_event_id })}>
+        <header><strong>{item.source_event_id??item.id}</strong>
+          <span className="operations-state" data-state={item.replay_event_id?"replayed":item.reason}>{item.replay_event_id?"Replayed":item.reason==="conflict"?"Event ID conflict":"Invalid event"}</span></header>
+        <small>{item.source} · {formatDate(item.created_at)}</small>
+        {item.replay_event_id ? <a href={evidenceURL(tenant,"event",item.replay_event_id)}>
           Open replayed event
-        </a> : canReplay && item.reason === "invalid" ? <>
-          <button aria-expanded={selected === item.id} onClick={e=>{origin.remember(e.currentTarget);setSelected(selected===item.id?"":item.id);}}>
+        </a> : canReplay && item.replayable ?
+          <button aria-expanded={selected===item.id} onClick={e=>{origin.remember(e.currentTarget);setSelected(selected===item.id?"":item.id);}}>
             {selected === item.id ? "Close record" : "Review " + (item.source_event_id ?? item.id)}
           </button>
-
-        </> : null}
+          : item.reason==="invalid"&&!item.replayable?<small>Replay unavailable</small>:null}
       </li>)}
     </ul>}
-    {current?.next && <button disabled={loading} onClick={loadMore}>Older failed records</button>}
-  </div>
-    {selected&&<RecordPane key={selected} title="Record repair" back="← Failed records" close={()=>{setSelected("");origin.restore();}}>
-      <div className="studio-content"><h3>Review intake record</h3>
-        <ReplayEditor path={path+"/"+selected} saved={()=>{setSelected("");setUpdates(n=>n+1);}}/>
+  </section>
+    {selected&&<RecordPane key={selected} title="Record repair" back="← Failed records" scrollContent close={()=>{setSelected("");origin.restore();}}>
+      <div className="operations-reader"><h3>Review intake record</h3>
+        <ReplayEditor path={path+"/"+selected} saved={id=>{setSelected("");setReplayed(id);setUpdates(n=>n+1);}}/>
       </div>
     </RecordPane>}
   </div>;
 }
 
-function ReplayEditor({ path, saved }: { path: string; saved: () => void }) {
+function ReplayEditor({ path, saved }: { path: string; saved: (id:string) => void }) {
   const { data, error } = useRecord<FailedRecord>(path, 0);
   if (!data) return <p role={error ? "alert" : "status"}>{error || "Loading record…"}</p>;
   if (data.replay_event_id) return <p>This record has already been replayed.</p>;
-  return <ReplayForm path={path} original={data.payload ?? ""} saved={saved} />;
+  if (!data.replayable) return <p>This record has no usable replay reference.</p>;
+  return <><dl className="connector-facts">
+    <div><dt>Source</dt><dd>{data.source}</dd></div><div><dt>Original event ID</dt><dd>{data.source_event_id??"None recorded"}</dd></div>
+  </dl><ReplayForm path={path} original={data.payload??""} originalID={data.source_event_id} saved={saved}/></>;
 }
 
-function ReplayForm({ path, original, saved }: { path: string; original: string; saved: () => void }) {
+function ReplayForm({ path, original, originalID,saved }: { path: string; original: string; originalID?:string;saved: (id:string) => void }) {
   const [record, setRecord] = useState(original);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    try { JSON.parse(record); }
+    if(busy)return;
+    if(new TextEncoder().encode(record).length>32*1024){setError("Use an intake record of 32 KB or less.");return;}
+    let parsed:unknown;
+    try { parsed=JSON.parse(record); }
     catch { setError("Enter a valid JSON intake record."); return; }
+    if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)){
+      setError("Enter a JSON object for the corrected intake record.");return;
+    }
+    if(originalID&&(!("id" in parsed)||parsed.id!==originalID)){
+      setError("Keep the original event ID when correcting the record.");return;
+    }
     setError(""); setBusy(true);
     try {
-      await api(path + "/replay", { method: "POST", body: '{"record":' + record + "}" });
-      saved();
+      const result=await api<{event_id:string}>(path+"/replay",{method:"POST",body:'{"record":'+record+"}"});
+      saved(result.event_id);
     } catch (err) { setError(message(err)); }
     finally { setBusy(false); }
   }
   return <form className="notice" onSubmit={submit}>
     <p>Correct the intake record and keep its original event ID when present.</p>
-    <label>Corrected intake record<textarea value={record} onChange={(event) => setRecord(event.target.value)} rows={8} required /></label>
+    <label>Corrected intake record<textarea value={record} onChange={(event) => setRecord(event.target.value)} rows={10} required disabled={busy} spellCheck={false} autoComplete="off"/></label>
     <button disabled={busy}>Replay record</button>
     {error && <p role="alert">{error}</p>}
   </form>;
@@ -3969,21 +4678,17 @@ function ReplayForm({ path, original, saved }: { path: string; original: string;
 
 function AuditLog({ base, tenant }: { base: string; tenant: string }) {
   const [filters, setFilters] = useState("days=7");
-  const [cursors, setCursors] = useState<string[]>([]);
   const [refresh, setRefresh] = useState(0);
   const params = new URLSearchParams(filters);
-  const after = cursors.at(-1);
-  if (after) params.set("after", after);
+  params.set("limit",String(consolePageSize));
   const path = base + "/compliance/audit?" + params;
   function apply(fields: URLSearchParams) {
-    setCursors([]);
     setFilters(fields.toString());
     setRefresh(value => value + 1);
   }
   return <section aria-label="Workspace audit log" className="audit-browser">
     <h2>Audit log</h2>
-    <p className="muted">Review actions in this workspace. Open a record for its timestamp, actor and resource. Private audit details are excluded.</p>
-    <form className="audit-filters" onSubmit={event => {
+    <form className="audit-filters compliance-card" role="search" aria-label="Filter audit records" onSubmit={event => {
       event.preventDefault();
       const params = new URLSearchParams();
       new FormData(event.currentTarget).forEach((value,key) => {
@@ -3999,38 +4704,51 @@ function AuditLog({ base, tenant }: { base: string; tenant: string }) {
       <button className="primary" type="submit">Search audit log</button>
       <button type="reset">Clear filters</button>
     </form>
-    <AuditPage key={path+":"+refresh} path={path} tenant={tenant} page={cursors.length+1}
-      previous={() => setCursors(cursors.slice(0,-1))} next={cursor => setCursors([...cursors,cursor])}/>
+    <AuditPage key={path+":"+refresh} path={path} base={base} tenant={tenant}/>
   </section>;
 }
 
-function AuditPage({ path, tenant, page, previous, next }: {
-  path: string; tenant: string; page: number; previous: () => void; next: (cursor: string) => void;
+function AuditPage({ path,base,tenant }: {
+  path:string;base:string;tenant:string;
 }) {
-  const { data, error } = useRecord<Page<AuditEvidence>>(path,0);
+  const page=usePage<AuditEvidence>(path,0,true);
+  const {current:data,error}=page;
+  const [selection,select]=useState("");
+  const origin=useRecordOrigin();
+  const active=data?.items.find(item=>item.id===selection);
   if (error) return <p role="alert">{error}</p>;
   if (!data) return <p role="status">Loading audit records…</p>;
-  const cursor = data.next;
-  return <>
-    <div className="audit-pages">
-      <span role="status">Page {page} · {data.items.length} records</span>
-      <button disabled={page===1} onClick={previous}>Previous records</button>
-      <button disabled={!cursor} onClick={() => cursor && next(cursor)}>Next records</button>
-    </div>
+  function close(){select("");origin.restore();}
+  return <div className="record-layout studio-layout compliance-audit">
+    <section className="compliance-card" aria-label="Audit results">
+    <header className="compliance-card-head"><h3>Audit records</h3>
+      <PageNavigation label="Audit record pages" {...page} previousPage={()=>{select("");page.previousPage();}}
+        loadMore={()=>{select("");page.loadMore();}}/>
+    </header>
     {!data.items.length && <p>No matching audit records in this window.</p>}
-    <ul aria-label="Audit records">{data.items.map(item => <li key={item.id}>
+    <ul className="compliance-cards" aria-label="Audit records">{data.items.map(item => <li key={item.id}>
       <a href={evidenceURL(tenant,"audit",item.id)} target="_blank" rel="noopener noreferrer">{item.action}</a>
       <span>{item.actor}</span>
       <time dateTime={item.time}>{formatDate(item.time)}</time>
-      {item.resource && <small>Resource · {item.resource}</small>}
+      <button type="button" aria-label={"Inspect "+item.action} aria-pressed={selection===item.id} onClick={event=>{
+        origin.remember(event.currentTarget);
+        if(selection===item.id)close();else select(item.id);
+      }}>Inspect record</button>
     </li>)}</ul>
-  </>;
+    </section>
+    {active&&<RecordPane key={active.id} title="Audit record details" back="← Audit records" scrollContent close={close}>
+      <div className="compliance-reader"><AuditDetail path={base+"/compliance/audit/"+active.id}/>
+        <a href={evidenceURL(tenant,"audit",active.id)} target="_blank" rel="noopener noreferrer">Permanent audit link</a>
+      </div>
+    </RecordPane>}
+  </div>;
 }
 
 function CompliancePanel({ base, tenant }: { base: string; tenant: string }) {
   const [control,setControl] = useState("");
   const [report, setReport] = useState<ComplianceReport>();
-  const [view,setView] = useConsoleView<string>("compliance","Generate",["Generate","Schedules","Audit log"]);
+  const views=["Generate","Schedules","Audit log","Verification"];
+  const [view,setView] = useConsoleView<string>("compliance","Generate",views);
   function preview(result:ComplianceReport) {
     setControl("");
     setReport(result);
@@ -4045,6 +4763,7 @@ function CompliancePanel({ base, tenant }: { base: string; tenant: string }) {
 
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if(busy)return;
     const fields = new FormData(event.currentTarget);
     setBusy(true);
 
@@ -4061,11 +4780,11 @@ function CompliancePanel({ base, tenant }: { base: string; tenant: string }) {
   }
 
   return (
-    <section className="panel notice compliance">
-      <ModuleViews label="Compliance view" options={["Generate","Schedules","Audit log",...(report ? ["Report viewer"] : [])]} active={view} change={setView}/>
-      {view === "Audit log" && <AuditLog base={base} tenant={tenant}/>}
-      <div className="report-create" hidden={view !== "Generate"}><h2>On-demand report</h2>
-      <p>Choose a framework and time window to review linked cases, events and audit records.</p>
+    <section className="panel notice compliance compliance-workspace" aria-label="Compliance workspace">
+      <ModuleViews label="Compliance view" options={[...views,...(report?["Report viewer"]:[])]} active={view} change={setView}/>
+      <RetainedView visible={view==="Audit log"}><AuditLog base={base} tenant={tenant}/></RetainedView>
+      {view==="Verification"&&<ComplianceVerification tenant={tenant}/>}
+      <div className="report-create" hidden={view!=="Generate"}><h2>On-demand report</h2>
       <form className="report-builder" onSubmit={generate}>
         <div><label htmlFor="compliance-framework">Framework</label>
         <select id="compliance-framework" name="framework">
@@ -4087,9 +4806,11 @@ function CompliancePanel({ base, tenant }: { base: string; tenant: string }) {
           <div className="report-summary">
           <h2 ref={reportHeading} tabIndex={-1}>{frameworkLabel[report.framework]} evidence report</h2>
           <p>{report.edition} · Mapping version {report.version}</p>
-          <p>Window <time dateTime={report.from}>{formatDate(report.from)}</time> to <time dateTime={report.to}>{formatDate(report.to)}</time></p>
-          <p>Generated <time dateTime={report.generated_at}>{formatDate(report.generated_at)}</time></p>
-          <p>{report.scope}</p>
+          <dl className="compliance-facts">
+            <div><dt>From</dt><dd><time dateTime={report.from}>{formatDate(report.from)}</time></dd></div>
+            <div><dt>Through</dt><dd><time dateTime={report.to}>{formatDate(report.to)}</time></dd></div>
+            <div><dt>Generated</dt><dd><time dateTime={report.generated_at}>{formatDate(report.generated_at)}</time></dd></div>
+          </dl>
           <EvidenceGauge covered={report.sections.filter(s=>s.evidence.length>0).length} total={report.sections.length}/>
           <label className="report-filter">View control
             <select value={control} onChange={e=>setControl(e.target.value)}>
@@ -4099,19 +4820,24 @@ function CompliancePanel({ base, tenant }: { base: string; tenant: string }) {
           </label>
           {control && <p>Downloads include all controls.</p>}
           <button className="primary" onClick={() => downloadReport(report)}>Download HTML report</button>
+          <details className="compliance-scope"><summary>Evidence scope</summary><p>{report.scope}</p></details>
           </div>
           <div className="report-controls">
           {report.sections.filter(s=>!control || s.control===control).map((section) => (
             <section key={section.control}>
-              <h3>{section.control} · {section.title}</h3>
+              <header className="compliance-card-head"><h3>{section.control} · {section.title}</h3>
+                <small>{section.evidence.length} records</small></header>
               {!section.evidence.length && <p>No matching evidence in this window.</p>}
               {section.truncated && <p>Showing the latest 50 evidence records.</p>}
-              <ul>{section.evidence.map((item, index) => (
-                <li key={index}>
-                  <a href={item.href} target="_blank" rel="noopener">{item.label}</a>
-                  <span className="muted"> · {item.kind} · {formatDate(item.time)}</span>
-                </li>
-              ))}</ul>
+              <div className="control-evidence" tabIndex={section.evidence.length>6?0:undefined}
+                role={section.evidence.length>6?"region":undefined} aria-label={section.evidence.length>6?section.control+" evidence":undefined}>
+              <ul>{section.evidence.map(item=>{
+                const href=reportEvidenceLink(tenant,item);
+                return <li key={item.kind+item.id}>
+                  {href?<a href={href} target="_blank" rel="noopener noreferrer">{item.label}</a>:<span>{item.label}</span>}
+                  <small>{item.kind} · {formatDate(item.time)}</small>
+                </li>;
+              })}</ul></div>
             </section>
           ))}
           </div>
@@ -4151,10 +4877,16 @@ function ComplianceSchedules({ path, viewReport }: { path: string; viewReport: (
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const [query,search]=useState("");
+  const [state,filter]=useState("");
   const existing = editor === "new" ? undefined : editor;
   const reload = () => setRefresh((value) => value + 1);
+  const term=query.trim().toLowerCase();
+  const schedules=catalog.data?.filter(item=>(!state||item.enabled===(state==="active"))&&
+    [item.name,frameworkLabel[item.framework]].some(text=>text.toLowerCase().includes(term)));
 
   async function save(input: object, item?: ComplianceSchedule) {
+    if(busy)return;
     setBusy(true);
     setError("");
     setStatus("");
@@ -4187,12 +4919,12 @@ function ComplianceSchedules({ path, viewReport }: { path: string; viewReport: (
   }
 
   async function openReport(scheduleID: string, runID: string) {
+    if(busy)return;
     setBusy(true);
     setError("");
     setStatus("");
     try {
       viewReport(await api<ComplianceReport>(path + "/" + scheduleID + "/runs/" + runID));
-      setStatus("Report loaded below.");
     } catch (failure) {
       setError(message(failure));
     } finally {
@@ -4205,23 +4937,30 @@ function ComplianceSchedules({ path, viewReport }: { path: string; viewReport: (
     setEditor(undefined);setHistory(undefined);setError("");origin.restore();
   }
   return <section aria-label="Scheduled compliance reports">
-    <div className="record-layout studio-layout schedule-studio"><div>
-    <h2>Report schedules</h2>
-    {catalog.data && <div className="facts"><span>{catalog.data.filter(item => item.enabled).length} active</span><span>{catalog.data.filter(item => !item.enabled).length} paused</span></div>}
-    <div className="dashboard-toolbar">
+    <div className="record-layout studio-layout schedule-studio"><div className="compliance-card">
+    <header className="compliance-card-head"><div><h2>Report schedules</h2>
+    {catalog.data&&<small>{catalog.data.filter(item=>item.enabled).length} active · {catalog.data.filter(item=>!item.enabled).length} paused</small>}</div>
+    <div className="form-actions">
       <button className="primary" disabled={busy} onClick={e=>{origin.remember(e.currentTarget);setHistory(undefined);setEditor("new");setError("");}}>New schedule</button>
       <button disabled={busy} onClick={reload}>Refresh schedules and runs</button>
-    </div>
+    </div></header>
+    {!!catalog.data?.length&&<div className="compliance-schedule-filters">
+      <label>Find schedule<input type="search" placeholder="Name or framework" value={query} onChange={e=>search(e.target.value)}/></label>
+      <label>Schedule status<select value={state} onChange={e=>filter(e.target.value)}>
+        <option value="">All schedules</option><option value="active">Active</option><option value="paused">Paused</option>
+      </select></label>
+    </div>}
     {(catalog.error||(!editor&&!history&&error))&&<p role="alert">{catalog.error||error}</p>}
     {status && <p role="status">{status}</p>}
     {!catalog.data && !catalog.error && <p role="status">Loading report schedules…</p>}
-    {!editor && catalog.data?.length === 0 && <p>No report schedules.</p>}
-    <ul className="entity-events">
-      {catalog.data?.map((item) => <li key={item.id}>
-        <strong>{item.name}</strong>
+    {!editor && schedules?.length===0&&<p>{catalog.data?.length?"No schedules match these filters.":"No report schedules."}</p>}
+    <ul className="compliance-cards" aria-label="Report schedules">
+      {schedules?.map((item) => <li key={item.id} className="compliance-card">
+        <header className="compliance-card-head"><strong>{item.name}</strong>
+          <span className="compliance-status" data-enabled={item.enabled}>{item.enabled?"Active":"Paused"}</span></header>
         <p>{frameworkLabel[item.framework]} · {item.cadence} · {item.days} day lookback</p>
-        <p>{item.enabled ? <>Next run <time dateTime={item.next_run}>{formatDate(item.next_run)}</time></> : "Paused"}</p>
-        <div className="dashboard-toolbar">
+        {item.enabled&&<p>Next run <time dateTime={item.next_run}>{formatDate(item.next_run)}</time></p>}
+        <div className="form-actions">
           <button disabled={busy} onClick={e=>{origin.remember(e.currentTarget);setHistory(undefined);setEditor(item);setError("");}}>Edit {item.name}</button>
           <button disabled={busy} onClick={() => void save({
             name: item.name, framework: item.framework, cadence: item.cadence, days: item.days, enabled: !item.enabled,
@@ -4231,8 +4970,8 @@ function ComplianceSchedules({ path, viewReport }: { path: string; viewReport: (
       </li>)}
     </ul>
     </div>
-    {(editor||history)&&<RecordPane key={editor?existing?.id??"new":history?.id} title={editor?"Schedule details":"Report runs"} back="← Schedules" close={close}>
-      <div className="studio-content">
+    {(editor||history)&&<RecordPane key={(editor?"edit:":"runs:")+(editor?existing?.id??"new":history?.id)} title={editor?"Schedule details":"Report runs"} back="← Schedules" scrollContent close={close}>
+      <div className="compliance-reader">
       {(error||(history&&runs.error))&&<p role="alert">{error||runs.error}</p>}
       {editor&&<><h3>{existing?"Edit report schedule":"Create report schedule"}</h3>
     <form key={existing?.id ?? "new"} className="search-form notice record-editor schedule-editor" aria-label="Compliance schedule editor" onSubmit={submit}>
@@ -4257,9 +4996,10 @@ function ComplianceSchedules({ path, viewReport }: { path: string; viewReport: (
       <p>Latest 50 runs</p>
       {!runs.data && !runs.error && <p role="status">Loading run history…</p>}
       {runs.data?.length === 0 && <p>No runs for this schedule.</p>}
-      <ul className="entity-events">
+      <ul className="compliance-runs">
         {runs.data?.map((run) => <li key={run.id}>
-          <strong>{frameworkLabel[run.framework]} · {run.succeeded ? "Completed" : "Failed"}</strong>
+          <header className="compliance-card-head"><strong>{frameworkLabel[run.framework]}</strong>
+            <span className="compliance-status" data-enabled={run.succeeded}>{run.succeeded?"Completed":"Failed"}</span></header>
           <p>Scheduled <time dateTime={run.scheduled_at}>{formatDate(run.scheduled_at)}</time> · {run.days} day lookback</p>
           <p>Finished <time dateTime={run.finished_at}>{formatDate(run.finished_at)}</time></p>
           {run.succeeded && <button disabled={busy} onClick={() => void openReport(history.id, run.id)}>View report</button>}
@@ -4271,29 +5011,40 @@ function ComplianceSchedules({ path, viewReport }: { path: string; viewReport: (
   </section>;
 }
 
-function usePage<T>(path: string, refresh: number) {
-  const { data, error } = useRecord<Page<T>>(path, refresh);
-  const [extra, setExtra] = useState<{ origin: Page<T>; page: Page<T> }>();
+function usePage<T, P extends Page<T> = Page<T>>(path: string, refresh: number, paginate = false) {
+  const { data, error } = useRecord<P>(path, refresh);
+  const [extra, setExtra] = useState<{ origin: P; page: P; cursors: string[] }>();
   const [moreError, setMoreError] = useState("");
   const [loading, setLoading] = useState(false);
-  const current = extra && extra.origin === data ? extra.page : data;
-  async function loadMore() {
-    if (!data || !current?.next) return;
-    setLoading(true);
+  const active = extra?.origin === data ? extra : undefined;
+  const current = active?.page ?? data;
+  const cursors = active?.cursors ?? [];
+  async function movePage(previous: boolean) {
+    if (!data || !current || loading) return;
+    if (previous && cursors.length === 0) return;
+    const after = previous ? cursors.at(-2) : current.next;
     setMoreError("");
+    if (previous && !after) {
+      setExtra(undefined);
+      return;
+    }
+    if (!after) return;
+    setLoading(true);
     try {
       const separator = path.includes("?") ? "&" : "?";
-      const cursor = new URLSearchParams({ after: current.next });
+      const cursor = new URLSearchParams({ after });
       if (current.as_of) cursor.set("at", current.as_of);
-      const next = await api<Page<T>>(path + separator + cursor);
-      setExtra({ origin: data, page: { items: [...current.items, ...next.items], next: next.next, as_of: next.as_of } });
+      const next = await api<P>(path + separator + cursor);
+      setExtra(paginate ? { origin: data, page: next, cursors: previous ? cursors.slice(0,-1) : [...cursors, after] }
+        : { origin: data, page: { ...next, items: [...current.items, ...next.items] }, cursors: [] });
     } catch (failure) {
       setMoreError(message(failure));
     } finally {
       setLoading(false);
     }
   }
-  return { current, error: error || moreError, loading, loadMore };
+  return { current, error: error || moreError, loading, loadMore: () => movePage(false),
+    previousPage: () => movePage(true), pageNumber: cursors.length + 1 };
 }
 
 const workLenses = {
@@ -4307,13 +5058,14 @@ type WorkLens = keyof typeof workLenses;
 type WorkSummary = Record<WorkLens, number> & { as_of:string; owner_count:number;
   analysts:{owner:string;active:number;due_soon:number;overdue:number}[] };
 
-function Workload({data, error, active, open}: {
+function Workload({data, error, active, open, orderControl}: {
+  orderControl?:ReactNode;
   data?:WorkSummary; error:string; active?: WorkLens; open: (key: WorkLens) => void;
 }) {
 
   return <section className="workload" aria-label="Current case workload">
     <div className="work-caption"><strong>Current workload</strong>
-      <span>{data ? "As of " + formatDate(data.as_of) : error || "Loading case totals…"}</span>
+      <span>{data ? "As of " + formatDate(data.as_of) : error || "Loading case totals…"}</span>{orderControl}
     </div>
     <div className="work-links">
       {(Object.keys(workLenses) as WorkLens[]).map(key => <button key={key} type="button" disabled={!data}
@@ -4327,36 +5079,113 @@ function Workload({data, error, active, open}: {
   </section>;
 }
 
-type BoardSelection = (id:string, origin:HTMLButtonElement, keyboard:boolean)=>void;
+type QueueRecordSelection = (id:string, origin:HTMLButtonElement, keyboard:boolean)=>void;
 
-function CaseBoard({base,query,refresh,selected,onSelect}:{
-  base:string;query:string;refresh:number;selected?:string;onSelect?:BoardSelection;
+type BoardMove = (item:Case,status:CaseStatus,origin:HTMLButtonElement) => Promise<string>;
+
+function CaseBoard({items,status,pageNumber,queueError,selected,onSelect,moveCase}:{
+  items:Case[];status:string|null;pageNumber:number;
+  queueError:string;selected?:string;onSelect?:QueueRecordSelection;moveCase?:BoardMove;
 }){
-  const params=new URLSearchParams(query);
-  const status=params.get("status");
+  const [stage,setStage]=useState<{page:number;lane:CaseStatus}>();
+  const dragged = useRef<{item:Case; origin:HTMLButtonElement} | null>(null);
+  const moving = useRef(false);
+  const [dropLane,setDropLane] = useState<CaseStatus>();
+  const [moveMessage,setMoveMessage] = useState("");
+  const [moveError,setMoveError] = useState("");
+  const [busy,setBusy] = useState(false);
+
+  function clearDrag() {
+    dragged.current = null;
+    setDropLane(undefined);
+  }
+
+  async function moveTo(lane:CaseStatus) {
+    const source = dragged.current;
+    clearDrag();
+    if (!source || !moveCase || source.item.status===lane || moving.current) return;
+    moving.current=true;
+    setMoveError("");
+    setMoveMessage("");
+    setBusy(true);
+    try {
+      setMoveMessage(await moveCase(source.item,lane,source.origin));
+    } catch (failure) {
+      setMoveError(message(failure));
+    } finally {
+      moving.current=false;
+      setBusy(false);
+    }
+  }
   const lanes=(Object.keys(statusLabels) as CaseStatus[]).filter(key=>
     !status || key===status || (status==="active" && (key==="open" || key==="investigating")));
-  return <section aria-label="Case board" className="case-board">
-    {lanes.map(lane=>{
-      const filters=new URLSearchParams(params);
-      filters.set("status",lane);
-      const path=base+"/cases?"+filters;
-      return <CaseLane key={path} {...{path,lane,refresh,selected,onSelect}}/>;
-    })}
-  </section>;
+  const activeStage = stage?.page === pageNumber && lanes.includes(stage.lane) ? stage.lane :
+    lanes.find(lane=>items.some(item=>item.status===lane)) ?? lanes[0];
+  return <div className="case-board-view">
+    <div className="case-board-header">
+      <h2>Kanban board</h2>
+      <span className="muted">{items.length} cases on this page</span>
+      {lanes.length>1 && <label className="case-board-stage">Board lane<select value={activeStage}
+        onChange={event=>setStage({page:pageNumber,lane:event.target.value as CaseStatus})}>
+        {lanes.map(lane=><option key={lane} value={lane}>{statusLabels[lane]}</option>)}
+      </select></label>}
+      {queueError && <p role="alert" className="case-board-message">{queueError}</p>}
+      {moveError && <p role="alert" className="case-board-message">{moveError}</p>}
+      {moveMessage && <p role="status" className="case-board-message">{moveMessage}</p>}
+    </div>
+    <section aria-label="Case board" className="case-board" data-active-stage={activeStage}>
+    {lanes.map(lane=>
+      <CaseLane key={lane} items={items.filter(item=>item.status===lane)}
+        {...{lane,selected,onSelect}} dropTarget={dropLane===lane}
+        dragHandlers={moveCase && !busy ? {
+          onDragOver:event=>{
+            if (!dragged.current || dragged.current.item.status===lane) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect="move";
+            setDropLane(lane);
+          },
+          onDragLeave:event=>{
+            if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropLane(undefined);
+          },
+          onDrop:event=>{
+            if (!dragged.current) return;
+            event.preventDefault();
+            void moveTo(lane);
+          },
+          start:(event,item)=>{
+            dragged.current={item,origin:event.currentTarget};
+            event.dataTransfer.effectAllowed="move";
+            event.dataTransfer.setData("application/x-omnitrix-case","move");
+          },
+          end:clearDrag,
+        } : undefined}/>
+    )}
+    </section>
+  </div>;
 }
 
-function CaseLane({path,lane,refresh,selected,onSelect}:{
-  path:string;lane:CaseStatus;refresh:number;selected?:string;onSelect?:BoardSelection;
+function CaseLane({items,lane,selected,onSelect,dropTarget,dragHandlers}:{
+  items:Case[];lane:CaseStatus;selected?:string;onSelect?:QueueRecordSelection;dropTarget:boolean;
+  dragHandlers?: {
+    onDragOver:(event:React.DragEvent<HTMLElement>)=>void;
+    onDragLeave:(event:React.DragEvent<HTMLElement>)=>void;
+    onDrop:(event:React.DragEvent<HTMLElement>)=>void;
+    start:(event:React.DragEvent<HTMLButtonElement>,item:Case)=>void;
+    end:()=>void;
+  };
 }){
-  const {current,error,loading,loadMore}=usePage<Case>(path,refresh);
-  return <section className="case-lane" data-stage={lane} aria-label={statusLabels[lane]}>
-    <h3>{statusLabels[lane]} <span>{current?current.items.length+(current.next?"+":""):"…"}</span></h3>
-    {error&&<p role="alert">{error}</p>}
-    {!current&&!error&&<p role="status">Loading…</p>}
-    {current&&!current.items.length&&<p>No matching cases</p>}
-    {current?.items.map(item=><button key={item.id} type="button" className="lane-card"
+  return <section className="case-lane" data-stage={lane} aria-label={statusLabels[lane]} data-drop-target={dropTarget}
+    onDragOver={dragHandlers?.onDragOver} onDragLeave={dragHandlers?.onDragLeave} onDrop={dragHandlers?.onDrop}>
+    <h3>{statusLabels[lane]} <span>{items.length}</span></h3>
+    {!items.length&&<p>No cases on this page</p>}
+    {items.map(item=><button key={item.id} type="button" className="lane-card"
       aria-pressed={item.id===selected} disabled={!onSelect}
+      draggable={!!dragHandlers && !item.disposition_held}
+      onDragStart={event=>{
+        if (!dragHandlers || item.disposition_held) {event.preventDefault();return;}
+        dragHandlers.start(event,item);
+      }}
+      onDragEnd={dragHandlers?.end}
       onClick={e=>onSelect?.(item.id,e.currentTarget,e.detail===0)}>
       <span className="lane-top"><Severity level={item.severity}/><small>Priority {item.triage_priority?.score??"—"}</small></span>
       <strong>{item.title}</strong>
@@ -4366,18 +5195,34 @@ function CaseLane({path,lane,refresh,selected,onSelect}:{
       </span>
       <span className="lane-next">{item.disposition_held?"Disposition on hold":queueInstruction(item).replace(/^Next: /,"")} ›</span>
     </button>)}
-    {current?.next&&<button disabled={loading} onClick={loadMore}>{loading?"Loading…":"Load more "+statusLabels[lane].toLowerCase()}</button>}
   </section>;
 }
 
-function Queue({ lens, clearLens, base, section, refresh, selected, onSelect, openGroupedCase, onFilter, canSlaFilter = true }: {
+const consolePageSize = 20;
+
+function PageNavigation({label, current, loading, pageNumber, previousPage, loadMore}:{
+  label:string; current?:Page<unknown>; loading:boolean; pageNumber:number;
+  previousPage:()=>void; loadMore:()=>void;
+}) {
+  if (!current || (!current.items.length && pageNumber === 1)) return null;
+  return <nav className="triage-pagination" aria-label={label}>
+    <button type="button" disabled={loading || pageNumber===1} onClick={previousPage}>Previous</button>
+    <span role="status" title={consolePageSize + " per page"}>
+      {loading ? "Loading page…" : <>Page {pageNumber}<span className="pagination-size"> · {consolePageSize} per page</span></>}
+    </span>
+    <button type="button" disabled={loading || !current.next} onClick={loadMore}>Next</button>
+  </nav>;
+}
+
+function Queue({ lens, clearLens, base, section, refresh, selected, onSelect, openGroupedCase, onFilter, moveCase, canSlaFilter = true }: {
   base: string; section: "alerts" | "cases"; refresh: number; selected?: string;
   onSelect?: (id: string, origin: HTMLButtonElement, keyboard: boolean) => void;
   openGroupedCase?: (id: string) => void;
   onFilter: () => void;
+  moveCase?: BoardMove;
   canSlaFilter?: boolean; lens?: WorkLens; clearLens: () => void;
 }) {
-  const [board,setBoard]=useState(false);
+  const [board,setBoard]=useState(section==="cases");
   const [manual, setManual] = useState("");
   const query = lens ? "status=active&sort=priority" + workLenses[lens][1] : manual;
   const params = new URLSearchParams(query);
@@ -4397,18 +5242,58 @@ function Queue({ lens, clearLens, base, section, refresh, selected, onSelect, op
     new FormData(event.currentTarget).forEach((value, name) => {
       if (typeof value === "string" && value) params.set(name, value);
     });
+    const search = new URLSearchParams(query).get("q");
+    if (search) params.set("q", search);
     clearLens();
     setManual(params.toString());
     setFiltersOpen(false);
     onFilter();
   }
-  return <div className="queue-workspace" data-compact={compact}>
-    <form key={"filters:" + query} className="panel filter-bar" aria-label="Queue filters" onSubmit={filter}
+  const activeSearch = params.get("q") ?? "";
+  const [searchDraft,setSearchDraft] = useState(activeSearch);
+  useEffect(() => setSearchDraft(activeSearch), [activeSearch]);
+  const searchLabel = section === "cases" ? "Find cases" : "Find alerts";
+  const queueParams = new URLSearchParams(query);
+  if (section === "cases") queueParams.set("view", "queue");
+  queueParams.set("limit", String(consolePageSize));
+  const queuePath = base + "/" + section + "?" + queueParams;
+  function applySearch(value: string) {
+    const next = new URLSearchParams(query);
+    if (value.trim()) next.set("q", value.trim());
+    else next.delete("q");
+    clearLens();
+    setManual(next.toString());
+    onFilter();
+  }
+  return <div className="queue-workspace" data-compact={compact} data-section={section}>
+    <form className="queue-search-bar" role="search" aria-label={section==="cases"?"Search case queue":"Search alert queue"}
+      onSubmit={event=>{
+        event.preventDefault();
+        applySearch(searchDraft);
+      }}>
+      <label>{searchLabel}<input name="q" type="search" value={searchDraft} onChange={event=>setSearchDraft(event.target.value)} maxLength={120}
+        placeholder={section==="cases" ? "Case title or exact ID" : "Alert title or exact ID"}/></label>
+      <button className="primary" type="submit">{section==="cases" ? "Search cases" : "Search alerts"}</button>
+      {activeSearch && <button type="button" onClick={()=>applySearch("")}>Clear search</button>}
+    </form>
+    <QueueResults key={queuePath} path={queuePath} base={base} section={section} board={board} status={params.get("status")}
+      refresh={refresh} selected={selected} onSelect={onSelect} openGroupedCase={openGroupedCase} moveCase={moveCase} filtered={!!query}
+      controls={pagination=><form className="panel filter-bar" aria-label="Queue filters" onSubmit={filter}
       onReset={() => { clearLens(); setManual(""); onFilter(); }}>
       <div className="filter-bar-head">
         {section==="alerts"&&<div className="queue-modes alert-modes" role="group" aria-label="Alert views">
           {([["All alerts",""],["Highest priority","sort=priority"],...(canSlaFilter?[["Needs a case","sla=unlinked"] as const]:[])] as const).map(([label,value])=>
-            <button type="button" key={label} aria-pressed={query===value} onClick={()=>{setManual(value);setFiltersOpen(false);onFilter();}}>{label}</button>)}
+            <button type="button" key={label} aria-pressed={(() => {
+              const view = new URLSearchParams(query);
+              view.delete("q");
+              return view.toString() === value;
+            })()} onClick={()=>{
+              const next = new URLSearchParams(value);
+              if (activeSearch) next.set("q", activeSearch);
+              setManual(next.toString());
+              setFiltersOpen(false);
+              onFilter();
+            }}>{label}</button>)}
         </div>}
         {section==="cases"&&<div className="queue-modes" role="group" aria-label="Case layout">
           <button type="button" aria-pressed={!board} onClick={()=>setBoard(false)}>List</button>
@@ -4420,7 +5305,10 @@ function Queue({ lens, clearLens, base, section, refresh, selected, onSelect, op
         </button>
         {!(section==="alerts"&&["sort=priority","sla=unlinked"].includes(query))&&applied.map((value,i)=><span key={i} className="filter-chip">{value}</span>)}
         {!filtersOpen && !!query && <button type="reset">Clear filters</button>}
-        {!board&&<button type="button" className="density-switch" aria-pressed={compact} onClick={() => setCompact(!compact)}>Compact rows</button>}
+        <div className="queue-view-tools">
+          {pagination}
+          {!board&&<button type="button" className="density-switch" aria-pressed={compact} onClick={() => setCompact(!compact)}>Compact rows</button>}
+        </div>
       </div>
       {filtersOpen && <>
       <div className="filter-fields">
@@ -4456,9 +5344,7 @@ function Queue({ lens, clearLens, base, section, refresh, selected, onSelect, op
         <button type="submit" className="primary">Apply filters</button>
         <button type="reset">Clear filters</button>
       </div></>}
-    </form>
-    {board?<CaseBoard {...{base,query,refresh,selected,onSelect}}/>:<QueueResults key={query} path={base + "/" + section + (query ? "?" + query : "")} base={base} section={section}
-      refresh={refresh} selected={selected} onSelect={onSelect} openGroupedCase={openGroupedCase} filtered={!!query} />}
+    </form>} />
   </div>;
 }
 
@@ -4489,12 +5375,14 @@ function PriorityDetails({ priority }: { priority?: TriagePriority }) {
   </details>;
 }
 
-function QueueResults({ path, base, section, refresh, selected, onSelect, openGroupedCase, filtered }: {
-  path: string; base: string; section: "alerts" | "cases"; refresh: number; selected?: string; filtered: boolean;
+function QueueResults({ path, base, section, refresh, selected, onSelect, openGroupedCase, filtered, board, status, moveCase, controls }: {
+  path: string; base: string; section: "alerts" | "cases"; refresh: number; selected?: string; filtered: boolean; board: boolean;
+  status: string | null; moveCase?: BoardMove; controls:(pagination?:ReactNode)=>ReactNode;
   onSelect?: (id: string, origin: HTMLButtonElement, keyboard: boolean) => void;
   openGroupedCase?: (id: string) => void;
 }) {
-  const { current, error, loading, loadMore } = usePage<Alert | Case>(path, refresh);
+  const alertQueue = section === "alerts";
+  const { current, error, loading, loadMore, previousPage, pageNumber } = usePage<Alert | Case>(path, refresh, true);
   const [grouped, setGrouped] = useState(() => new URLSearchParams(path.split("?")[1]).get("sort") !== "priority");
   const [busy, setBusy] = useState(false);
   const [groupError, setGroupError] = useState("");
@@ -4524,7 +5412,7 @@ function QueueResults({ path, base, section, refresh, selected, onSelect, openGr
 
   function queueRow(item: Alert | Case) {
     const isCase = "status" in item;
-    const status = isCase ? statusLabels[item.status] : item.case_id ? "Linked to case" : "Unassigned";
+    const status = isCase ? statusLabels[item.status] : item.case_id ? "Linked to case" : "No case";
     const rowName = item.title + " " + status + (isCase && item.priority_review ? " · Priority review" : "") +
       " · " + item.severity + " severity";
     const owner = isCase ? item.assigned_to : item.linked_case?.assigned_to;
@@ -4563,26 +5451,33 @@ function QueueResults({ path, base, section, refresh, selected, onSelect, openGr
     </div>;
   }
 
-  if (!current) return <div className="panel notice"><p role={error ? "alert" : "status"}>{error || "Loading queue…"}</p></div>;
+  if (!current) return <>{controls()}<div className="panel notice"><p role={error ? "alert" : "status"}>{error || "Loading queue…"}</p></div></>;
 
   const items = current.items;
+  const pagination = <PageNavigation label={alertQueue ? "Alert pagination" : "Case pagination"}
+    {...{current,loading,pageNumber,previousPage,loadMore}}/>;
+  if (board) return <>{controls(pagination)}<CaseBoard items={items.filter((item):item is Case=>"status" in item)} queueError={error}
+    {...{status,pageNumber,selected,onSelect,moveCase}}/></>;
   const stats = section === "alerts"
     ? ["critical", "high", "medium", "low"].map((level) => ({ label: level, count: items.filter((item) => item.severity === level).length }))
     : (["open", "investigating", "confirmed", "benign"] as CaseStatus[]).map((status) => ({ label: statusLabels[status], count: items.filter((item) => "status" in item && item.status === status).length }));
 
   return (
-    <section className="panel queue" aria-label={section === "alerts" ? "Alert queue" : "Case queue"}>
+    <>{controls(pagination)}<section className="panel queue" aria-label={section === "alerts" ? "Alert queue" : "Case queue"}>
       <div className="queue-head">
         <div className="queue-head-title">
-          <h2>{section === "alerts" ? "Active detections" : "Incident workload"}</h2>
-          <span className="muted">{items.length} loaded{current.next ? " · more available" : ""}</span>
+          <h2>{alertQueue ? "Triage queue" : "Incident workload"}</h2>
+          <span className="muted">{items.length} {alertQueue ? "alerts" : "cases"} on this page</span>
         </div>
-        <Comparison label={section==="alerts"?"Severity of loaded alerts":"Status of loaded cases"}
-          items={stats.map(({label,count},i)=>({name:label,count,color:section==="alerts"
-            ? "var(--sev-"+label+")" : ["var(--accent)","var(--sev-medium)","var(--sev-high)","var(--healthy)"][i]!}))}/>
+        {alertQueue ? <ul className="alert-severity-tiles" aria-label="Severity of alerts on this page">
+          {stats.map(({label,count})=><li key={label} data-severity={label}>
+            <span>{label}</span><strong>{count.toLocaleString()}</strong>
+          </li>)}
+        </ul> : <Comparison label="Status of cases on this page"
+          items={stats.map(({label,count},i)=>({name:label,count,color:["var(--accent)","var(--sev-medium)","var(--sev-high)","var(--healthy)"][i]!}))}/>}
       </div>
       {(error || groupError) && <p className="inline-alert" role="alert">{groupError || error}</p>}
-      {section === "alerts" && filtered && openGroupedCase && items.length > 0 && <p className="queue-notice">Clear filters to link an alert group to a case.</p>}
+      {section === "alerts" && grouped && filtered && openGroupedCase && items.length > 0 && <p className="queue-notice">Clear filters to link an alert group to a case.</p>}
       {section === "alerts" && items.length > 0 && <div className="queue-controls">
         <label className="triage-toggle">
           <input type="checkbox" checked={grouped} onChange={(event) => setGrouped(event.target.checked)} />
@@ -4621,8 +5516,7 @@ function QueueResults({ path, base, section, refresh, selected, onSelect, openGr
           })}
         </ul>
       )}
-      {current.next && <div className="queue-more"><button disabled={loading} onClick={loadMore}>{loading ? "Loading…" : "Load more"}</button></div>}
-    </section>
+    </section></>
   );
 }
 
@@ -4639,34 +5533,39 @@ type EndpointEvidence = {
 };
 
 function DefenderEvidence({ evidence }: { evidence: EndpointEvidence }) {
-  return <div>
-    <dl>
-      <dt>Defender alert</dt><dd>{evidence.title}</dd>
-      <dt>Provider alert ID</dt><dd>{evidence.alert_id}</dd>
-      {evidence.incident_id && <><dt>Provider incident</dt><dd>{evidence.incident_id}</dd></>}
-      <dt>Provider severity</dt><dd>{evidence.severity}</dd>
-      {evidence.status && <><dt>Provider status</dt><dd>{evidence.status}</dd></>}
-      <dt>Provider updated</dt><dd>{formatDate(evidence.updated_at)}</dd>
+  return <section className="endpoint-observation" aria-label="Defender endpoint evidence">
+    <h3>Defender endpoint evidence</h3>
+    <dl className="endpoint-observation-facts">
+      <div><dt>Defender alert</dt><dd>{evidence.title}</dd></div>
+      <div><dt>Provider alert ID</dt><dd>{evidence.alert_id}</dd></div>
+      {evidence.incident_id && <div><dt>Provider incident</dt><dd>{evidence.incident_id}</dd></div>}
+      <div><dt>Provider severity</dt><dd>{evidence.severity}</dd></div>
+      {evidence.status && <div><dt>Provider status</dt><dd>{evidence.status}</dd></div>}
+      <div><dt>Provider updated</dt><dd>{formatDate(evidence.updated_at)}</dd></div>
     </dl>
-    {!!evidence.devices?.length && <>
-      <h3>Devices</h3>
-      <ul className="entity-events">{evidence.devices.map((device, index) => <li key={index}>
-        <strong>{device.name || device.id}</strong>
-        {device.name && device.id && <span>{device.id}</span>}
-        {device.platform && <span>{device.platform}</span>}
-        {device.verdict && <span>{device.verdict}</span>}
+    {!!evidence.devices?.length && <div className="endpoint-observation-group">
+      <h4>Devices</h4>
+      <ul className="entity-events" aria-label="Observed devices">{evidence.devices.map((device, index) => <li key={index}>
+        <div className="endpoint-device-identity">
+          <strong>{device.name || device.id || "Unnamed device"}</strong>
+          {device.name && device.id && <span>{device.id}</span>}
+        </div>
+        <div className="endpoint-device-status">
+          {device.platform && <span>{device.platform}</span>}
+          {device.verdict && <span>{device.verdict}</span>}
+        </div>
       </li>)}</ul>
-    </>}
-    {!!evidence.files?.length && <>
-      <h3>Files</h3>
-      <ul className="entity-events">{evidence.files.map((file, index) => <li key={index}>
+    </div>}
+    {!!evidence.files?.length && <div className="endpoint-observation-group">
+      <h4>Files</h4>
+      <ul className="entity-events" aria-label="Observed files">{evidence.files.map((file, index) => <li key={index}>
         <strong>{file.name || "File hash"}</strong>
         {file.sha256 && <code>{file.sha256}</code>}
         {file.device_id && <span>{file.device_id}</span>}
         {file.verdict && <span>{file.verdict}</span>}
       </li>)}</ul>
-    </>}
-  </div>;
+    </div>}
+  </section>;
 }
 
 function EndpointSnapshots({ path, tenant, refresh }: { path: string; tenant: string; refresh: number }) {
@@ -4721,25 +5620,36 @@ const investigationTabs = {
 };
 type InvestigationTab = keyof typeof investigationTabs;
 
-function InvestigationTabs({ active, select, children, graph = true, cases = true }: {
+function InvestigationTabs({ active, select, children, graph = true, cases = true, sticky = false }: {
   active: InvestigationTab; select: (tab: InvestigationTab) => void; children: ReactNode;
-  graph?: boolean; cases?: boolean;
+  graph?: boolean; cases?: boolean; sticky?: boolean;
 }) {
   const id = useId();
+  const views = useRef<HTMLDivElement>(null);
+  const tablist = useRef<HTMLDivElement>(null);
   const keys = (Object.keys(investigationTabs) as InvestigationTab[]).filter(key =>
     (graph || key !== "graph") && (cases || (key !== "notes" && key !== "response")));
-  return <div className="investigation-tabs">
-    <div role="tablist" aria-label="Investigation views">
+  const changeView = (key: InvestigationTab) => {
+    if (key === active) return;
+    const top = views.current?.getBoundingClientRect().top;
+    const tabs = tablist.current?.getBoundingClientRect().top;
+    if (sticky && top !== undefined && tabs !== undefined && tabs - top > 1) {
+      views.current?.scrollIntoView({block:"start", inline:"nearest"});
+    }
+    select(key);
+  };
+  return <div className="investigation-tabs" ref={views}>
+    <div role="tablist" aria-label="Investigation views" ref={tablist}>
       {keys.map((key, index) => <button type="button" role="tab" key={key} id={id + key}
         aria-selected={active === key} tabIndex={active === key ? 0 : -1} aria-controls={id}
-        onClick={() => select(key)} onKeyDown={event => {
+        onClick={() => changeView(key)} onKeyDown={event => {
           const next = event.key === "Home" ? 0 : event.key === "End" ? keys.length - 1 :
             event.key === "ArrowRight" ? (index + 1) % keys.length :
             event.key === "ArrowLeft" ? (index + keys.length - 1) % keys.length : -1;
           if (next < 0 || !keys[next]) return;
           event.preventDefault();
-          select(keys[next]);
-          document.getElementById(id + keys[next])?.focus();
+          changeView(keys[next]);
+          document.getElementById(id + keys[next])?.focus({preventScroll:sticky});
         }}>{investigationTabs[key]}</button>)}
     </div>
     <div role="tabpanel" id={id} aria-labelledby={id + active} tabIndex={0}>{children}</div>
@@ -4767,28 +5677,36 @@ type BehaviorRow = {
   evidence: { id: string; source_event_id: string; time: number }[];
 };
 
-function behaviorHour(row: BehaviorRow) {
+type BehaviorQueueRow = Pick<BehaviorRow,"id"|"kind"|"source"|"provider"|"hour"|"entity"|"score"|"alert_id"> &
+  {learning:boolean};
+
+function behaviorHour(row: Pick<BehaviorRow,"hour">) {
   return new Date(row.hour).toISOString().slice(0, 13).replace("T", " ") + ":00 UTC";
 }
 
-function RiskExplanation({row, compact=false}: {row: BehaviorRow; compact?: boolean}) {
+function BehaviorReasons({row}: {row:BehaviorRow}) {
   const a = row.assessment;
-  return <div className="risk-summary">
-    <div className="risk-title"><h3>{row.entity}</h3><strong>{a.learning ? "Learning" : row.score + " / 100"}</strong></div>
-    <small>{row.kind === "user" ? "User" : "Device"} · {row.source} · {behaviorHour(row)}</small>
-    {row.provider && <small>Provider tenant · {row.provider}</small>}
-    {!compact && <>{a.learning ? <p>Scoring starts after 5 prior events across at least 3 days.</p> :
+  return <>{a.learning ? <p>Scoring starts after 5 prior events across at least 3 days.</p> :
       a.reasons.length ? a.reasons.map(reason => <div className="risk-reason" key={reason.label}>
         <strong>+{reason.points}</strong><div><b>{reason.label}</b><div>{reason.explanation}</div></div>
       </div>) : <p>No risk factors triggered for this hour.</p>}
-    {a.limited && <p>Sample limited to the latest 4,096 events. Earlier history may be missing.</p>}</>}
-  </div>;
+    {a.limited && <p>Sample limited to the latest 4,096 events. Earlier history may be missing.</p>}</>;
+}
+
+function BehaviorIdentity({row}: {row:BehaviorRow}) {
+  return <>
+    <div className="risk-title"><h3>{row.entity}</h3><strong>{row.assessment.learning ? "Learning" : row.score + " / 100"}</strong></div>
+    <small>{row.kind === "user" ? "User" : "Device"} · {row.source} · {behaviorHour(row)}</small>
+    {row.provider && <small>Provider tenant · {row.provider}</small>}
+  </>;
 }
 
 function BehaviorAlert({base, alert, refresh}: {base: string; alert: string; refresh: number}) {
   const {data, error} = useRecord<Page<BehaviorRow>>(base + "/behavior?alert=" + encodeURIComponent(alert), refresh);
   return <section aria-label="Behavior risk">{error ? <p role="alert">{error}</p> : !data ? <p>Loading risk…</p> :
-    data.items.map(row => <RiskExplanation key={row.id} row={row}/>)}</section>;
+    data.items.map(row => <div className="risk-summary" key={row.id}>
+      <BehaviorIdentity row={row}/><BehaviorReasons row={row}/>
+    </div>)}</section>;
 }
 
 type EntityRisk = {
@@ -4796,14 +5714,13 @@ type EntityRisk = {
   factors: { label: string; points: number; max: number; reason: string; event?: string; alert?: string; case?: string }[];
 };
 
-function EntityRiskCard({tenant, id, refresh}: {tenant:string; id:string; refresh:number}) {
-  const {data,error} = useRecord<EntityRisk>("tenants/" + encodeURIComponent(tenant) + "/behavior/" + id + "/risk", refresh);
+function EntityRiskCard({tenant,data,error}: {tenant:string; data?:EntityRisk; error:string}) {
   if (error || !data) return <p role={error ? "alert" : "status"}>{error || "Calculating entity risk…"}</p>;
   return <section className="entity-risk" aria-label="Entity risk">
     <h3>24-hour entity risk · {data.score}/100</h3>
     <p>{formatDate(data.from)} – {formatDate(data.until)} · {data.events.toLocaleString()} events</p>
     {data.limited && <p role="status">Event evidence limited to the latest 4,096 observations.</p>}
-    <p>Strongest signal in each category, using current case status and asset criticality. This score guides review and does not trigger a response.</p>
+    <p>Strongest signal in each category, using current case status and asset criticality.</p>
     {data.factors.map(f => <div className="entity-factor" key={f.label}>
       <b>{f.label}</b><strong>{f.points}/{f.max}</strong>
       <meter min={0} max={f.max} value={f.points} aria-label={f.label}/>
@@ -4817,30 +5734,38 @@ function EntityRiskCard({tenant, id, refresh}: {tenant:string; id:string; refres
   </section>;
 }
 
-function BehaviorDetail({row, tenant, refresh}: {row: BehaviorRow; tenant: string; refresh:number}) {
+function BehaviorDetail({path, tenant, refresh}: {path:string; tenant: string; refresh:number}) {
+  const {data:row,error} = useRecord<BehaviorRow>(path,refresh);
   const [view, setView] = useState("Overview");
+  const [riskRequested, requestRisk] = useState(false);
+  const risk = useRecord<EntityRisk>(riskRequested ? path + "/risk" : "",refresh);
+  if (error || !row) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading assessment…"}</p>;
   const a = row.assessment;
   const hour = new Date(row.hour).getUTCHours();
   const max = Math.max(1, ...a.hours);
   return <article className="panel risk-detail" aria-label="Behavior assessment">
-    <RiskExplanation row={row} compact={view !== "Overview"}/>
-    <div role="group" aria-label="Assessment views" className="assessment-views">
-      {["Overview","Risk factors","Baseline","Evidence"].map(label =>
-        <button key={label} type="button" aria-pressed={view===label} onClick={()=>setView(label)}>{label}</button>)}
-    </div>
-    {view==="Risk factors" &&
-    <EntityRiskCard key={row.id} tenant={tenant} id={row.id} refresh={refresh}/>}
-    {row.alert_id && <div className="risk-links">
-      <a href={evidenceURL(tenant, "alert", row.alert_id)}>Investigate alert →</a>
-      {row.case_id && <a href={evidenceURL(tenant, "case", row.case_id)}>View linked case →</a>}
-      <small>Snapshot at detection</small>
-    </div>}
-    {view==="Overview" && <div className="risk-stats">
-      <div><small>Events this hour</small><strong>{a.observed}</strong></div>
-      <div><small>{row.kind === "user" ? "Failed actions" : "High severity"}</small><strong>{a.adverse}</strong></div>
-      <div><small>Prior hourly peak</small><strong>{a.peak}</strong></div>
-    </div>}
-    {view==="Baseline" && <><h3>28-day baseline</h3>
+    <header className="risk-summary">
+      <BehaviorIdentity row={row}/>
+      {row.alert_id && <div className="risk-links">
+        <a href={evidenceURL(tenant, "alert", row.alert_id)}>Investigate alert →</a>
+        {row.case_id && <a href={evidenceURL(tenant, "case", row.case_id)}>View linked case →</a>}
+      </div>}
+    </header>
+    <ModuleViews label="Assessment views" options={["Overview","Risk factors","Baseline","Evidence"]} active={view}
+      change={label=>{setView(label);if(label==="Risk factors")requestRisk(true);}}/>
+    {view==="Risk factors" && <EntityRiskCard tenant={tenant} data={risk.data} error={risk.error}/>}
+    {view==="Overview" && <>
+      <dl className="risk-stats">
+        <div><dt>Events this hour</dt><dd>{a.observed}</dd></div>
+        <div><dt>{row.kind === "user" ? "Failed actions" : "High severity"}</dt><dd>{a.adverse}</dd></div>
+        <div><dt>Prior hourly peak</dt><dd>{a.peak}</dd></div>
+      </dl>
+      <section className="risk-evidence-block" aria-label="Hourly score explanation">
+        <h3>Hourly score explanation</h3>
+        <BehaviorReasons row={row}/>
+      </section>
+    </>}
+    {view==="Baseline" && <section className="risk-evidence-block" aria-label="Behavior baseline"><h3>28-day baseline</h3>
     <small>{a.history} events across {a.days} active days · Previous complete UTC days</small>
     <div className="risk-chart" role="img" aria-label={"Prior event totals by UTC hour. " + a.hours.map((n,h) => h + ":00 " + n).join(", ")}>
       {a.hours.map((n,h) => <div key={h} title={h + ":00 UTC · " + n + " events"} data-current={h === hour}>
@@ -4849,35 +5774,55 @@ function BehaviorDetail({row, tenant, refresh}: {row: BehaviorRow; tenant: strin
     </div>
     <div className="risk-axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>23 UTC</span></div>
     <small>{a.hours[hour]} prior events at {String(hour).padStart(2,"0")}:00 UTC</small>
-    </>}
-    {view==="Evidence" && <><h3>Supporting events</h3>
+    </section>}
+    {view==="Evidence" && <section className="risk-evidence-block" aria-label="Supporting events"><h3>Supporting events</h3>
     {!row.evidence.length && <p>No retained examples for this hour.</p>}
     {a.observed > row.evidence.length && <small>Showing {row.evidence.length} retained examples of {a.observed} events</small>}
-    {row.evidence.map(e => <a className="risk-event" key={e.id} href={evidenceURL(tenant,"event",e.id)}>
-      <span>{e.source_event_id}</span><small>{new Date(e.time).toISOString().slice(11,19)} UTC</small>
-    </a>)}
-    </>}
+    {row.evidence.length > 0 && <ul className="risk-event-list">{row.evidence.map(e => <li key={e.id}>
+      <a className="risk-event" href={evidenceURL(tenant,"event",e.id)}>
+        <span>{e.source_event_id}</span><small>{new Date(e.time).toISOString().slice(11,19)} UTC</small>
+      </a>
+    </li>)}</ul>}
+    </section>}
   </article>;
 }
 
-function BehaviorResults({path, tenant, refresh, paginate}: {path:string; tenant:string; refresh:number; paginate:(cursor:string)=>void}) {
-  const {data, error} = useRecord<Page<BehaviorRow>>(path, refresh);
+function BehaviorResults({path, base, tenant, refresh}: {path:string; base:string; tenant:string; refresh:number}) {
+  const page=usePage<BehaviorQueueRow>(path,refresh,true);
+  const {current,error,pageNumber}=page;
   const origin=useRecordOrigin();
-  const [selection, select] = useState<string|null>(null);
-  if (error || !data) return <p role={error ? "alert" : "status"}>{error || "Loading behavior…"}</p>;
-  const selected = selection===null?data.items[0]:data.items.find(row => row.id === selection);
-  if (!data.items.length) return <EmptyPanel icon="behavior" title="No matching activity">Check the filters or ingest authentication, API activity or Defender endpoint events for the last 24 hours.</EmptyPanel>;
+  const [selected,select]=useState("");
+  function close() {select("");origin.restore();}
   return <div className="record-layout studio-layout behavior-inspector">
     <section className="panel risk-list" aria-label="Risk ranking">
-      <h3>Highest hourly score first</h3>
-      <div>{data.items.map(row => <button key={row.id} type="button" aria-pressed={selected?.id === row.id} onClick={e=>{origin.remember(e.currentTarget);select(row.id);}}>
-        <span><b>{row.entity}</b><small>{row.kind} · {row.source}</small><small>{behaviorHour(row)}</small></span>
-        <strong data-alert={!!row.alert_id}>{row.assessment.learning ? "Learning" : row.score}</strong>
-      </button>)}</div>
-      {data.next && <button onClick={()=>paginate(data.next!)}>Next page</button>}
+      <div className="risk-toolbar">
+        <h2>Risk ranking</h2>
+        <PageNavigation label="Behavior pagination" {...page}
+          previousPage={()=>{select("");page.previousPage();}} loadMore={()=>{select("");page.loadMore();}}/>
+        <small>Last 24 hours · Highest hourly score first</small>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {!current && !error && <p role="status">Loading behavior…</p>}
+      {current?.items.length === 0 && <EmptyPanel icon="behavior" title="No matching activity">
+        {pageNumber>1?"Select Previous to return to the preceding page.":"Try a different entity or assessment filter."}
+      </EmptyPanel>}
+      {current && current.items.length>0 && <ul className="risk-cards" aria-label="Behavior assessments">
+        {current.items.map(row=><li key={row.id}><button className="risk-card" type="button" aria-pressed={selected===row.id}
+          onClick={event=>{origin.remember(event.currentTarget);if(selected===row.id)close();else select(row.id);}}>
+          <span className="risk-card-type">{row.kind==="user"?"User":"Device"} · {row.source}</span>
+          <strong className="risk-card-score" data-alert={!!row.alert_id}>{row.learning?"Learning":row.score+" / 100"}</strong>
+          <b className="risk-card-entity">{row.entity}</b>
+          <small>{behaviorHour(row)}</small>
+          <span className="risk-card-status" data-alert={!!row.alert_id}>
+            {row.alert_id?"Alerted":row.learning?"Building baseline":row.score?"Watch":"Within baseline"}
+          </span>
+        </button></li>)}
+      </ul>}
     </section>
-    {selected&&<RecordPane key={selected.id} title="Risk investigation" focusOnOpen={selection!==null} back="← Risk ranking" close={()=>{select("");origin.restore();}}>
-      <BehaviorDetail row={selected} tenant={tenant} refresh={refresh}/>
+    {selected&&<RecordPane key={selected} title="Risk investigation" back="← Risk ranking" close={close}>
+      <div className="behavior-detail-scroll" role="region" aria-label="Assessment content" tabIndex={0}>
+        <BehaviorDetail path={base+"/behavior/"+selected} tenant={tenant} refresh={refresh}/>
+      </div>
     </RecordPane>}
   </div>;
 }
@@ -4885,38 +5830,47 @@ function BehaviorResults({path, tenant, refresh, paginate}: {path:string; tenant
 function BehaviorPanel({base, tenant, refresh}: {base:string; tenant:string; refresh:number}) {
   const [kind, setKind] = useState("");
   const [state, setState] = useState("");
-  const [after, paginate] = useState("");
   const [entity, setEntity] = useState("");
   const [input, setInput] = useState("");
-  const params = new URLSearchParams();
-  for (const [k,v] of Object.entries({kind,state,entity,after})) if (v) params.set(k,v);
-  const path = base + "/behavior" + (params.size ? "?" + params : "");
+  const params = new URLSearchParams({view:"queue",limit:String(consolePageSize)});
+  for (const [k,v] of Object.entries({kind,state,entity})) if (v) params.set(k,v);
+  const path = base + "/behavior?" + params;
   return <div className="risk-workspace">
-    <form className="panel risk-filters" onSubmit={e=>{e.preventDefault(); setEntity(input.trim()); paginate("");}}>
-      <label>Entity type<select value={kind} onChange={e=>{setKind(e.target.value); paginate("");}}>
+    <form className="panel risk-filters" role="search" aria-label="Filter behavior assessments" onSubmit={e=>{e.preventDefault(); setEntity(input.trim());}}>
+      <label>Entity type<select value={kind} onChange={e=>setKind(e.target.value)}>
         <option value="">Users and devices</option><option value="user">Users</option><option value="device">Devices</option>
       </select></label>
-      <label>Assessment<select value={state} onChange={e=>{setState(e.target.value); paginate("");}}>
+      <label>Assessment<select value={state} onChange={e=>setState(e.target.value)}>
         <option value="">All assessments</option><option value="alerted">Alerted · 60+</option><option value="watch">Watch · 1–59</option><option value="learning">Learning</option>
       </select></label>
-      <label>Exact user or device ID<input type="search" value={input} onChange={e=>setInput(e.target.value)}/></label>
-      <button type="submit">Search</button>
-      {(kind || state || input || entity || after) && <button type="button" onClick={()=>{setKind("");setState("");setInput("");setEntity("");paginate("");}}>Reset</button>}
-      {after && <button type="button" onClick={()=>paginate("")}>First page</button>}
+      <label>Exact user or device ID<input type="search" maxLength={256} placeholder="User or device identifier" value={input} onChange={e=>setInput(e.target.value)}/></label>
+      <button className="primary" type="submit">Search</button>
+      {(kind || state || input || entity) && <button type="button" onClick={()=>{setKind("");setState("");setInput("");setEntity("");}}>Reset</button>}
     </form>
-    <BehaviorResults key={path} {...{path,tenant,refresh,paginate}}/>
+    <BehaviorResults key={path} {...{path,base,tenant,refresh}}/>
   </div>;
+}
+
+function RawEvidence({path,refresh}:{path:string;refresh:number}) {
+  const [open,setOpen] = useState(false);
+  const {data,error} = useRecord<{raw:string}>(open ? path : "", refresh);
+  return <details onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>Raw evidence</summary>
+    {open && (error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading raw evidence…</p> :
+      data.raw ? <pre>{data.raw}</pre> : <p>No raw evidence was retained for this event.</p>)}
+  </details>;
 }
 
 function AlertDetail({ path, tenant, refresh, writable, base, membership, saved, showCase, showEvent }: {
   path: string; tenant: string; refresh: number; writable: boolean; base: string; membership: Membership; saved: () => void; showCase: (id: string, initialTab?: InvestigationTab) => void; showEvent: (id: string) => void;
 }) {
-  const { data, error } = useRecord<Evidence>(path, refresh);
+  const { data, error } = useRecord<Evidence>(path + "?view=summary", refresh);
   const caseAccess = membership.scopes.includes("cases:read");
   const [tab,setTab]=useConsoleView<InvestigationTab>("alert","evidence",
     caseAccess?["evidence","timeline","graph","notes","response"]:["evidence","timeline","graph"]);
   const casePath = caseAccess && data?.case_id ? base + "/cases/" + data.case_id : "";
   const destination = tab === "notes" || tab === "response" ? tab : undefined;
+  const [payloadOpen, setPayloadOpen] = useState(false);
   const [opening, setOpening] = useState(false);
   const [actionError, setActionError] = useState("");
   async function openCase() {
@@ -4934,10 +5888,9 @@ function AlertDetail({ path, tenant, refresh, writable, base, membership, saved,
   if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading evidence…"}</p>;
   return (
     <div className="detail-body alert-reader">
-      <div className="alert-status"><Severity level={data.severity} />
+      <header className="alert-reader-header"><div className="alert-status"><Severity level={data.severity} />
       {caseAccess&&<span>{data.case_id?"Linked to case":"No case yet"}</span>}</div>
       <h2>{data.title}</h2>
-      {data.behavior && <BehaviorAlert key={data.id} base={base} alert={data.id} refresh={refresh}/>}
       <div className="detail-actions">
         <a href={evidenceURL(tenant, "alert", path.slice(path.lastIndexOf("/") + 1))}>Permanent alert link</a>
         <button onClick={() => showEvent(data.event_id)}>{data.event.firewall ? "Open firewall event" : "Open source event"}</button>
@@ -4945,15 +5898,17 @@ function AlertDetail({ path, tenant, refresh, writable, base, membership, saved,
         {caseAccess && (data.case_id ? <button className="primary" onClick={() => showCase(data.case_id!, destination)}>{destination ? "View case " + investigationTabs[destination].toLowerCase() : "View case"}</button> :
           writable && <button className="primary" disabled={opening} onClick={openCase}>{opening ? "Opening…" : "Open case"}</button>)}
       </div>
+      </header>
       <InvestigationTabs active={tab} select={setTab} cases={caseAccess}>
         <RetainedView visible={tab === "evidence"}>
-          <dl>
-          <dt>Source</dt><dd>{data.source}</dd>
-          <dt>Source event ID</dt><dd>{data.source_event_id}</dd>
-          <dt>Event time</dt><dd>{formatDate(data.event.time)}</dd>
-          <dt>Received</dt><dd>{formatDate(data.received_at)}</dd>
-          <dt>Rule version</dt><dd>{data.rule_version}</dd>
-        </dl>
+          <dl className="alert-evidence-facts">
+            <div><dt>Source</dt><dd>{data.source}</dd></div>
+            <div><dt>Event time</dt><dd>{formatDate(data.event.time)}</dd></div>
+            <div><dt>Received</dt><dd>{formatDate(data.received_at)}</dd></div>
+            <div><dt>Rule version</dt><dd>{data.rule_version}</dd></div>
+            <div><dt>Source event ID</dt><dd>{data.source_event_id}</dd></div>
+          </dl>
+        {data.behavior && <BehaviorAlert key={data.id} base={base} alert={data.id} refresh={refresh}/>}
         {data.event.firewall && <FirewallTraffic evidence={data.event.firewall} />}
         {!!data.ioc_matches?.length && <section className="ioc-matches" aria-labelledby="ioc-matches-heading">
           <h3 id="ioc-matches-heading">Matched indicators</h3>
@@ -4976,8 +5931,8 @@ function AlertDetail({ path, tenant, refresh, writable, base, membership, saved,
         </section>}
         {data.event.endpoint && <EndpointSnapshots path={path} tenant={tenant} refresh={refresh} />}
         <h3>Event payload</h3>
-        <details><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
-        {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
+        <details onToggle={event=>setPayloadOpen(event.currentTarget.open)}><summary>Normalized event</summary>{payloadOpen && <pre>{JSON.stringify(data.event, null, 2)}</pre>}</details>
+        <RawEvidence path={path + "/raw"} refresh={refresh}/>
         </RetainedView>
         <RetainedView visible={tab === "graph"}>
           <GraphNeighborhood path={path + "/graph"} tenant={tenant} refresh={refresh} />
@@ -4992,8 +5947,8 @@ function AlertDetail({ path, tenant, refresh, writable, base, membership, saved,
               refresh={refresh} writable={writable} changed={saved} />
           </RetainedView>
           <RetainedView visible={tab === "response"}>
-            <h3>Linked case playbooks</h3>
-            <ResponseActions path={casePath + "/responses"} membership={membership} refresh={refresh} changed={saved} />
+            <ResponseActions title="Linked case playbooks" path={casePath + "/responses"}
+              membership={membership} refresh={refresh} changed={saved} />
           </RetainedView>
         </>}
         {destination && !casePath && <p className="muted">{writable ? "Open a case to record notes and manage response actions." :
@@ -5004,13 +5959,13 @@ function AlertDetail({ path, tenant, refresh, writable, base, membership, saved,
 }
 
 function EventRows({ items, selected, onSelect }: {
-  items: EventRecord[]; selected?: string; onSelect: (id: string) => void;
+  items: EventRecord[]; selected?: string; onSelect: QueueRecordSelection;
 }) {
   return (
     <ul className="hunt-rows">
       {items.map((item) => (
         <li key={item.id}>
-          <button className="queue-row" aria-pressed={item.id === selected} onClick={() => onSelect(item.id)}>
+          <button className="queue-row" aria-pressed={item.id === selected} onClick={event=>onSelect(item.id,event.currentTarget,event.detail===0)}>
             <span className="queue-copy">
               <strong>{item.event.message || item.source_event_id}</strong>
               <span>{item.source}{item.event.actor && " · "+item.event.actor}</span>
@@ -5037,9 +5992,11 @@ function huntWindow(filters:Hunt) {
 
 function EventSearch({ base, selected, onSelect, onSearch, initial=initialHunt }: {
   initial?: Hunt;
-  base: string; selected?: string; onSelect: (id: string) => void; onSearch: () => void;
+  base: string; selected?: string; onSelect: QueueRecordSelection; onSearch: () => void;
 }) {
-  const [showQuery,toggleQuery]=useState(true);
+  const [showQuery,toggleQuery]=useState(false);
+  const [advanced,setAdvanced]=useState(false);
+  const [saveHunt,setSaveHunt]=useState(false);
   const [draft,setDraft] = useState(initial);
   const [trail,setTrail] = useState<Hunt[]>([]);
   const [run,setRun] = useState(() => ({...initial,...huntWindow(initial)}));
@@ -5054,7 +6011,7 @@ function EventSearch({ base, selected, onSelect, onSearch, initial=initialHunt }
   const catalog = base + "/hunts";
   const saved = useRecord<SavedHunt[]>(catalog,version);
   const {q,source,actor,from,to,expression=""} = run;
-  const path = base + "/events?" + new URLSearchParams({q,source,actor,from,to,expression});
+  const path = base + "/events?" + new URLSearchParams({q,source,actor,from,to,expression,view:"records",limit:String(consolePageSize)});
   function execute(filters:Hunt, history:Hunt[] = []) {
     setError(""); setNotice("");
     try {
@@ -5082,13 +6039,19 @@ function EventSearch({ base, selected, onSelect, onSearch, initial=initialHunt }
     } catch (failure) {setError(message(failure));}
     finally {setBusy(false);setConfirming(false);}
   }
-  return <section className="panel queue event-results" aria-label="Event search results">
-    <div className="section-line"><h2>{archive ? "Cold storage" : "Threat hunting"}</h2>
+  const toolbar = (pagination?:ReactNode) => <div className="section-line event-search-header"><h2>{archive ? "Cold storage" : "Threat hunting"}</h2>
+    <div className="event-search-tools">
       {!archive&&<button type="button" aria-expanded={showQuery} onClick={()=>toggleQuery(!showQuery)}>{showQuery?"Hide query":"Show query"}</button>}
       <button type="button" aria-pressed={archive} onClick={() => {setArchive(!archive);onSearch();}}>{archive ? "Return to live events" : "Event archive"}</button>
+      {pagination}
     </div>
-    {archive ? <ArchivedEventList path={base + "/event-archive"} onSelect={onSelect} /> : <>
-      <div className="hunt-workbench"><aside aria-label="Hunt editor" hidden={!showQuery} className="hunt-sidebar"><div className="hunt-tools hunt-library">
+  </div>;
+  return <section className="panel queue event-results" aria-label="Event search results">
+    {archive ? <ArchivedEventList key={base} path={base + "/event-archive?limit=" + consolePageSize} selected={selected} onSelect={onSelect} toolbar={toolbar}/> :
+      <EventSearchResults expression={expression} key={path} path={path} selected={selected} onSelect={onSelect} from={from} to={to}
+        toolbar={toolbar}
+        pivot={value=>{setChoice("");setConfirming(false);execute({...run,...value,period:"custom"},[...trail.slice(-9),{...run,period:"custom"}]);}}
+        editor={<aside aria-label="Hunt editor" hidden={!showQuery} className="hunt-sidebar"><div className="hunt-tools hunt-library">
         <label>My saved hunts<select value={choice} disabled={busy} onChange={e=>{
           const id=e.target.value;
           setChoice(id);setConfirming(false);
@@ -5104,7 +6067,7 @@ function EventSearch({ base, selected, onSelect, onSearch, initial=initialHunt }
         </> : <button disabled={busy} onClick={()=>setConfirming(true)}>Delete hunt</button>)}
       </div>
       <form className="hunt-fields" aria-label="Hunt filters" onSubmit={e=>{e.preventDefault();execute(draft);}}>
-        <details className="hunt-advanced">
+        <details className="hunt-advanced" open={advanced} onToggle={event=>setAdvanced(event.currentTarget.open)}>
           <summary>Advanced query{draft.expression?.trim()?" · Conditions set":""}</summary>
         <div className="hunt-editor">
           <label htmlFor="hunt-code">Advanced query</label>
@@ -5134,14 +6097,14 @@ function EventSearch({ base, selected, onSelect, onSearch, initial=initialHunt }
         <button type="submit" className="primary">{draft.period==="24h"?"Search last 24 hours":"Run hunt"}</button>
         <button type="button" onClick={()=>{setChoice("");setConfirming(false);execute(initialHunt);}}>Reset hunt</button>
       </form>
-      <details className="hunt-save"><summary>Save filters as a private hunt</summary>
+      <details className="hunt-save" open={saveHunt} onToggle={event=>setSaveHunt(event.currentTarget.open)}><summary>Save filters as a private hunt</summary>
         <form className="hunt-tools" onSubmit={e=>{e.preventDefault();void changeCatalog(false);}}>
           <label>Hunt name<input value={name} onChange={e=>setName(e.target.value)} maxLength={80} required/></label>
           <button disabled={busy || !name.trim()}>Save hunt</button>
         </form>
         <small>Only you can use this hunt in this workspace. Relative periods move forward each time you run it.</small>
       </details>
-      </aside><div className="hunt-output">
+      </aside>}>
       {(error || saved.error) && <p className="notice" role="alert">{error || saved.error}</p>}
       {notice && <p className="notice" role="status">{notice}</p>}
       <div className="hunt-summary">
@@ -5149,29 +6112,31 @@ function EventSearch({ base, selected, onSelect, onSearch, initial=initialHunt }
         Received {formatDate(from)} – {formatDate(to)}
         {[expression && expression.split("\n").join(" ∧ "),q && "Terms · "+q,source && "Source · "+source,actor && "Actor · "+actor].filter(Boolean).map(value=><span key={value}>{value}</span>)}
       </div>
-      <EventSearchResults expression={expression} key={path} path={path} selected={selected} onSelect={onSelect} from={from} to={to}
-        pivot={value=>{setChoice("");setConfirming(false);execute({...run,...value,period:"custom"},[...trail.slice(-9),{...run,period:"custom"}]);}}/>
-    </div></div></>}
+      </EventSearchResults>}
   </section>;
 }
 
 type ArchiveEntry = { id: string; source: string; source_event_id: string; received_at: string; archived_at: string };
 
-function ArchivedEventList({ path, onSelect }: { path: string; onSelect: (id: string) => void }) {
-  const { current, error, loading, loadMore } = usePage<ArchiveEntry>(path, 0);
+function ArchivedEventList({ path, selected, onSelect, toolbar }: {
+  path: string; selected?:string; onSelect: QueueRecordSelection; toolbar:(pagination?:ReactNode)=>ReactNode;
+}) {
+  const page = usePage<ArchiveEntry>(path, 0, true);
+  const {current,error} = page;
   return <>
-    <h2>Archived events</h2>
-    {error && <p role="alert">{error}</p>}
-    {loading && <p role="status">Loading archived events…</p>}
-    {current && !current.items.length && <p>No archived events in this workspace.</p>}
-    <ul className="entity-events" aria-label="Archived events">
+    {toolbar(<PageNavigation label="Archived event pagination" {...page}/>)}
+    {error && <p className="notice" role="alert">{error}</p>}
+    {!current && !error && <p className="notice" role="status">Loading archived events…</p>}
+    {current && !current.items.length && <p className="notice">No archived events in this workspace.</p>}
+    <ul className="hunt-rows" aria-label="Archived events">
       {current?.items.map((item) => <li key={item.id}>
-        <button onClick={() => onSelect(item.id)}>{item.source_event_id}</button>
-        <span>{item.source} · Received {formatDate(item.received_at)}</span>
-        <time>Archived {formatDate(item.archived_at)}</time>
+        <button className="queue-row" type="button" aria-label={item.source_event_id} aria-pressed={item.id===selected}
+          onClick={event=>onSelect(item.id,event.currentTarget,event.detail===0)}>
+          <span className="queue-copy"><strong>{item.source_event_id}</strong><span>{item.source} · Received {formatDate(item.received_at)}</span></span>
+          <span className="queue-meta"><time dateTime={item.archived_at}>Archived {formatDate(item.archived_at)}</time></span>
+        </button>
       </li>)}
     </ul>
-    {current?.next && <button disabled={loading} onClick={loadMore}>Load more archived events</button>}
   </>;
 }
 
@@ -5223,55 +6188,40 @@ function HuntInsights({stats,expression,from,to,pivot}:{stats:HuntStats;expressi
   </div>;
 }
 
-function EventSearchResults({ path, selected, onSelect, pivot, from, to, expression }: {
+function EventSearchResults({ path, selected, onSelect, pivot, from, to, expression, toolbar, editor, children }: {
   from:string; to:string; expression:string;
   pivot:(value:Partial<Hunt>)=>void;
-  path: string; selected?: string; onSelect: (id: string) => void;
+  path: string; selected?: string; onSelect: QueueRecordSelection;
+  toolbar:(pagination?:ReactNode)=>ReactNode; editor:ReactNode; children:ReactNode;
 }) {
-  const { current, error, loading, loadMore } = usePage<EventRecord>(path, 0);
+  const page = usePage<EventRecord>(path, 0, true);
+  const {current,error} = page;
   const [mode,setMode] = useState("Event records");
-  const [size,setSize] = useState(10);
-  const [offset,setOffset] = useState(0);
-  const rows = current?.items.slice(offset,offset+size) ?? [];
-  const end = offset + rows.length;
-  const loaded = current?.items.length ?? 0;
-  const [pending,setPending] = useState(false);
-  useEffect(() => {
-    if (!pending || loading) return;
-    if (!error && loaded > offset + size) setOffset(offset + size);
-    setPending(false);
-  }, [pending,loading,loaded,error,offset,size]);
-
-  function nextPage() {
-    if (end < loaded) setOffset(end);
-    else if (current?.next) {
-      setPending(true);
-      void loadMore();
-    }
-  }
+  const rows = current?.items ?? [];
+  const records = mode === "Event records";
   return <>
+    {toolbar(records ? <PageNavigation label="Event pagination" {...page}/> : undefined)}
+    <div className="hunt-workbench">{editor}<div className="hunt-output">
+    {children}
     <ModuleViews label="Search results view" options={["Event records","Timeline & fields"]} active={mode} change={setMode}/>
     {error && <p className="notice" role="alert">{error}</p>}
     {!error && !current && <p className="notice" role="status">Loading events…</p>}
     {current?.items.length === 0 && <p className="notice">No matching events.</p>}
-    {current && loaded > 0 && mode === "Event records" && <>
-      <div className="hunt-facets">
-        <strong aria-live="polite">{offset+1}–{end} of {loaded}{current.next ? "+" : ""}</strong>
-        <span>{rows.filter(item=>item.alert_id).length} with alerts on this page</span>
-        <label>Rows per page<select disabled={loading} value={size} onChange={event=>{
-          setSize(Number(event.target.value)); setOffset(0);
-        }}>{[10,25,50].map(n=><option key={n}>{n}</option>)}</select></label>
-        <button disabled={loading || offset===0} onClick={()=>setOffset(Math.max(0,offset-size))}>Previous</button>
-        <button disabled={loading || (end===loaded && !current.next)} onClick={nextPage}>Next</button>
-      </div>
+    {rows.length > 0 && records && <>
+      <dl className="event-page-tiles" aria-label="Current results page">
+        <div><dt>Rows shown</dt><dd>{rows.length}</dd></div>
+        <div><dt>Sources</dt><dd>{new Set(rows.map(item=>item.source)).size}</dd></div>
+        <div><dt>With alerts</dt><dd>{rows.filter(item=>item.alert_id).length}</dd></div>
+      </dl>
       <EventRows items={rows} selected={selected} onSelect={onSelect}/>
     </>}
-    {loaded>0 && <RetainedView visible={mode==="Timeline & fields"}>
+    {rows.length>0 && <RetainedView visible={!records}>
       <HuntSummary path={path} expression={expression} from={from} to={to} pivot={value=>{
         setMode("Event records");
         pivot(value);
       }}/>
     </RetainedView>}
+    </div></div>
   </>;
 }
 
@@ -5312,6 +6262,272 @@ function GraphNeighborhood({ path, tenant, refresh }: { path: string; tenant: st
 }
 
 type GraphResult={data?:GraphData;error:string};
+function EvidenceMap({center, records, graph, tenant, onPivot}:{
+  center:GraphNode; records:GraphNode[]; graph:GraphData; tenant:string; onPivot:(key:string)=>void;
+}) {
+  const [filter, setFilter] = useState<GraphKind | "">("");
+  const [view, setView] = useState({x:0,y:0,zoom:100});
+  const [highlight, setHighlight] = useState<string>();
+  const [expanding, setExpanding] = useState(false);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [query, setQuery] = useState("");
+  const [selection, setSelection] = useState(center.key);
+  const [pins, setPins] = useState(() => new Map<string, GraphPoint>());
+  const [moving, setMoving] = useState<{key:string;point:GraphPoint}>();
+  const nodeDrag = useRef<{key:string;id:number;x:number;y:number;origin:GraphPoint;point?:GraphPoint} | null>(null);
+  const suppressClick = useRef<string | undefined>(undefined);
+  const viewport = useRef<HTMLDivElement>(null);
+  const drag = useRef<{id:number; x:number; y:number} | null>(null);
+  const byKey = useMemo(() => new Map(graph.nodes.map(node => [node.key,node])),[graph]);
+  const selected = byKey.get(selection) ?? center;
+  const searchText = query.trim().toLowerCase();
+  const results = searchText ? graph.nodes.filter(node =>
+    [node.label, graphKinds[node.kind], node.context, node.record_id].some(
+      value => value?.toLowerCase().includes(searchText))) : [];
+  const connections = graph.edges.flatMap(edge => {
+    const key = edge.from === selected.key ? edge.to : edge.to === selected.key ? edge.from : undefined;
+    const node = key ? byKey.get(key) : undefined;
+    return node ? [{node, relationship:edge.label}] : [];
+  });
+  const kinds = Array.from(new Set(graph.nodes.map(node => node.kind)));
+  const matching = records.filter(node => !filter || node.kind === filter);
+  const inner = matching.slice(0,12);
+  const known = new Set([center.key,...inner.map(node=>node.key)]);
+  const outer:GraphNode[] = [];
+  const frontier = [...inner];
+  for (let index=0; index<frontier.length && outer.length<20; index++) {
+    const parent=frontier[index]!;
+    if(!expanded.has(parent.key))continue;
+    for (const edge of graph.edges) {
+      const next=edge.from===parent.key ? edge.to : edge.to===parent.key ? edge.from : undefined;
+      const node=next ? byKey.get(next) : undefined;
+      if (!node || known.has(node.key) || (filter && node.kind!==filter))continue;
+      known.add(node.key);
+      outer.push(node);
+      frontier.push(node);
+      if(outer.length===20)break;
+    }
+  }
+  const visibleNodes = [...inner,...outer];
+  const topology = JSON.stringify([center.key,...visibleNodes.map(node => node.key)]);
+  const layout = useMemo(() => layoutEvidenceGraph(JSON.parse(topology) as string[], graph.edges, pins),
+    [topology, graph.edges, pins]);
+  const positions = new Map(layout);
+  if (moving) positions.set(moving.key,moving.point);
+  const visiblePosition = positions.get(selected.key);
+
+  function pin(key:string, point:GraphPoint) {
+    setPins(previous => new Map(previous).set(key,point));
+  }
+
+  function unpin(key:string) {
+    setPins(previous => {
+      const next = new Map(previous);
+      next.delete(key);
+      return next;
+    });
+  }
+
+  function nodeHandlers(key:string) {
+    return {
+      onPointerDown(event:React.PointerEvent<HTMLButtonElement>) {
+        if (event.button !== 0 || !event.isPrimary) return;
+        const origin = positions.get(key);
+        if (!origin) return;
+        suppressClick.current = undefined;
+        nodeDrag.current = {key,id:event.pointerId,x:event.clientX,y:event.clientY,origin};
+        event.currentTarget.setPointerCapture(event.pointerId);
+      },
+      onPointerMove(event:React.PointerEvent<HTMLButtonElement>) {
+        const gesture = nodeDrag.current;
+        const canvas = viewport.current;
+        if (!gesture || gesture.id !== event.pointerId || !canvas) return;
+        const dx = event.clientX-gesture.x;
+        const dy = event.clientY-gesture.y;
+        if (!gesture.point && Math.hypot(dx,dy)<4) return;
+        const scale = view.zoom/100;
+        gesture.point = constrainGraphPoint({
+          x:gesture.origin.x+100*dx/(canvas.clientWidth*scale),
+          y:gesture.origin.y+100*dy/(canvas.clientHeight*scale),
+        });
+        setMoving({key,point:gesture.point});
+      },
+      onPointerUp(event:React.PointerEvent<HTMLButtonElement>) {
+        const gesture = nodeDrag.current;
+        if (gesture?.id !== event.pointerId) return;
+        if (gesture.point) {
+          suppressClick.current = key;
+          pin(key,gesture.point);
+          setSelection(key);
+        }
+        nodeDrag.current = null;
+        setMoving(undefined);
+      },
+      onLostPointerCapture() {
+        nodeDrag.current = null;
+        setMoving(undefined);
+      },
+      onClick(event:React.MouseEvent<HTMLButtonElement>) {
+        if (event.detail>0 && suppressClick.current===key) {
+          suppressClick.current=undefined;
+          return;
+        }
+        activate(key);
+      },
+    };
+  }
+
+  useEffect(()=>{
+    const element=viewport.current;
+    if(!element)return;
+    const wheel=(event:WheelEvent)=>{
+      event.preventDefault();
+      const bounds=element.getBoundingClientRect();
+      const x=event.clientX-bounds.left-bounds.width/2;
+      const y=event.clientY-bounds.top-bounds.height/2;
+      const direction=event.deltaY<0 ? 1 : -1;
+      setView(current=>{
+        const zoom=Math.min(250,Math.max(25,current.zoom+direction*10));
+        const scale=zoom/current.zoom;
+        return {zoom,x:x-(x-current.x)*scale,y:y-(y-current.y)*scale};
+      });
+    };
+    element.addEventListener("wheel",wheel,{passive:false});
+    return ()=>element.removeEventListener("wheel",wheel);
+  },[]);
+
+  function fitToView() {
+    const canvas = viewport.current;
+    if (!canvas || !canvas.clientWidth || !canvas.clientHeight) return;
+    // Allow for the node hit area and the larger center marker.
+    const points = Array.from(positions, ([key,point]) => ({...point,pad:key===center.key ? 30 : 18}));
+    const fitAxis = (size:number, axis:"x"|"y") => {
+      const low = Math.min(...points.map(point => (point[axis]/100-.5)*size-point.pad));
+      const high = Math.max(...points.map(point => (point[axis]/100-.5)*size+point.pad));
+      return { midpoint:(low+high)/2, scale:(size-16)/(high-low) };
+    };
+    const horizontal = fitAxis(canvas.clientWidth,"x");
+    const vertical = fitAxis(canvas.clientHeight,"y");
+    const zoom = Math.max(25, Math.min(150, 5*Math.floor(20*Math.min(horizontal.scale,vertical.scale))));
+    setView({x:-horizontal.midpoint*zoom/100,y:-vertical.midpoint*zoom/100,zoom});
+  }
+
+  function activate(key:string) {
+    setSelection(key);
+    if(!expanding || key===center.key)return;
+    setExpanded(current=>{
+      const next=new Set(current);
+      if(next.has(key))next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+  return <div className="evidence-map">
+    <div className="graph-search">
+      <label>Find a record<input type="search" value={query} placeholder="Search names, types, or IDs"
+        onChange={event => setQuery(event.target.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Escape") { event.stopPropagation(); setQuery(""); }
+          if (event.key === "Enter" && results[0]) {
+            event.preventDefault();
+            setSelection(results[0].key);
+            setQuery("");
+          }
+        }}/></label>
+      {searchText && <div className="graph-search-results" role="region" aria-label="Graph search results">
+        <small role="status">{results.length} matching records{results.length > 8 ? " · Showing the first 8" : ""}</small>
+        {results.slice(0,8).map(node => <button key={node.key} type="button"
+          onClick={() => { setSelection(node.key); setQuery(""); viewport.current?.focus({preventScroll:true}); }}>
+          {node.label}<small>{graphKinds[node.kind]}</small>
+        </button>)}
+      </div>}
+    </div>
+    <div className="evidence-map-toolbar">
+      <label>Record type<select value={filter} onChange={event=>{setFilter(event.target.value as GraphKind | "");setExpanded(new Set());}}>
+        <option value="">All records</option>
+        {kinds.map(kind => <option key={kind} value={kind}>{graphKinds[kind]}</option>)}
+      </select></label>
+      <label>Zoom <input type="range" min="25" max="250" step="5" value={view.zoom}
+        onChange={event=>setView({...view,zoom:Number(event.target.value)})}/></label>
+      <button type="button" aria-pressed={expanding} onClick={()=>setExpanding(!expanding)}>Expand connections</button>
+      <button type="button" onClick={fitToView}>Fit to view</button>
+      <button type="button" onClick={()=>{setSelection(center.key);setQuery("");setView({x:0,y:0,zoom:100});setFilter("");setExpanded(new Set());setExpanding(false);setPins(new Map());}}>Reset graph view</button>
+    </div>
+    <div className="evidence-map-layout">
+    <div className="evidence-map-scroll" ref={viewport} tabIndex={0} role="region" aria-label="Graph canvas"
+      onKeyDown={event=>{
+        if(event.target!==event.currentTarget)return;
+        const delta:Record<string,[number,number]>={ArrowUp:[0,30],ArrowDown:[0,-30],ArrowLeft:[30,0],ArrowRight:[-30,0]};
+        const direction=delta[event.key];
+        if(!direction)return;
+        event.preventDefault();
+        setView(current=>({...current,x:current.x+direction[0],y:current.y+direction[1]}));
+      }}
+      onPointerDown={event=>{
+        if (event.button!==0 || (event.target as HTMLElement).closest("button")) return;
+        drag.current={id:event.pointerId,x:event.clientX,y:event.clientY};
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event=>{
+        const start=drag.current;
+        if(start?.id!==event.pointerId)return;
+        const dx=event.clientX-start.x, dy=event.clientY-start.y;
+        drag.current={id:start.id,x:event.clientX,y:event.clientY};
+        setView(current=>({...current,x:current.x+dx,y:current.y+dy}));
+      }}
+      onLostPointerCapture={()=>{drag.current=null;}}>
+      <div className="evidence-map-plot" style={{transform:`translate(${view.x}px,${view.y}px) scale(${view.zoom/100})`}}>
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          {graph.edges.map((edge,index)=>{
+            const from=positions.get(edge.from), to=positions.get(edge.to);
+            return from && to && <line key={index} x1={from.x} y1={from.y} x2={to.x} y2={to.y}
+              data-highlight={edge.from===highlight || edge.to===highlight} vectorEffect="non-scaling-stroke"/>;
+          })}
+        </svg>
+        {[center,...visibleNodes].map(node => {
+          const point = positions.get(node.key)!;
+          const isCenter = node.key === center.key;
+          const expandNode = expanding && !isCenter;
+          return <button type="button" className={isCenter ? "evidence-map-center" : "evidence-map-node"}
+            key={node.key} data-kind={node.kind} data-pinned={pins.has(node.key)} data-dragging={moving?.key===node.key}
+            style={{left:point.x+"%",top:point.y+"%"}} aria-label={(expandNode ? "Expand or collapse " : "Inspect ")+graphKinds[node.kind]+" "+node.label}
+            aria-pressed={expandNode ? expanded.has(node.key) : node.key===selected.key}
+            onPointerEnter={()=>setHighlight(node.key)} onPointerLeave={()=>setHighlight(undefined)}
+            onFocus={()=>setHighlight(node.key)} onBlur={()=>setHighlight(undefined)}
+            {...nodeHandlers(node.key)}>
+            {isCenter ? graphKinds[node.kind] : <><span aria-hidden="true"/><small>{node.label}</small></>}
+          </button>;
+        })}
+      </div>
+    </div>
+    <aside className="graph-record-panel" aria-label="Selected graph record">
+      <p className="muted">{graphKinds[selected.kind]}</p>
+      <h4>{selected.label}</h4>
+      {selected.context && <p>{selected.context}</p>}
+      {selected.record_id && (selected.kind === "case" || selected.kind === "alert" || selected.kind === "event") &&
+        <a href={evidenceURL(tenant, selected.kind, selected.record_id)}>View {selected.kind} evidence</a>}
+      {selected.key !== center.key && <button type="button" onClick={()=>onPivot(selected.key)}>Center graph on record</button>}
+      {(pins.has(selected.key) || visiblePosition) && <button type="button" onClick={()=>{
+        if (pins.has(selected.key)) unpin(selected.key);
+        else if (visiblePosition) pin(selected.key,visiblePosition);
+      }}>{pins.has(selected.key) ? "Unpin record" : "Pin record"}</button>}
+      <h5>Connected records</h5>
+      {connections.length ? <ul>{connections.map(({node,relationship},index) => (
+        <li key={index}>
+          <button type="button" onClick={()=>setSelection(node.key)}>{node.label}</button>
+          <small>{graphKinds[node.kind]} · {relationship}</small>
+        </li>
+      ))}</ul> : <p>No connected records.</p>}
+    </aside>
+    </div>
+    <p className="evidence-map-count" role="status">{expanding ? "Select a node to show or hide its connections. " : ""}
+      {inner.length+" of "+matching.length+" direct connections shown"}{outer.length ? " · "+outer.length+" additional records" : ""}.
+      {matching.length>inner.length && " See the full list below."}{" "}
+      Drag a node to pin it. {pins.size>0 && pins.size+" pinned in this view."}</p>
+  </div>;
+}
+
 function GraphNeighborhoodView({graph,tenant}:{graph:GraphResult;tenant:string}){
   const {data,error}=graph;
   const [trail, setTrail] = useState<string[]>([]);
@@ -5350,6 +6566,8 @@ function GraphNeighborhoodView({graph,tenant}:{graph:GraphResult;tenant:string})
       {trail.length > 0 && <button type="button" onClick={() => pivot(trail.slice(0, -1))}>Back one pivot</button>}
       {trail.length > 1 && <button type="button" onClick={() => pivot([])}>Return to starting record</button>}
     </div>
+    <EvidenceMap key={selected.key} center={selected} graph={data} tenant={tenant}
+      records={Array.from(neighbors.values(), item=>item.node)} onPivot={key=>pivot([...trail,key])}/>
     <div className="graph-neighborhood">
       <div className="graph-focus" data-kind={kind}>
         <span>{graphKinds[kind]}</span>
@@ -5419,27 +6637,37 @@ function TimelineEntries({ path, tenant, refresh, showEvent }: {
 }
 
 function EventDetail({ path, tenant, showAlert }: { path: string; tenant: string; showAlert?: (id: string) => void }) {
-  const { data, error } = useRecord<EventRecord>(path, 0);
+  const { data, error } = useRecord<EventRecord>(path+"?view=summary", 0);
+  const [payloadOpen,setPayloadOpen] = useState(false);
   if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading event…"}</p>;
   const alertID = data.alert_id;
-  return (
-    <div className="detail-body">
+  return <div className="detail-body event-reader">
+    <header className="event-reader-header">
+      <p className="muted">{data.source}</p>
       <h2>{data.source_event_id}</h2>
       {data.event.message && <p className="event-summary">{data.event.message}</p>}
-      <p><a href={evidenceURL(tenant, "event", data.id)}>Permanent event link</a></p>
-      <dl><dt>Source</dt><dd>{data.source}</dd><dt>Event time</dt><dd>{formatDate(data.event.time)}</dd>
-        <dt>Event ID</dt><dd><code>{data.id}</code></dd></dl>
-      {alertID && showAlert && <button className="primary" onClick={() => showAlert(alertID)}>View alert</button>}
-      {data.archived_at && <p>Retrieved from archive · {formatDate(data.archived_at)}</p>}
-
-      {data.event.endpoint && <DefenderEvidence evidence={data.event.endpoint} />}
-      {data.event.firewall && <FirewallTraffic evidence={data.event.firewall} />}
-      <details><summary>Normalized event</summary><pre>{JSON.stringify(data.event, null, 2)}</pre></details>
-      {data.raw !== undefined && <details><summary>Raw evidence</summary><pre>{data.raw}</pre></details>}
-      {!data.archived_at && <InvestigationGraph path={path + "/graph"} tenant={tenant} />}
-
-    </div>
-  );
+      <div className="detail-actions">
+        {alertID && showAlert && <button className="primary" onClick={() => showAlert(alertID)}>View alert</button>}
+        <a href={evidenceURL(tenant, "event", data.id)}>Permanent event link</a>
+      </div>
+    </header>
+    <dl className="event-detail-facts">
+      <div><dt>Event time</dt><dd>{formatDate(data.event.time)}</dd></div>
+      <div><dt>Received</dt><dd>{formatDate(data.received_at)}</dd></div>
+      <div><dt>Event ID</dt><dd><code>{data.id}</code></dd></div>
+    </dl>
+    {data.archived_at && <p>Retrieved from archive · {formatDate(data.archived_at)}</p>}
+    {data.event.endpoint && <DefenderEvidence evidence={data.event.endpoint} />}
+    {data.event.firewall && <FirewallTraffic evidence={data.event.firewall} />}
+    <section aria-label="Event payload">
+      <h3>Event payload</h3>
+      <details onToggle={event=>setPayloadOpen(event.currentTarget.open)}>
+        <summary>Normalized event</summary>{payloadOpen && <pre>{JSON.stringify(data.event, null, 2)}</pre>}
+      </details>
+      <RawEvidence path={path+"?view=raw"} refresh={0}/>
+    </section>
+    {!data.archived_at && <InvestigationGraph path={path + "/graph"} tenant={tenant} />}
+  </div>;
 }
 
 type CaseActivityEntry = {
@@ -5499,7 +6727,7 @@ function CaseActivityFeed({ path, casePath, membership, refresh, writable, chang
   path: string; casePath: string; membership: Membership; refresh: number; writable: boolean; changed: () => void;
 }) {
   const { current, error, loading, loadMore } = usePage<CaseActivityEntry>(path, refresh);
-  return <section aria-label="Case activity timeline">
+  return <section className="case-section-content" aria-label="Case activity timeline">
     {writable && <ActivityComposer path={path} membership={membership} saved={changed} />}
     {error && <p role="alert">{error}</p>}
     {!current && !error && <p role="status">Loading case activity…</p>}
@@ -5548,14 +6776,17 @@ function ActivityComposer({ path, membership, saved }: {
       if (kind === "note") {
         input = { kind, note: value };
       } else {
-        let id = value.trim();
-        if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) {
-          const link = new URL(id, window.location.origin);
-          if (link.origin !== window.location.origin || link.pathname !== "/" ||
-            link.searchParams.get("tenant") !== membership.tenant || link.searchParams.get("evidence") !== kind) {
-            throw new Error("Use an evidence link from this workspace.");
+        const raw = value.trim();
+        let id = raw.toLowerCase();
+        if (!recordID.test(id)) {
+          const link = URL.canParse(raw, location.origin) ? new URL(raw, location.origin) : undefined;
+          const params = link?.searchParams;
+          id = params?.get("id")?.toLowerCase() ?? "";
+          if (link?.origin !== location.origin || link.pathname !== "/" || link.username || link.password ||
+            params?.get("tenant") !== membership.tenant || params.get("evidence") !== kind ||
+            ["tenant","evidence","id"].some(key=>params.getAll(key).length!==1) || !recordID.test(id)) {
+            throw new Error("Enter a valid UUID or a permanent " + kind + " link from this workspace.");
           }
-          id = link.searchParams.get("id") ?? "";
         }
         input = { kind, id };
       }
@@ -5566,7 +6797,7 @@ function ActivityComposer({ path, membership, saved }: {
     } catch (err) { setError(message(err)); }
     finally { setBusy(false); }
   }
-  return <form className="notice" onSubmit={submit}>
+  return <form className="notice record-editor" aria-label="Add case activity" onSubmit={submit}>
     {(canLinkEvents || canLinkAlerts) && <label>Activity type <select value={kind} disabled={busy} onChange={(event) => {
       setKind(event.target.value); setValue(""); setError(""); setStatus("");
     }}>
@@ -5576,7 +6807,7 @@ function ActivityComposer({ path, membership, saved }: {
     </select></label>}
     {kind === "note" ? <label>Activity note<textarea value={value} disabled={busy} onChange={(event) => setValue(event.target.value)}
       required maxLength={4000} rows={3} /></label> :
-      <label>Evidence link or UUID<input value={value} disabled={busy} onChange={(event) => setValue(event.target.value)}
+      <label>Evidence link or UUID<input value={value} disabled={busy} aria-invalid={!!error} onChange={(event) => {setValue(event.target.value);setError("");}}
         required maxLength={512} /></label>}
     <button disabled={busy}>{kind === "note" ? "Add note" : "Link evidence"}</button>
     {error && <p role="alert">{error}</p>}
@@ -5618,7 +6849,7 @@ function CaseTaskList({ path, base, refresh, writable, canAssign, changed }: {
       setBusy(false);
     }
   }
-  return <section aria-label="Case investigation tasks">
+  return <section className="case-section-content" aria-label="Case investigation tasks">
     {error && <p role="alert">{error}</p>}
     {actionError && <p role="alert">{actionError}</p>}
     {!data && !error && <p role="status">Loading investigation tasks…</p>}
@@ -5630,11 +6861,11 @@ function CaseTaskList({ path, base, refresh, writable, canAssign, changed }: {
       cancel={() => setEditing(undefined)} saved={() => { setEditing(undefined); changed(); }} />}
     {data && <ul className="entity-events" aria-label="Investigation task checklist">
       {data.items.map((task) => <li key={task.id} aria-label={task.title}>
-        <strong>{task.title}</strong><span>{task.completed ? "Completed" : "Open"} · {task.owner || "Unassigned"}</span>
-        {writable && <>
+        <div className="case-task-info"><strong>{task.title}</strong><span>{task.completed ? "Completed" : "Open"} · {task.owner || "Unassigned"}</span></div>
+        {writable && <div className="case-task-actions">
           <button disabled={busy || !!editing} onClick={() => void toggle(task)}>{task.completed ? "Reopen task" : "Complete task"}</button>
           <button disabled={busy || !!editing} onClick={() => setEditing(task)}>Edit task</button>
-        </>}
+        </div>}
       </li>)}
     </ul>}
   </section>;
@@ -5925,12 +7156,13 @@ function IncidentBoard({graph, tenant, alertID, timeline, openGraph}: {
     </header>
     <p>Oldest first · Related activity within ±{data.window_minutes} min of the opening event</p>
     <ActivityBins events={events} linked={linked} select={key=>pivot([key])}/>
-    <ol>{events.map(node => <li key={node.key}>
+    <ol className="incident-timeline-list" aria-label="Timeline events">{events.map(node => <li key={node.key}>
       <button aria-pressed={node.key === active.key} onClick={() => pivot([node.key])}>
         <small>{node.event_time ? formatDate(node.event_time) : "Time unavailable"} · {node.key === seed ? "Opening event" : linked.has(node.key) ? "Linked" : "Related"}</small>
         <strong>{node.label}</strong><span>{node.context}</span>
       </button>
-      {node.record_id && <a target="_blank" rel="noopener noreferrer" href={evidenceURL(tenant,"event",node.record_id)}>Evidence ↗</a>}
+      {node.record_id && <a className="timeline-evidence-link" target="_blank" rel="noopener noreferrer"
+        href={evidenceURL(tenant,"event",node.record_id)}>Evidence ↗</a>}
     </li>)}</ol>
     {!events.length && <p>No events in this view.</p>}
     </div>
@@ -5952,10 +7184,11 @@ function LinkedRecords({ graph, tenant, alertID }: {
     if (related.has(edge.from)) records.add(edge.to);
   }
   return <>
-    <ul className="entity-events">
+    <ul className="entity-events case-evidence-list" aria-label="Linked evidence records">
       {data.nodes.map(node => records.has(node.key) && node.record_id && (node.kind === "event" || node.kind === "alert") &&
         <li key={node.key}>
-          <a href={evidenceURL(tenant, node.kind, node.record_id)}>{node.label}</a>
+          <a href={evidenceURL(tenant, node.kind, node.record_id)}
+            aria-label={node.context ? node.label + " · " + node.context : undefined}>{node.label}</a>
           <span>{node.record_id === alertID ? "Opening alert" : graphKinds[node.kind]} · {node.context}</span>
         </li>)}
     </ul>
@@ -5963,25 +7196,32 @@ function LinkedRecords({ graph, tenant, alertID }: {
   </>;
 }
 
-function CaseDetail({ initialTab, path, base, refresh, writable, saved, showAlert, membership, showEvent }: {
-  initialTab?: InvestigationTab; path: string; base: string; refresh: number; writable: boolean; saved: () => void; membership: Membership; showAlert?: (id: string) => void; showEvent?: (id: string) => void;
+function CaseDetail({ initialTab, initialDisposition, path, base, refresh, writable, saved, showAlert, membership, showEvent,inboxPreview=false }: {
+  initialTab?: InvestigationTab; initialDisposition?:CaseStatus; path:string;base:string;refresh:number;writable:boolean;saved:()=>void;
+  membership:Membership;showAlert?:(id:string)=>void;showEvent?:(id:string)=>void;inboxPreview?:boolean;
 }) {
 
+  const [pendingDisposition, setPendingDisposition] = useState(initialDisposition);
   const [tab, setTab] = useConsoleView<InvestigationTab>("case",initialTab ?? (showEvent ? "graph" : "timeline"),
     showEvent?["evidence","timeline","graph","notes","response"]:["evidence","timeline","notes","response"]);
+  useLayoutEffect(()=>{
+    if (initialDisposition) setTab("response");
+  },[initialDisposition]);
   const needsGraph=showEvent && (tab==="graph"||tab==="timeline"||tab==="evidence");
   const graph=useRecord<GraphData>(needsGraph?path+"/graph":"",refresh);
   const { data, error, setData } = useRecord<Case>(path, refresh);
   if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading case…"}</p>;
   return (
-    <div className="detail-body">
-      <div className="detail-hero">
+    <div className="detail-body case-reader" data-inbox-preview={inboxPreview||undefined}
+      tabIndex={inboxPreview?0:undefined} role={inboxPreview?"region":undefined} aria-label={inboxPreview?"Case preview":undefined}>
+      <header className="detail-hero case-reader-header">
         <div className="detail-hero-top">
           <Severity level={data.severity} />
+          <span className="case-stage-pill" data-stage={data.status}>{statusLabels[data.status]}</span>
           <span className="detail-id">Case {data.id.slice(0, 8)}</span>
         </div>
         <h2>{data.title}</h2>
-        <p className="muted">Updated {formatDate(data.updated_at)} · <a href={evidenceURL(membership.tenant, "case", data.id)}>Permanent case link</a></p>
+        <p className="muted">Updated {formatDate(data.updated_at)}</p>
         <div className="detail-actions">
           {showAlert && <button type="button" className="btn-sm" onClick={() => showAlert(data.alert_id)}>View alert evidence</button>}
           {writable && !data.disposition_held && <button type="button" className="btn-sm" onClick={() => {
@@ -5991,20 +7231,20 @@ function CaseDetail({ initialTab, path, base, refresh, writable, saved, showAler
             field?.focus({preventScroll:true});
             field?.scrollIntoView({block:"center"});
           }}>Review disposition</button>}
+          <a className="btn-sm case-permalink" href={evidenceURL(membership.tenant, "case", data.id)}>Permanent case link</a>
         </div>
-      </div>
+      </header>
       <div className="case-triage-strip">
         <PriorityDetails priority={data.triage_priority} />
-        <div className="case-triage-facts">
-          <span>Status · <strong>{statusLabels[data.status]}</strong></span>
-          <span>Owner · <strong>{data.assigned_to || "Unassigned"}</strong></span>
-          <span>SLA: <strong>{slaLabels[data.sla_status]}</strong></span>
-          {data.sla_deadline && <time dateTime={data.sla_deadline}>Deadline · {formatDate(data.sla_deadline)}</time>}
-        </div>
+        <dl className="case-detail-tiles">
+          <div><dt>Owner</dt><dd>{data.assigned_to || "Unassigned"}</dd></div>
+          <div data-sla={data.sla_status}><dt>SLA</dt><dd>{slaLabels[data.sla_status]}</dd></div>
+          {data.sla_deadline && <div><dt>Deadline</dt><dd><time dateTime={data.sla_deadline}>{formatDate(data.sla_deadline)}</time></dd></div>}
+        </dl>
       </div>
       {data.priority_review && <p className="flag-banner">Priority review active</p>}
       {data.disposition_held && <p className="flag-banner">Disposition hold active</p>}
-      <InvestigationTabs active={tab} select={setTab} graph={!!showEvent}>
+      <InvestigationTabs active={tab} select={setTab} graph={!!showEvent} sticky>
         <RetainedView visible={tab === "graph" || tab === "timeline"}>
           {showEvent && <IncidentBoard timeline={tab === "timeline"} openGraph={() => setTab("graph")} alertID={data.alert_id} graph={graph} tenant={membership.tenant} />}
         </RetainedView>
@@ -6039,7 +7279,7 @@ function CaseDetail({ initialTab, path, base, refresh, writable, saved, showAler
             canAssign={membership.scopes.includes("cases:coordinate")} saved={(updated) => { setData(updated); saved(); }} />
           {membership.scopes.includes("cases:coordinate") && <CaseIntegrations path={path + "/integrations"}
             canCreate={membership.scopes.includes("cases:jira")} />}
-          {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} saved={(updated) => { setData(updated); saved(); }} /> : (
+          {writable && !data.disposition_held ? <CaseEditor key={data.revision} item={data} path={path} initialDisposition={pendingDisposition} saved={(updated) => { setPendingDisposition(undefined); setData(updated); saved(); }} /> : (
             <section className="detail-section"><h3>Disposition</h3><dl><dt>Status</dt><dd>{statusLabels[data.status]}</dd><dt>Notes</dt><dd>{data.note || "No notes yet."}</dd></dl></section>
           )}
         </RetainedView>
@@ -6201,14 +7441,20 @@ function AutomationWorkspace({base,membership,refresh,changed}:{base:string;memb
   const [filter,setFilter]=useState("");
   const [caseID,setCaseID]=useState("");
   const cases=usePage<Case>(view==="Manual run"?base+"/cases":"",refresh);
-  const catalog=useRecord<AuthoredPlaybook[]>(author&&["Playbooks","Triggers","Manual run"].includes(view)?base+"/playbooks":"",refresh);
+  const catalog=useRecord<AuthoredPlaybook[]>(author&&["Playbooks","Triggers"].includes(view)?base+"/playbooks":"",refresh);
   const triggers=useRecord<CaseTrigger[]>(author&&view==="Triggers"?base+"/automation/triggers":"",refresh);
   const [building,setBuilding]=useState(false);
-  const [choice,setChoice]=useState("");
+  const [triggerChoice,setTriggerChoice]=useState("");
+  const [manualChoice,setManualChoice]=useState("");
   const [severity,setSeverity]=useState("high");
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
-  const selected=catalog.data?.find(b=>b.id===choice);
+  const selected=catalog.data?.find(b=>b.id===triggerChoice);
+  const matchesOpening=selected?.steps?.some(step=>
+    (!step.case_status||step.case_status==="open")&&(!step.severity||step.severity===severity));
+  const occupied=triggers.data?.some(t=>t.severity===severity);
+  const searchTerm=query.trim().toLowerCase();
+  const playbookMatches=catalog.data?.filter(item=>item.title.toLowerCase().includes(searchTerm));
   async function changeTrigger(body:object){
     setBusy(true);setError("");
     try{
@@ -6220,44 +7466,57 @@ function AutomationWorkspace({base,membership,refresh,changed}:{base:string;memb
       <button key={label} aria-pressed={view===label} onClick={()=>{setView(label);setError("");}}>{label}</button>)}</div>
     {(error||catalog.error||triggers.error) && <p role="alert">{error||catalog.error||triggers.error}</p>}
     {view==="Playbooks" && <div className="record-layout studio-layout"><div className="soar-library">
-      <header><h2>Playbook library</h2><button className="primary" onClick={e=>{origin.remember(e.currentTarget);setBuilding(!building);}}>{building?"Cancel builder":"New playbook"}</button></header>
+      <header className="soar-heading"><div><h2>Playbook library</h2><small>{playbookMatches && playbookMatches.length+" workspace playbooks"}</small></div>
+        <button className="primary" aria-expanded={building} onClick={e=>{origin.remember(e.currentTarget);setBuilding(!building);}}>{building?"Cancel builder":"New playbook"}</button></header>
       {!!catalog.data?.length&&<input type="search" aria-label="Search playbooks" placeholder="Search playbooks" value={query} onChange={e=>search(e.target.value)}/>}
-      {!catalog.data?.length && !building && <p>Build a conditional workflow or select Manual run to test a built-in response.</p>}
-      {query&&!catalog.data?.some(item=>item.title.toLowerCase().includes(query.trim().toLowerCase()))&&<p>No matching playbooks</p>}
-      {catalog.data?.filter(item=>item.title.toLowerCase().includes(query.trim().toLowerCase())).map(item=><article key={item.id}>
-        <header><h3>{item.title}</h3><button onClick={()=>{setChoice(item.id);setView("Manual run");}}>Test on case</button>
-          {!!item.steps?.length && <button onClick={()=>{setChoice(item.id);setView("Triggers");}}>Configure trigger</button>}</header>
-        <AutomationFlow steps={item.steps ?? [{action:item.action as StepAction,duration_minutes:item.duration_minutes}]}/>
-      </article>)}
+      {!catalog.data && !catalog.error && <p role="status">Loading playbooks…</p>}
+      {catalog.data?.length===0 && !building && <p>Build a conditional workflow or select Manual run to test a built-in response.</p>}
+      {!!catalog.data?.length&&playbookMatches?.length===0&&<p>No matching playbooks.</p>}
+      <div className="soar-cards">{playbookMatches?.map(item=><article key={item.id} className="soar-card">
+        <header><h3>{item.title}</h3><small>{item.duration_minutes} min max</small></header>
+        <ol className="soar-step-list">{(item.steps?.length?item.steps:[{action:item.action as StepAction,duration_minutes:item.duration_minutes}]).map(step=>
+          <li key={step.action}>{playbooks[step.action]}</li>)}</ol>
+        <details><summary>Workflow and conditions</summary>
+          <AutomationFlow steps={item.steps?.length?item.steps:[{action:item.action as StepAction,duration_minutes:item.duration_minutes}]}/>
+        </details>
+        <div className="soar-actions">
+          <button onClick={()=>{setManualChoice(item.id);setView("Manual run");}}>Test on case</button>
+          {!!item.steps?.length && <button onClick={()=>{setTriggerChoice(item.id);setView("Triggers");}}>Configure trigger</button>}
+        </div>
+      </article>)}</div>
     </div>
     {building&&<RecordPane title="Playbook editor" back="← Playbooks" close={()=>{setBuilding(false);origin.restore();}}>
-      <PlaybookBuilder path={base+"/playbooks"} saved={item=>{setBuilding(false);setChoice(item.id);search("");changed();origin.restore();}}/>
+      <PlaybookBuilder path={base+"/playbooks"} saved={()=>{setBuilding(false);search("");changed();origin.restore();}}/>
     </RecordPane>}
     </div>}
-    {view==="Triggers" && <>
-      <h2>Case opened</h2>
-      <p>One playbook per opening alert severity. Matching steps enter the approval queue for 15 minutes. Removing a trigger stops future requests.</p>
+    {view==="Triggers" && <div className="soar-trigger-layout">
+      <section className="soar-card">
+      <h2>Case opened</h2><p>One playbook per opening alert severity. Matching requests enter the approval queue for 15 minutes.</p>
       <div className="soar-controls">
         <label>Opening severity<select value={severity} onChange={e=>setSeverity(e.target.value)}>
           {["critical","high","medium","low"].map(s=><option key={s}>{s}</option>)}</select></label>
-        <label>Triggered playbook<select value={choice} onChange={e=>setChoice(e.target.value)}>
+        <label>Triggered playbook<select value={triggerChoice} onChange={e=>setTriggerChoice(e.target.value)}>
           <option value="">Choose a workflow</option>{catalog.data?.filter(b=>b.steps?.length).map(b=><option key={b.id} value={b.id}>{b.title}</option>)}</select></label>
-        <button className="primary" disabled={busy||!selected?.steps?.length||triggers.data?.some(t=>t.severity===severity)}
-          onClick={()=>void changeTrigger({playbook_id:choice,severity})}>Enable trigger</button>
+        <button className="primary" disabled={busy||!matchesOpening||occupied||!triggers.data}
+          onClick={()=>void changeTrigger({playbook_id:triggerChoice,severity})}>Enable trigger</button>
       </div>
+      {occupied ? <p>Remove the existing {severity} trigger to replace it.</p> :
+        selected&&!matchesOpening && <p>No steps match an open case with {severity} severity.</p>}
       {selected?.steps && <AutomationFlow steps={selected.steps} severity={severity}/>}
-      {triggers.data?.map(t=><article key={t.id}><header><h3>{t.severity} · {t.title}</h3>
+      </section><section className="soar-card"><h2>Enabled triggers</h2>
+      {triggers.data?.map(t=><article className="soar-trigger" key={t.id}><header><Severity level={t.severity}/><h3>{t.title}</h3>
         <button disabled={busy} onClick={()=>void changeTrigger({remove:t.id,severity:t.severity})}>Remove trigger</button></header>
         <small>Requested on behalf of {t.requester}</small></article>)}
       {triggers.data?.length===0 && <p>No automatic triggers enabled.</p>}
-    </>}
+      </section>
+    </div>}
     {view==="Manual run" && <>
-      <div className="record-layout studio-layout"><div><h2>Test and request a response</h2>
+      <div className="record-layout studio-layout"><div className="soar-card"><h2>Test and request a response</h2>
       <label>Target case<select value={caseID} onChange={e=>{origin.remember(e.currentTarget);setCaseID(e.target.value);}}>
         <option value="">Choose a case</option>{cases.current?.items.map(c=><option key={c.id} value={c.id}>{c.title} · {statusLabels[c.status]} · {c.severity} · {c.id.slice(0,8)}</option>)}</select></label>
       {cases.error && <p role="alert">{cases.error}</p>}
       {cases.current?.next && <button disabled={cases.loading} onClick={cases.loadMore}>Load more cases</button>}
-      </div>{caseID && <RecordPane key={caseID} title="Response preview" back="← Target cases" close={()=>{setCaseID("");origin.restore();}}><div className="studio-content"><ResponseActions key={caseID+choice} initial={choice} path={base+"/cases/"+caseID+"/responses"} refresh={refresh} membership={membership} changed={changed}/></div></RecordPane>}</div>
+      </div>{caseID && <RecordPane key={caseID} title="Response preview" back="← Target cases" close={()=>{setCaseID("");origin.restore();}}><div className="studio-content"><ResponseActions key={caseID+manualChoice} initial={manualChoice} path={base+"/cases/"+caseID+"/responses"} refresh={refresh} membership={membership} changed={changed}/></div></RecordPane>}</div>
     </>}
     {(view==="Approvals"||view==="Execution history") && <>
       <header><h2>{view==="Approvals"?"Pending review":"Response runs"}</h2>
@@ -6270,7 +7529,8 @@ function AutomationWorkspace({base,membership,refresh,changed}:{base:string;memb
 }
 
 function AutomationHistory({hidden,base,state,membership,refresh,changed}:{hidden:boolean;base:string;state:string;membership:Membership;refresh:number;changed:()=>void}){
-  const {current,error,loadMore,loading}=usePage<AutomationRun>(hidden?"":base+"/automation?state="+state,refresh);
+  const runs=usePage<AutomationRun>(hidden?"":base+"/automation?state="+state,refresh,true);
+  const {current,error}=runs;
   const [busy,setBusy]=useState(false);
   const [failure,setFailure]=useState("");
   const [notice,setNotice]=useState("");
@@ -6283,31 +7543,33 @@ function AutomationHistory({hidden,base,state,membership,refresh,changed}:{hidde
   }
   if(hidden)return null;
   return <>
+    <PageNavigation label="Response run pages" {...runs}/>
     {(failure||error) && <p role="alert">{failure||error}</p>}
     {notice && <p role="status">{notice}</p>}
     {!current && !error && <p role="status">Loading responses…</p>}
     {current?.items.length===0 && <p>No matching requests.</p>}
-    {!state && current && current.items.length>1 && <Distribution label="Loaded requests by outcome"
-      items={Object.entries(responseLabels).map(([key,name])=>({name,count:current.items.filter(run=>run.state===key).length,
-        color:({pending:"var(--sev-medium)",active:"var(--healthy)",failed:"var(--sev-critical)",expired:"var(--muted)",rolled_back:"var(--sev-low)",rejected:"var(--sev-high)"} as Record<string,string>)[key]!
-      })).filter(item=>item.count>0)}/>}
-    {current?.items.map(run=><article key={run.id}>
-      <header><h3>{run.authored_title || (run.playbook==="sequence"?"Sequence":playbooks[run.playbook])} · {responseLabels[run.state]}</h3>
-        <a href={evidenceURL(membership.tenant,"case",run.case_id)}>{run.case_title} ↗</a></header>
-      <small>{formatDate(run.created_at)} · Requested by {run.requester} · Case revision {run.case_revision} · {run.duration_minutes} min
-        {run.reviewer && " · Reviewed by "+run.reviewer}</small>
+    <div className="soar-cards">{current?.items.map(run=><article key={run.id} className="soar-card">
+      <header><h3>{run.authored_title || (run.playbook==="sequence"?"Sequence":playbooks[run.playbook])}{" · "}
+        <span className="soar-state" data-state={run.state}>{responseLabels[run.state]}</span></h3></header>
+      <a className="soar-case" href={evidenceURL(membership.tenant,"case",run.case_id)}>{run.case_title} ↗</a>
+      <dl className="soar-run-facts">
+        <div><dt>Requested</dt><dd>{formatDate(run.created_at)}</dd></div>
+        <div><dt>Requester</dt><dd>{run.requester}</dd></div>
+        {run.reviewer&&<div><dt>Reviewer</dt><dd>{run.reviewer}</dd></div>}
+        <div><dt>Case revision</dt><dd>{run.case_revision}</dd></div>
+        <div><dt>Maximum duration</dt><dd>{run.duration_minutes} min</dd></div>
+      </dl>
       <p>{run.reason}</p>
-      {run.steps && <PlaybookSteps steps={run.steps}/>}
+      {run.steps && <details><summary>{run.state==="pending"?"Preview steps":"Step outcome"}</summary><PlaybookSteps steps={run.steps}/></details>}
       {run.state==="pending" && <p>Approve by {formatDate(run.approval_deadline)}</p>}
       {run.state==="active" && run.active_until && <p>Active until {formatDate(run.active_until)}</p>}
-      {membership.scopes.includes("response:review") && <div className="response-buttons">
+      {membership.scopes.includes("response:review") && <div className="soar-actions">
         {run.state==="pending" && run.requester!==membership.subject && <>
           <button className="primary" disabled={busy} onClick={()=>void decide(run,"approve")}>Approve and execute</button>
           <button disabled={busy} onClick={()=>void decide(run,"reject")}>Reject</button></>}
         {run.state==="active" && <button disabled={busy} onClick={()=>void decide(run,"rollback")}>Rollback</button>}
       </div>}
-    </article>)}
-    {current?.next && <button disabled={loading} onClick={loadMore}>Load more runs</button>}
+    </article>)}</div>
   </>;
 }
 
@@ -6315,7 +7577,7 @@ function AutomationFlow({steps,severity}:{steps:PlaybookStep[];severity?:string}
   return <div className="rule-flow" aria-label="Playbook flow" role="group">
     <div><small>Trigger</small><strong>{severity?"Case opened":"Case selected"}</strong><span>{severity || "Manual or configured trigger"}</span></div>
     {steps.map((step,i)=><div key={i}><small>Step {i+1} · {step.duration_minutes} min</small><strong>{playbooks[step.action]}</strong>
-      <span>{step.case_status || "Any status"} · {step.severity || "Any severity"}</span>
+      <span>{step.case_status ? statusLabels[step.case_status] : "Any status"} · {step.severity || "Any severity"}</span>
       {severity && <b>{(!step.case_status||step.case_status==="open")&&(!step.severity||step.severity===severity)?"Matches":"Skipped"}</b>}</div>)}
     <div><small>Before execution</small><strong>Independent approval</strong><span>Rollback or automatic expiry</span></div>
   </div>;
@@ -6375,8 +7637,8 @@ function PlaybookBuilder({path,saved}:{path:string;saved:(item:AuthoredPlaybook)
         </form>;
 }
 
-function ResponseActions({ initial, path, refresh, membership, changed }: {
-  initial?:string; path: string; refresh: number; membership: Membership; changed: () => void;
+function ResponseActions({ initial, title, path, refresh, membership, changed }: {
+  initial?:string; title?:string; path: string; refresh: number; membership: Membership; changed: () => void;
 }) {
   const { data, error } = useRecord<ResponseRun[]>(path, refresh);
   const [preview, setPreview] = useState<ResponsePreview>();
@@ -6391,6 +7653,7 @@ function ResponseActions({ initial, path, refresh, membership, changed }: {
   const [authoring, setAuthoring] = useState(false);
 
   const authored = catalog.data?.find((entry) => entry.id === choice);
+  const ready = Boolean(authored || Object.hasOwn(playbooks, choice));
 
   async function send<T>(endpoint: string, body: object, onSuccess: (result: T) => void) {
     setBusy(true);
@@ -6421,16 +7684,19 @@ function ResponseActions({ initial, path, refresh, membership, changed }: {
   }
 
   return (
-    <div className="notice response-actions">
+    <div className="response-actions">
+      {(title || canRequest) && <header className="response-heading">
+        {title && <h3>{title}</h3>}
+        {canRequest && <button type="button" aria-expanded={authoring} disabled={busy} onClick={() => setAuthoring(!authoring)}>New playbook</button>}
+      </header>}
       {canRequest && <>
-        <button type="button" aria-expanded={authoring} disabled={busy} onClick={() => setAuthoring(!authoring)}>New playbook</button>
         {authoring && <PlaybookBuilder path={catalogPath} saved={item=>{
           catalog.setData(items=>[...(items??[]),item]);refreshCatalog(n=>n+1);
           setChoice(item.id);setAuthoring(false);setPreview(undefined);
         }}/>}
         {catalog.error && <p role="alert">{catalog.error}</p>}
-        <form onSubmit={dryRun} onChange={() => setPreview(undefined)}>
-          <label htmlFor="response-playbook">Playbook</label>
+        <form className="response-config" onSubmit={dryRun} onChange={() => setPreview(undefined)}>
+          <label>Playbook
           <select id="response-playbook" name="playbook" value={choice} disabled={busy} onChange={(event) => setChoice(event.target.value)}>
             <optgroup label="Built in">
               {Object.entries(playbooks).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
@@ -6438,22 +7704,26 @@ function ResponseActions({ initial, path, refresh, membership, changed }: {
             {!!catalog.data?.length && <optgroup label="Workspace playbooks">
               {catalog.data.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
             </optgroup>}
-          </select>
+          </select></label>
           {authored ? <p>{authored.steps?.length ? authored.steps.length + " steps" : playbooks[authored.action as StepAction] + " · " + authored.duration_minutes + " min"}</p> : <>
-            <label htmlFor="response-duration">Duration</label>
+            <label>Duration
             <select id="response-duration" name="duration" defaultValue="15" disabled={busy}>
               {[1, 5, 15, 30, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
-            </select>
+            </select></label>
           </>}
-          <button disabled={busy || (!authored && !(choice in playbooks))} type="submit">Dry run</button>
+          <button disabled={busy || !ready} type="submit">Dry run</button>
         </form>
       </>}
       {preview && (
-        <form onSubmit={request}>
-          <p role="status">{preview.effect} Maximum duration {preview.duration_minutes} min. Case revision {preview.case_revision}.</p>
+        <form className="response-preview" onSubmit={request}>
+          <div className="response-preview-summary" role="status">
+            <p>{preview.effect}</p>
+            <p className="muted">Maximum duration {preview.duration_minutes} min · Case revision {preview.case_revision}</p>
+          </div>
           {preview.steps && <PlaybookSteps steps={preview.steps} />}
-          <label htmlFor="response-reason">Response reason</label>
-          <textarea id="response-reason" name="reason" rows={2} required maxLength={500} disabled={busy} />
+          <label>Response reason
+            <textarea name="reason" rows={2} required maxLength={500} disabled={busy} />
+          </label>
           <button className="primary" disabled={busy || (preview.steps !== undefined && !preview.steps.some((step) => step.matches))} type="submit">Request approval</button>
         </form>
       )}
@@ -6495,17 +7765,19 @@ function PlaybookSteps({ steps }: { steps: StepPreview[] }) {
   </ol>;
 }
 
-function CaseEditor({ item, path, saved }: { item: Case; path: string; saved: (item: Case) => void }) {
-  const [status, setStatus] = useState(item.status);
+function CaseEditor({ item, path, saved, initialDisposition }: { item: Case; path: string; saved: (item: Case) => void; initialDisposition?:CaseStatus }) {
+  const [status, setStatus] = useState(initialDisposition ?? item.status);
   const [note, setNote] = useState(item.note);
   const [includeReport, setIncludeReport] = useState(false);
   const [closure, setClosure] = useState<CaseClosureFields>({ findings: "", actions_taken: "", impact: "", root_cause: "", follow_up: "" });
   const resolved = status === "confirmed" || status === "benign";
+  const unchanged = status === item.status && note === item.note && !(resolved && includeReport);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (saving || unchanged) return;
     setSaving(true);
     setError("");
     try {
@@ -6514,12 +7786,14 @@ function CaseEditor({ item, path, saved }: { item: Case; path: string; saved: (i
       saved(updated);
     } catch (failure) {
       setError(message(failure));
+    } finally {
       setSaving(false);
     }
   }
 
   return (
-    <form className="disposition-editor" onSubmit={submit}>
+    <form className="disposition-editor" aria-label="Case disposition" onSubmit={submit}>
+      <h3>Case disposition</h3>
       <label htmlFor="case-status">Disposition</label>
       <select id="case-status" value={status} disabled={saving} onChange={(event) => setStatus(event.target.value as CaseStatus)}>
         {Object.entries(statusLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
@@ -6539,7 +7813,7 @@ function CaseEditor({ item, path, saved }: { item: Case; path: string; saved: (i
         </label>)}
       </fieldset>}
       {error && <p role="alert">{error}</p>}
-      <button type="submit" className="primary" disabled={saving}>{saving ? "Saving…" : "Save disposition"}</button>
+      <button type="submit" className="primary" disabled={saving || unchanged}>{saving ? "Saving…" : "Save disposition"}</button>
     </form>
   );
 }
@@ -6562,11 +7836,12 @@ type TenableStatus={items:PendingAsset[];total:number;schedule:null|{
   next_run:string;requested:boolean;late:boolean;reason:string;
 }};
 
-function TenablePanel({base,manage,refresh}:{base:string;manage:boolean;refresh:number}){
+function TenablePanel({base,manage,refresh,standalone=false}:{base:string;manage:boolean;refresh:number;standalone?:boolean}){
   const [after,page]=useState("");
   const [version,bump]=useState(0);
   const [choice,choose]=useState<PendingAsset>();
   const [notice,announce]=useState("");
+  const origin=useRecordOrigin();
   useEffect(()=>{
     const timer=setInterval(()=>{if(!document.hidden)bump(n=>n+1);},30000);
     return ()=>clearInterval(timer);
@@ -6575,6 +7850,10 @@ function TenablePanel({base,manage,refresh}:{base:string;manage:boolean;refresh:
   const data=result.data;
   const job=data?.schedule;
   const when=(v:string)=>v?formatDate(v):"—";
+  function finishMatch(saved:boolean){
+    choose(undefined);origin.restore();
+    if(saved){announce(job?.minutes?"Asset linked. Follow-up sync requested.":"Asset linked. Run Tenable sync to import findings.");page("");bump(n=>n+1);}
+  }
   return <section className="panel notice tenable-panel" aria-label="Tenable synchronization">
     <div className="resource-head"><h2>Tenable synchronization</h2>
       <button onClick={()=>bump(n=>n+1)}>Refresh status</button></div>
@@ -6589,18 +7868,22 @@ function TenablePanel({base,manage,refresh}:{base:string;manage:boolean;refresh:
       {job.reason&&<p>{job.reason}</p>}</>:<p>No sync recorded. Configure the Tenable worker to start importing findings.</p>}
       <h3>Unmatched assets · {data.total}</h3>
       {notice&&<p role="status">{notice}</p>}
-      {choice?<TenableMatch base={base} source={choice} close={saved=>{
-        choose(undefined);
-        if(saved){announce(job?.minutes?"Asset linked. Follow-up sync requested.":"Asset linked. Run Tenable sync to import findings.");page("");bump(n=>n+1);}
-      }}/>:<>
+      {choice&&!standalone?<TenableMatch base={base} source={choice} close={finishMatch}/>:<div className={standalone?"record-layout connection-list":undefined}>
+      <div className={standalone?"connector-unmatched":undefined}>
       {!data.items.length&&<p>{after?"End of list.":"No assets awaiting review."}</p>}
       {data.items.slice(0,20).map(a=><div className="resource-head" key={a.external_id}>
         <div><strong>{a.fqdn||"No hostname reported"}</strong><br/><code>{a.external_id}</code></div>
-        {manage&&<button onClick={()=>{choose(a);announce("");}}>Resolve asset</button>}
+        {manage&&<button aria-pressed={choice?.external_id===a.external_id} onClick={e=>{
+          origin.remember(e.currentTarget);choose(choice?.external_id===a.external_id?undefined:a);announce("");
+        }}>Resolve asset</button>}
       </div>)}
       {after&&<button onClick={()=>page("")}>First page</button>}
       {data.items.length>20&&<button onClick={()=>page(data.items[19]!.external_id)}>Next page</button>}
-      </>}
+      </div>
+      {standalone&&choice&&<RecordPane key={choice.external_id} title="Resolve Tenable asset" back="← Unmatched assets" scrollContent close={()=>finishMatch(false)}>
+        <div className="connector-reader"><TenableMatch base={base} source={choice} close={finishMatch}/></div>
+      </RecordPane>}
+      </div>}
     </>}
   </section>;
 }
@@ -6636,90 +7919,190 @@ function TenableMatch({base,source,close}:{base:string;source:PendingAsset;close
   </form>;
 }
 
-function FindingWorkspace({base,refresh,writable,openAsset,manage}:{manage:boolean;base:string;refresh:number;writable:boolean;openAsset:(id:string)=>void}) {
+function FindingWorkspace({base,refresh,writable,openAsset,manage,remediation,navigateRemediation}:{
+  manage:boolean;base:string;refresh:number;writable:boolean;openAsset:(id:string)=>void;
+  remediation?:string;navigateRemediation:(destination?:string)=>void;
+}) {
   const origin=useRecordOrigin();
-  const [selected,setSelected]=useState("");
-  function select(id:string,trigger:HTMLElement){origin.remember(trigger);setSelected(id);}
+  const [selected,setSelected]=useState(remediation && remediation!=="new" ? remediation : "");
+  const [historyID,showHistory]=useState("");
+  function select(id:string,trigger:HTMLElement){
+    origin.remember(trigger);
+    if(selected===id){setSelected("");origin.restore();}else setSelected(id);
+  }
   const [state,filter]=useState("");
   const [query,search]=useState("");
   const [input,setInput]=useState("");
-  const [after,page]=useState("");
   const [version,update]=useState(0);
   const path=base+"/findings";
-  const params=new URLSearchParams({state,q:query,after});
-  const list=useRecord<FindingQueue>(path+"?"+params,refresh+version);
-  const done=(id:string)=>{setSelected(id);update(v=>v+1);if(selected==="new")page("");};
-  const data=list.data;
+  const request=path+"?"+new URLSearchParams({state,q:query,limit:String(consolePageSize)});
+  if (remediation) return <FindingRemediation key={remediation} base={base} target={remediation}
+    refresh={refresh} writable={writable} cancel={()=>navigateRemediation()} done={id=>{
+      setSelected(id);
+      showHistory(remediation==="new" ? "" : id);
+      update(v=>v+1);
+      navigateRemediation();
+    }}/>;
   return <div className="finding-space record-layout">
-    <section className="panel notice" aria-label="Findings queue">
+    <section className="panel notice finding-queue" aria-label="Findings queue">
       <div className="resource-head"><h2>Remediation queue</h2><button onClick={e=>select("tenable",e.currentTarget)}>Tenable sync</button>
-        {writable && <button className="primary" onClick={e=>select("new",e.currentTarget)}>Add finding</button>}</div>
-      <div className="queue-modes finding-views" role="group" aria-label="Remediation views">
-        {([["","Active"],["overdue","Past due"],["verified","Verified"],["all","All findings"]] as const).map(([key,label])=>
-          <button key={key} aria-pressed={state===key} onClick={()=>{filter(key);page("");setSelected("");}}>{label}</button>)}
-      </div>
-      <form className="finding-tools" onSubmit={e=>{e.preventDefault();search(input.trim());page("");}}>
+        {writable && <button className="primary" onClick={e=>{origin.remember(e.currentTarget);navigateRemediation("new");}}>Add finding</button>}</div>
+      <form className="finding-tools" role="search" aria-label="Search remediation queue" onSubmit={e=>{e.preventDefault();search(input.trim());}}>
         <label>Search findings<input type="search" placeholder="Asset, owner or reference" maxLength={200} value={input} onChange={e=>setInput(e.target.value)}/></label>
-        <label>Queue filter<select value={state} onChange={e=>{filter(e.target.value);page("");}}>
+        <label>Queue filter<select value={state} onChange={e=>filter(e.target.value)}>
           <option value="">Active findings</option><option value="overdue">Overdue</option>
           {Object.entries(findingLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}
           <option value="all">All findings</option></select></label>
         <button>Search</button>
-        {(query||state||input) && <button type="button" onClick={()=>{filter("");search("");setInput("");page("");}}>Reset</button>}
+        {(query||state||input) && <button type="button" onClick={()=>{filter("");search("");setInput("");}}>Reset</button>}
       </form>
-      {list.error ? <p role="alert">{list.error}</p> : !data ? <p role="status">Loading findings…</p> : <>
+      <FindingQueuePage key={request} path={request} refresh={refresh+version} state={state} filtered={!!(state||query)}
+        selected={selected} select={select} filter={value=>{filter(value);setSelected("");}}/>
+    </section>
+    {selected&&<RecordPane key={selected} title="Vulnerability workspace" back="← Findings queue"
+      close={()=>{setSelected("");origin.restore();}}>
+    {selected==="tenable"?<TenablePanel base={base} manage={manage} refresh={refresh}/> :
+      <FindingReview base={base} id={selected} writable={writable} openAsset={openAsset} edit={()=>navigateRemediation(selected)}
+        startInHistory={historyID===selected} refresh={refresh+version}/>}
+    </RecordPane>}
+  </div>;
+}
+
+function FindingQueuePage({path,refresh,state,filtered,selected,select,filter}:{
+  path:string;refresh:number;state:string;filtered:boolean;selected:string;
+  select:(id:string,trigger:HTMLElement)=>void;filter:(state:string)=>void;
+}) {
+  const page=usePage<Finding,FindingQueue>(path,refresh,true);
+  const {current:data,error,pageNumber}=page;
+  return <>
+    <div className="finding-queue-toolbar">
+      <div className="queue-modes finding-views" role="group" aria-label="Remediation views">
+        {([["","Active"],["overdue","Past due"],["verified","Verified"],["all","All findings"]] as const).map(([key,label])=>
+          <button key={key} type="button" aria-pressed={state===key} onClick={()=>filter(key)}>{label}</button>)}
+      </div>
+      <PageNavigation label="Finding pagination" {...page}/>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading findings…</p>}
+    {data && <>
         {data.unmatched>0 && <p role="status">Tenable · {data.unmatched} unmatched assets. <button onClick={e=>select("tenable",e.currentTarget)}>Review unmatched assets</button></p>}
-        <div className="finding-counts"><span><b>{data.total}</b> matching</span><span><b>{data.urgent}</b> active risk ≥ 80</span><span><b>{data.overdue}</b> overdue</span></div>
-        {!data.items.length && <p>{query||state?"No findings match these filters.":"No active findings. Verified records are available in the queue filter."}</p>}
+        <dl className="finding-metrics" aria-label="Findings matching current filters">
+          <div><dt>Matching</dt><dd>{data.total.toLocaleString()}</dd></div>
+          <div data-risk="high"><dt>Active risk ≥ 80</dt><dd>{data.urgent.toLocaleString()}</dd></div>
+          <div data-risk="overdue"><dt>Overdue</dt><dd>{data.overdue.toLocaleString()}</dd></div>
+        </dl>
+        {!data.items.length && <p>{pageNumber>1?"No findings on this page. Select Previous to go back.":
+          filtered?"No findings match these filters.":"No active findings. Verified records are available in the queue filter."}</p>}
+        {data.items.length>0 && <div className="finding-rows" role="group" aria-label="Findings on this page">
         {data.items.map(f=><button key={f.id} className="finding-row" aria-pressed={selected===f.id} onClick={e=>select(f.id,e.currentTarget)}>
           <span className="finding-score" data-urgent={f.risk>=80}><b>{f.risk}</b><meter min="0" low={50} high={80} optimum={0} max="100" value={f.risk} aria-label="Risk"/></span>
           <span><b>{f.title}</b><small>{f.reference} · {f.hostname} · {f.component}</small></span>
           <span>{f.owner}<small>{findingLabels[f.state]}</small></span>
           <span data-urgent={f.overdue}>{f.overdue?"Overdue":f.state==="verified"?"Verified":"Due"}<small>{f.state==="verified"?formatDate(f.updated_at):f.due}</small></span>
         </button>)}
-        {after && <button onClick={()=>page("")}>First page</button>}
-        {data.next && <button onClick={()=>page(data.next!)}>More findings</button>}
+        </div>}
       </>}
-    </section>
-    {selected&&<RecordPane key={selected} title="Vulnerability workspace" back="← Findings queue"
-      close={()=>{setSelected("");origin.restore();}}>
-    {selected==="tenable"?<TenablePanel base={base} manage={manage} refresh={refresh}/>:selected==="new" ? <FindingEditor base={base} done={done}/> :
-      <FindingReview key={selected} base={base} id={selected} writable={writable} openAsset={openAsset} done={done} refresh={refresh+version}/>}
-    </RecordPane>}
-  </div>;
-}
-
-function FindingReview({base,id,refresh,writable,openAsset,done}:{base:string;id:string;refresh:number;writable:boolean;openAsset:(id:string)=>void;done:(id:string)=>void}){
-  const {data:f,error}=useRecord<Finding>(base+"/findings/"+id,refresh);
-  const [editing,edit]=useState(false);
-  if(error||!f)return <p role={error?"alert":"status"}>{error||"Loading remediation history…"}</p>;
-  const impact={critical:20,high:15,medium:10,low:5}[f.criticality];
-  return <>
-    <section className="panel notice" aria-label="Finding details">
-      <small>{f.reference} · {f.component}</small>
-      <div className="resource-head"><h2>{f.title}</h2><strong>Risk {f.risk}/100</strong></div>
-      <button onClick={()=>openAsset(f.asset_id)}>View asset · {f.hostname}</button>
-      <p>{findingLabels[f.state]} · {f.owner} · {f.overdue?"Overdue":"Due"} {f.due}</p>
-      {f.scanner_state && <details open={f.state==="review"}>
-        <summary>Tenable · {f.scanner_state} · {formatDate(f.scanner_time!)}</summary>
-        <p>Provider asset · {f.scanner_asset}</p>
-        <p>Verification requires a newer fixed result from Tenable. A missing record never closes a finding.</p>
-      </details>}
-      <details><summary>How priority is calculated</summary>
-        <p>CVSS {f.cvss} × 6 gives {Math.round(f.cvss*6)} points after rounding. The {f.criticality} asset adds {impact} points. Known exploitation adds {f.exploited?20:0} points.</p>
-      </details>
-      {writable&&<button className="primary" onClick={()=>edit(!editing)}>{editing?"Cancel update":f.state==="verified"?"Reopen finding":"Update remediation"}</button>}
-    </section>
-    {editing ? <FindingEditor key={f.revision} base={base} original={f} done={id=>{edit(false);done(id);}}/> :
-      <section className="panel notice" aria-label="Remediation history"><h2>Remediation history</h2>
-        {f.history.map(h=><article className="finding-entry" key={h.revision}>
-          <b>{findingLabels[h.state]} · {h.actor}</b><small>{formatDate(h.created_at)} · {h.owner_name} · Due {h.due}</small><p>{h.note}</p>
-        </article>)}
-      </section>}
   </>;
 }
 
-function FindingEditor({base,original:f,done}:{base:string;original?:Finding;done:(id:string)=>void}){
+function FindingRemediation({base,target,refresh,writable,cancel,done}:{
+  base:string;target:string;refresh:number;writable:boolean;cancel:()=>void;done:(id:string)=>void;
+}) {
+  const creating=target==="new";
+  const {data:f,error}=useRecord<Omit<Finding,"history">>(writable && !creating ? base+"/findings/"+target+"?view=summary" : "",refresh);
+  const heading=useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(()=>{heading.current?.focus();},[]);
+  return <section className="finding-space finding-remediation" aria-labelledby="remediation-heading">
+    <div className="panel notice remediation-heading">
+      {(!writable || error) && <button type="button" onClick={cancel}>{creating?"← Findings queue":"← Finding details"}</button>}
+      <h2 id="remediation-heading" ref={heading} tabIndex={-1}>
+        {creating?"Add finding":f?.state==="verified"?"Reopen finding":"Update remediation"}
+      </h2>
+      {f && <p className="muted">{f.title} · {f.reference}</p>}
+    </div>
+    {!writable ? <p className="panel notice" role="alert">Your workspace role cannot manage findings.</p>
+      : error ? <p className="panel notice" role="alert">{error}</p>
+      : creating || f ? <FindingEditor base={base} original={f} done={done} cancel={cancel}/>
+      : <p role="status">Loading finding…</p>}
+  </section>;
+}
+
+function FindingReview({base,id,refresh,writable,openAsset,edit,startInHistory}:{
+  base:string;id:string;refresh:number;writable:boolean;openAsset:(id:string)=>void;edit:()=>void;startInHistory:boolean;
+}){
+  const {data:f,error}=useRecord<Omit<Finding,"history">>(base+"/findings/"+id+"?view=summary",refresh);
+  const [view,setView]=useState(startInHistory?"Remediation history":"Overview");
+  if(error||!f)return <p role={error?"alert":"status"}>{error||"Loading finding…"}</p>;
+  const impact={critical:20,high:15,medium:10,low:5}[f.criticality];
+  return <>
+    <section className="panel notice finding-reader" aria-label="Finding details">
+      <small>{f.reference} · {f.component}</small>
+      <div className="resource-head"><h2>{f.title}</h2><strong>Risk {f.risk}/100</strong></div>
+      <div className="finding-record-actions">
+        <button onClick={()=>openAsset(f.asset_id)}>View asset · {f.hostname}</button>
+        {writable&&<button className="primary" onClick={edit}>{f.state==="verified"?"Reopen finding":"Update remediation"}</button>}
+      </div>
+    </section>
+    <ModuleViews label="Finding view" options={["Overview","Remediation history"]} active={view} change={setView}/>
+    <RetainedView visible={view==="Overview"}>
+      <section className="panel notice finding-overview" aria-label="Finding overview">
+      <h2>Finding overview</h2>
+      <dl className="finding-metrics">
+        <div><dt>Status</dt><dd>{findingLabels[f.state]}</dd></div>
+        <div><dt>Owner</dt><dd>{f.owner}</dd></div>
+        <div data-risk={f.overdue?"overdue":undefined}><dt>{f.overdue?"Overdue":"Due"}</dt><dd>{f.due}</dd></div>
+      </dl>
+      {f.scanner_state && <details open={f.state==="review"}>
+        <summary>Tenable · {f.scanner_state} · {formatDate(f.scanner_time!)}</summary>
+        <div className="finding-disclosure">
+          <p>Provider asset · {f.scanner_asset}</p>
+          <p>Verification requires a newer fixed result from Tenable. A missing record never closes a finding.</p>
+        </div>
+      </details>}
+      <details><summary>How priority is calculated</summary>
+        <div className="finding-disclosure"><p>CVSS {f.cvss} × 6 gives {Math.round(f.cvss*6)} points after rounding. The {f.criticality} asset adds {impact} points. Known exploitation adds {f.exploited?20:0} points.</p></div>
+      </details>
+      </section>
+    </RetainedView>
+    <RetainedView visible={view==="Remediation history"}>
+      <FindingHistory path={base+"/findings/"+id} refresh={refresh} state={f.state}/>
+    </RetainedView>
+  </>;
+}
+
+function FindingHistory({path,refresh,state}:{path:string;refresh:number;state:string}) {
+  const {data,error}=useRecord<Pick<Finding,"history">>(path,refresh);
+  return <section className="panel notice" aria-label="Remediation history">
+    <h2>Remediation history</h2>
+    <ol className="remediation-stages" aria-label="Remediation pipeline">
+      {["open","working","review","verified"].map(stage=><li key={stage} data-stage={stage}
+        aria-current={stage===state?"step":undefined}>
+        <span>{findingLabels[stage]}</span>{stage===state&&<small>Current stage</small>}
+      </li>)}
+    </ol>
+    {error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading remediation history…</p> :
+      !data.history.length ? <p>No remediation updates recorded.</p> :
+      <div className="finding-history-scroll" role="region" aria-label="Remediation entries" tabIndex={0}>
+        <ol className="remediation-timeline" aria-label="Updates, newest first">
+          {data.history.map((h,index)=>{
+            const previous=data.history[index+1]?.state;
+            const transitioned=previous&&previous!==h.state;
+            return <li className="finding-entry" key={h.revision} data-stage={h.state}>
+              <header>
+                <strong>{transitioned?<>{findingLabels[previous]} <span aria-label="to">→</span> {findingLabels[h.state]}</>:findingLabels[h.state]}</strong>
+                <time dateTime={h.created_at}>{formatDate(h.created_at)}</time>
+              </header>
+              <dl><div><dt>Updated by</dt><dd>{h.actor}</dd></div>
+                <div><dt>Owner</dt><dd>{h.owner_name}</dd></div><div><dt>Due</dt><dd>{h.due}</dd></div></dl>
+              {h.note&&<p>{h.note}</p>}
+            </li>;
+          })}
+        </ol>
+      </div>}
+  </section>;
+}
+
+function FindingEditor({base,original:f,done,cancel}:{base:string;original?:Omit<Finding,"history">;done:(id:string)=>void;cancel:()=>void}){
   const [after,page]=useState("");
   const assets=useRecord<Page<Asset>>(f?"":base+"/assets"+(after?"?after="+after:""),0);
   const [asset,setAsset]=useState("");
@@ -6758,7 +8141,10 @@ function FindingEditor({base,original:f,done}:{base:string;original?:Finding;don
     <label>Due date (UTC)<input name="due" type="date" required defaultValue={f?.due}/></label>
     <label className="wide">{f?"Progress or verification evidence":"Evidence and recommended fix"}<textarea name="note" required maxLength={2000} rows={4}/></label>
     {error&&<p className="wide" role="alert">{error}</p>}
-    <button className="primary" disabled={busy}>{busy?"Saving…":f?"Save update":"Save finding"}</button>
+    <div className="wide finding-form-actions">
+      <button className="primary" disabled={busy}>{busy?"Saving…":f?"Save update":"Save finding"}</button>
+      <button type="button" disabled={busy} onClick={cancel}>Cancel</button>
+    </div>
   </form>;
 }
 createRoot(document.getElementById("root")!).render(<App />);

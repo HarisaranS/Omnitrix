@@ -57,7 +57,7 @@ func pipelineQuery(filtered bool) string {
  ) sample ON true
  LEFT JOIN LATERAL (
  SELECT min(created_at) AS first_alert FROM omnitrix.alerts
- WHERE tenant=$1 AND event_id=sample.id AND severity IN ('high','critical')
+ WHERE sample.n<=$4 AND tenant=$1 AND event_id=sample.id AND severity IN ('high','critical')
  ) findings ON true GROUP BY lo,hi ORDER BY lo`
 }
 
