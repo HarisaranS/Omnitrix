@@ -86,7 +86,7 @@ function OfflineVerifier() {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem(THEME_STORAGE_KEY, theme); } catch { /* storage unavailable */ }
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "dark" ? "#0a0f1c" : "#efedf3");
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#0a0f1c" : "#ffffff");
   }, [theme]);
 
   useEffect(() => {

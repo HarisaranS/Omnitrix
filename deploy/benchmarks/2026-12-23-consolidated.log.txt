@@ -1,0 +1,39 @@
+PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit|on|on|512MB|4GB|pglz
+=== RUN   TestPilotLoad
+    load_test.go:302: running steady workload for 1m0s
+    load_test.go:325: accepted 30000 events in 59.888037182s
+    load_test.go:302: running burst workload for 1m59.9999988s
+    load_test.go:318: restarting workers after 1,500 acknowledged events during outage
+    load_test.go:325: accepted 180000 events in 2m0.240681656s
+    load_test.go:329: batch p95 including serialization and retries 68.992176ms, 10500 duplicate receipts
+    load_test.go:342: drain: 272 pending initial detection, 3016 pending behavior
+    load_test.go:345: all queues drained after 4.101931082s
+    load_test.go:393: steady: 30000 stored events, 3000 detections, p95 detection 0.212s
+    load_test.go:393: burst: 180000 stored events, 18000 detections, p95 detection 0.214s
+    load_test.go:410: alerts: 1233 samples, p95 15.004513ms
+    load_test.go:410: case detail: 1234 samples, p95 11.238124ms
+    load_test.go:410: event search: 1233 samples, p95 33.944105ms
+    load_test.go:410: case workflow: 92 samples, p95 69.552351ms
+--- PASS: TestPilotLoad (185.62s)
+PASS
+ok  	github.com/HarisaranS/Omnitrix/cmd/omnitrix	185.645s
+SET
+ events | unique_ids | unprocessed | unchecked | lookup_errors
+--------+------------+-------------+-----------+---------------
+ 210000 |     210000 |           0 |         0 |             0
+(1 row)
+
+ alerts | unique_anchors | wrong_rule_or_severity
+--------+----------------+------------------------
+  21000 |          21000 |                      0
+(1 row)
+
+ confirmed_cases | wrong_revisions
+-----------------+-----------------
+              92 |               0
+(1 row)
+
+ missing_or_wrong
+------------------
+                0
+(1 row)

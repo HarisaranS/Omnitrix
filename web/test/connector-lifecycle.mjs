@@ -70,8 +70,28 @@ export async function testConnectorLifecycle({ url, tenant, otherTenant, secret,
       results.set(row.first_event_id, row.first_event_alert_id);
     }
   }
+  const click = name => page.getByRole("button", {name,exact:true}).click();
+  await click("Connectors");
+  await page.getByLabel("Source or provider").fill("lifecycle-entra");
+  await click("Search");
+  const sourceRow=page.locator(".connection-row").filter({hasText:"lifecycle-entra"});
+  await sourceRow.getByText(/Poll succeeded/).waitFor();
+  await sourceRow.getByText("Recent events",{exact:true}).waitFor();
+  await click("Pause updates");
+  await sourceRow.click();
+  const pane=page.getByRole("region",{name:"Connection details"});
+  await pane.getByText("Health history",{exact:true}).waitFor();
+  await click("← Connections");
+  await click("Resume updates");
+  await click("Manage connectors");
+  await page.getByRole("button",{name:"Register connector",exact:true}).waitFor();
+  await click("← Live connections");
+  await click("Tenable");
+  await page.getByRole("region",{name:"Tenable synchronization"}).waitFor();
+  await click("Event sources");
   await page.getByRole("button", { name: "Setup", exact: true }).click();
-  await page.getByRole("button", { name: "Connectors", exact: true }).click();
+  await page.getByRole("button", { name: "Connector setup", exact: true }).click();
+  await page.getByLabel("Find a registered source").fill("lifecycle-entra");
   const connector = page.getByRole("listitem").filter({ hasText: "lifecycle-entra" });
   await connector.getByText(/Last provider poll · Poll succeeded/).waitFor();
   await connector.getByRole("link", { name: "Alert from first event" }).click();

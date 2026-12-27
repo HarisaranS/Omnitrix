@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"time"
@@ -43,17 +44,50 @@ type evidenceControl struct {
 	actions         []string
 }
 
-var complianceControls = map[string][]evidenceControl{
-	"soc2": {
+type evidenceFramework struct {
+	edition  string
+	scope    string
+	controls []evidenceControl
+}
+
+var evidenceFrameworks = map[string]evidenceFramework{
+	"soc2": {edition: "2017 Trust Services Criteria (2022 points of focus)", controls: []evidenceControl{
 		{"CC7.2", "Security monitoring", "event", nil},
 		{"CC7.3", "Security event evaluation", "case", nil},
 		{"CC7.4", "Incident response activity", "audit", []string{"case.opened", "case.updated", "case.assigned", "case.handed_off", "case.unassigned", "case.sla_escalated", "case.alert_group_linked", "case.task_added", "case.task_updated", "case.task_completed", "case.task_reopened", "case.closure_report_saved", "evidence.artifact_uploaded", "evidence.artifact_released", "evidence.artifact_integrity_failed", "evidence.artifact_exported", "case.evidence_export_released", "evidence.signing_key_registered", "evidence.signing_key_rotated", "evidence.signing_key_revoked", "evidence.trust_key_registered", "evidence.trust_key_rotated", "evidence.trust_key_revoked", "response.approved", "response.executed", "response.rolled_back"}},
-	},
-	"iso27001": {
+	}},
+	"iso27001": {edition: "ISO/IEC 27001:2022 Annex A", controls: []evidenceControl{
 		{"A.8.16", "Monitoring activities", "event", nil},
 		{"A.5.25", "Assessment of security events", "case", nil},
 		{"A.5.26", "Incident response activity", "audit", []string{"case.updated", "case.assigned", "case.handed_off", "case.unassigned", "case.sla_escalated", "case.alert_group_linked", "case.task_added", "case.task_updated", "case.task_completed", "case.task_reopened", "case.closure_report_saved", "evidence.artifact_uploaded", "evidence.artifact_released", "evidence.artifact_integrity_failed", "evidence.artifact_exported", "case.evidence_export_released", "evidence.signing_key_registered", "evidence.signing_key_rotated", "evidence.signing_key_revoked", "evidence.trust_key_registered", "evidence.trust_key_rotated", "evidence.trust_key_revoked", "response.approved", "response.executed", "response.rolled_back"}},
 		{"A.8.15", "Logging and evidence access", "audit", []string{"events.accepted", "case.notification_read", "evidence.read", "investigation.read", "investigation.graph_read", "events.searched", "mssp.access", "entity.aliases_created", "entity.aliases_updated", "entity.aliases_deleted", "entity.alias_suggestion_approved", "entity.alias_suggestion_rejected", "entity.alias_suggestion_reopened", "entity.alias_suggestion_rolled_back"}},
+	}},
+	"pcidss": {
+		edition: "PCI DSS v4.0.1",
+		scope:   "Confirm which systems are in the cardholder data environment. Alert samples do not establish log completeness or daily review.",
+		controls: []evidenceControl{
+			{"10.4", "Alerting events for log review", "event", nil},
+			{"10.4.3", "Investigation of exceptions and anomalies", "case", nil},
+			{"12.10.5", "Monitoring and incident response activity", "audit", []string{"case.opened", "case.assigned", "case.updated", "case.sla_escalated", "case.closure_report_saved", "response.executed", "response.rolled_back"}},
+		},
+	},
+	"hipaa": {
+		edition: "HIPAA Security Rule · 45 CFR Part 164, Subpart C",
+		scope:   "Confirm which systems handle electronic protected health information. Restrict downloaded reports to authorized recipients. This report does not determine breach notification obligations.",
+		controls: []evidenceControl{
+			{"§164.308(a)(1)(ii)(D)", "System activity review samples", "event", nil},
+			{"§164.308(a)(6)(ii)", "Security incident handling and outcomes", "case", nil},
+			{"§164.312(b)", "Recorded system activity and evidence access", "audit", []string{"events.accepted", "events.searched", "evidence.read", "investigation.read", "investigation.graph_read", "case.opened", "case.updated", "case.evidence_export_released"}},
+		},
+	},
+	"nistcsf": {
+		edition: "NIST Cybersecurity Framework 2.0",
+		scope:   "These samples support selected Detect and Respond outcomes. They do not measure maturity or provide an organizational profile.",
+		controls: []evidenceControl{
+			{"DE.AE-02", "Adverse events identified for analysis", "event", nil},
+			{"RS.MA-02", "Incident triage and validation", "case", nil},
+			{"RS.AN-06", "Investigation actions and evidence handling", "audit", []string{"case.opened", "case.updated", "case.task_added", "case.task_completed", "case.closure_report_saved", "evidence.artifact_uploaded", "evidence.artifact_released", "evidence.artifact_integrity_failed", "case.evidence_export_released"}},
+		},
 	},
 }
 
@@ -74,7 +108,7 @@ const caseEvidenceQuery = `SELECT c.id::text,c.updated_at,a.title || ' · ' || c
 
 const auditEvidenceQuery = `SELECT evidence_id::text,created_at,action
 	FROM omnitrix.audit WHERE tenant=$1 AND created_at >= $2 AND created_at < $3
-	AND action=ANY($5::text[]) ORDER BY created_at DESC,evidence_id DESC LIMIT $4`
+	AND action=ANY($5::text[]) ORDER BY created_at DESC,audit.evidence_id DESC LIMIT $4`
 
 func evidenceHref(tenant, kind, id string) string {
 	return "/?" + url.Values{"tenant": {tenant}, "evidence": {kind}, "id": {id}}.Encode()
@@ -123,7 +157,7 @@ func (s server) complianceReport(w http.ResponseWriter, r *http.Request, p sessi
 	if !readJSON(w, r, 2048, &input) {
 		return
 	}
-	_, ok := complianceControls[input.Framework]
+	_, ok := evidenceFrameworks[input.Framework]
 	now := time.Now().UTC()
 	if input.Days != 0 {
 		if input.Days < 1 || input.Days > 90 || !input.From.IsZero() || !input.To.IsZero() {
@@ -137,7 +171,7 @@ func (s server) complianceReport(w http.ResponseWriter, r *http.Request, p sessi
 	}
 	if !ok || input.From.IsZero() || !input.From.Before(input.To) ||
 		input.To.Sub(input.From) > 90*24*time.Hour || input.To.After(now) {
-		problem(w, http.StatusBadRequest, "Choose SOC 2 or ISO 27001 and a past reporting window up to 90 days.")
+		problem(w, http.StatusBadRequest, "Choose a supported framework and a past reporting window up to 90 days.")
 		return
 	}
 	var report complianceReport
@@ -162,13 +196,17 @@ func (s server) complianceReport(w http.ResponseWriter, r *http.Request, p sessi
 }
 
 func buildComplianceReport(ctx context.Context, tx pgx.Tx, tenant, framework string, from, to, now time.Time) (complianceReport, error) {
-	report := complianceReport{Version: 1, Framework: framework, Tenant: tenant, From: from.UTC(), To: to.UTC(),
-		Generated: now.UTC(), Edition: "2017 Trust Services Criteria (2022 points of focus)",
-		Scope: "Selected operational evidence for auditor review. Case entries use the latest stored case state. This report makes no assessment of control effectiveness."}
-	if framework == "iso27001" {
-		report.Edition = "ISO/IEC 27001:2022 Annex A"
+	mapping, ok := evidenceFrameworks[framework]
+	if !ok {
+		return complianceReport{}, errors.New("unsupported evidence framework")
 	}
-	for _, control := range complianceControls[framework] {
+	report := complianceReport{Version: 1, Framework: framework, Tenant: tenant, From: from.UTC(), To: to.UTC(),
+		Generated: now.UTC(), Edition: mapping.edition,
+		Scope: "Selected operational evidence for auditor review. Case entries use the latest stored case state. This report makes no assessment of control effectiveness."}
+	if mapping.scope != "" {
+		report.Scope += " " + mapping.scope
+	}
+	for _, control := range mapping.controls {
 		section, err := readEvidenceSection(ctx, tx, report, control)
 		if err != nil {
 			return report, err

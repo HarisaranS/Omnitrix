@@ -152,3 +152,38 @@ Use Ctrl+K or Command+K to find permitted tools. The phone layout uses a scrolla
 ### Reading the trend graph
 
 When the layout includes both ingestion and detection, Security activity opens with a shared count axis for received events and generated alerts. Each point represents a UTC bucket. The lines connect discrete observations and do not estimate activity inside the interval. The last bucket may still be filling. Use Alert volume for the stacked severity distribution or Event volume for receipts alone. Expand changes the display size without changing the query. Select a point and choose Explore receipts to investigate events received during the selected interval. An alert can refer to evidence received earlier, so the two series need not peak together.
+
+## Entity investigation review · 26 December 2026
+
+The review compared documented workflows, without live access to vendor consoles. [Splunk Mission Control](https://help.splunk.com/en/splunk-enterprise-security-8/user-guide/8.6/mission-control/overview-of-mission-control-in-splunk-enterprise-security) describes findings entering an analyst queue. [Wazuh navigation](https://documentation.wazuh.com/current/user-manual/wazuh-dashboard/navigating-the-wazuh-dashboard.html) separates hunting, visualization and reporting. [Microsoft Defender](https://learn.microsoft.com/en-us/defender-xdr/investigate-attack-story) connects incident context to deeper investigation. [Elastic Security](https://www.elastic.co/docs/solutions/security/advanced-entity-analytics/view-analyze-risk-score-data) exposes entity risk alongside the evidence behind it.
+
+Omnitrix keeps the selected assessment and its alert and case links in view. The analyst can answer one question at a time.
+
+| View | Decision | Evidence |
+| --- | --- | --- |
+| Overview | Why did this hour stand out? | Hourly scoring reasons and activity counts |
+| Risk factors | Which signals justify priority? | Five capped contributions and linked records over 24 hours |
+| Baseline | Is this typical at this hour? | Prior 28 complete UTC days and activity by hour |
+| Evidence | Which events should I inspect? | Retained examples with timestamps and direct event links |
+
+The [scoring guide](deploy/UEBA.md) explains the difference between the hourly queue order and the entity score. Follow-up work includes analyst calibration, cross-source entity reconciliation, a history of score changes and testing keyboard focus through a complete investigation with operators.
+
+## Case flow and collector setup · 27 December 2026
+
+Use **Cases → Kanban** for a shift review. Each status has an independent server query and cursor. A plus sign marks a loaded count with another page available. Workload shortcuts apply to the active lanes. List view remains available for compact scanning and priority explanations. Select a case to bring up the investigation pane, expand it for graph work, then close to return to the card. Move work forward in **Response actions**. This keeps assignment history, revision checks, holds and closure evidence in the existing workflow. Dragging a card never changes a disposition.
+
+Use **Connectors** to distinguish receipt freshness from provider polling. With workspace setup access, open **Manage connectors**. Give each collector instance its own source name and secret reference, including multiple collectors for a single provider. Store each new token before registering another instance. Search the inventory by provider or source, review the first retained event and follow the alert link when available. Use **Operations** to examine lag or failed deliveries. Opening an inventory entry does not grant additional access.
+
+### Design references
+
+- [Microsoft Defender incident queue](https://learn.microsoft.com/en-us/microsoft-365/security/defender-endpoint/view-incidents-queue) and [Elastic cases](https://www.elastic.co/docs/explore-analyze/cases/manage-cases) informed the assignment and status filters.
+- [QRadar offense selection](https://www.ibm.com/docs/en/qradar-on-cloud?topic=investigations-selecting-offense-investigate) and [Splunk pinned fields](https://help.splunk.com/en/splunk-enterprise-security-8/administer/8.9/mission-control/pin-fields-for-findings-and-investigations-in-splunk-enterprise-security) informed the short priority, ownership and deadline summary.
+- [Wazuh connection states](https://documentation.wazuh.com/current/user-manual/agent/agent-management/agent-connection.html) informed the separation of delivery checks from provisioning.
+
+## Inspector layout review · 27 December 2026
+
+The alert queue offers priority and unlinked-case shortcuts. These use the existing server filters before pagination. The query sidebar in Events can be hidden without clearing its draft. Detection rule versions and the new rule editor share one inspector. The automation catalog remains beside a new playbook, and a manual run shows its selected case beside the response controls. The catalog and trigger endpoints load only in views that use them.
+
+Workspace administrators can use the team directory search or select a live source while managing connectors to filter the registration inventory. Source polling pauses during management. The registration form keeps its existing one-time token handling. These changes grant no additional permissions.
+
+The desktop inspector supports expansion and focus restoration. Narrow layouts show one pane at a time. Run the fixture suite with `OMNITRIX_TEST_REPEATED_SOURCES=1` to include repeated registration. The local read-only panel check uses `node web/test/localhost-workspaces.mjs` against the seeded localhost app. Select Chromium, Firefox or WebKit with `OMNITRIX_BROWSER` in lowercase. The admin checks in the fixture suite use disposable memberships.

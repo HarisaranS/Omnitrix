@@ -60,6 +60,7 @@ type collector struct {
 }
 
 type sourcePolicy struct {
+	Provider             string
 	Source               string
 	StaleMinutes         int
 	DefenderTenant       string
@@ -118,6 +119,7 @@ const (
 )
 
 type configuration struct {
+	AlertTargetSeconds   int             `json:"alert_target_seconds,omitempty"`
 	SAML                 []samlWorkspace `json:"saml,omitempty"`
 	SCIM                 []scimWorkspace `json:"scim,omitempty"`
 	scimWorkspaces       map[string]scimWorkspace
@@ -169,6 +171,9 @@ func parseConfig(data []byte) (configuration, error) {
 	var cfg configuration
 	if err := decodeStrict(bytes.NewReader(data), &cfg); err != nil {
 		return cfg, err
+	}
+	if cfg.AlertTargetSeconds < 0 || cfg.AlertTargetSeconds > 86400 {
+		return cfg, errors.New("alert_target_seconds must be between 1 and 86400, or zero for the default")
 	}
 	if len(cfg.Tenants) == 0 {
 		return cfg, errors.New("at least one tenant is required")

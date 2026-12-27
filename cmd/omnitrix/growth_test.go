@@ -152,6 +152,21 @@ func TestGrowthFlow(t *testing.T) {
 	s.config.sources[a] = append(many, original...)
 	var summary operationsStatus
 	call("GET", path+"/operations?overview=1", "admin", nil, 200, &summary)
+	var inventory operationsStatus
+	call("GET", path+"/connectors", "admin", nil, 200, &inventory)
+	if len(inventory.Sources) != sourcePageSize || inventory.Next != "agent-049" || inventory.Fleet.Total != 52 {
+		t.Fatal(inventory)
+	}
+	call("GET", path+"/connectors?after="+inventory.Next, "admin", nil, 200, &inventory)
+	if len(inventory.Sources) != 2 {
+		t.Fatal(inventory)
+	}
+	call("GET", path+"/connectors?q=IDENTITY&state=attention", "admin", nil, 200, &inventory)
+	if len(inventory.Sources) != 1 || inventory.Sources[0].Source != "identity" || inventory.Sources[0].MissingSince == nil {
+		t.Fatal(inventory)
+	}
+	call("GET", path+"/connectors?state=bogus", "admin", nil, 400, nil)
+	call("GET", "tenants/"+b+"/connectors", "admin", nil, 403, nil)
 	s.config.sources[a] = original
 	if summary.Fleet == nil || summary.Fleet.Total != sourcePageSize+2 || len(summary.Sources) != 5 || summary.Sources[0].Source != "identity" || summary.MissingSources != 1 {
 		t.Fatalf("connector overview lost an off-page problem: %+v", summary)
@@ -424,10 +439,11 @@ func TestGrowthFlow(t *testing.T) {
 	var report complianceReport
 	call("POST", reportPath, "reviewer", map[string]any{"framework": "soc2", "days": 30}, 403, nil)
 	call("POST", "tenants/"+b+"/compliance/reports", "admin", map[string]any{"framework": "soc2", "days": 30}, 403, nil)
+	call("POST", reportPath, "admin", map[string]any{"framework": "invalid", "days": 7}, 400, nil)
 	call("POST", reportPath, "admin", map[string]any{"framework": "soc2", "days": 91}, 400, nil)
-	for _, framework := range []string{"soc2", "iso27001"} {
+	for _, framework := range []string{"soc2", "iso27001", "pcidss", "hipaa", "nistcsf"} {
 		call("POST", reportPath, "admin", map[string]any{"framework": framework, "days": 30}, 200, &report)
-		if report.Framework != framework || report.Tenant != a || len(report.Sections) < 3 || len(report.Sections[0].Evidence) != 1 ||
+		if report.Framework != framework || report.Edition == "" || report.Tenant != a || len(report.Sections) < 3 || len(report.Sections[0].Evidence) != 1 ||
 			len(report.Sections[1].Evidence) != 1 || report.Sections[1].Evidence[0].ID != opened.ID || len(report.Sections[2].Evidence) == 0 {
 			t.Fatalf("unexpected compliance report: %+v", report)
 		}
@@ -441,6 +457,48 @@ func TestGrowthFlow(t *testing.T) {
 				}
 			}
 		}
+	}
+	logPath := path + "/compliance/audit"
+	call("GET", logPath, "reviewer", nil, 403, nil)
+	call("GET", "tenants/"+b+"/compliance/audit", "admin", nil, 403, nil)
+	for _, suffix := range []string{"?days=91", "?after=invalid", "?action=%00", "?actor=" + strings.Repeat("a", 257)} {
+		call("GET", logPath+suffix, "admin", nil, 400, nil)
+	}
+	var filtered page[complianceAuditRow]
+	call("GET", logPath+"?action=compliance.report_generated&actor=user:admin", "admin", nil, 200, &filtered)
+	if len(filtered.Items) != 5 {
+		t.Fatalf("expected five report audit rows, got %d", len(filtered.Items))
+	}
+	for _, row := range filtered.Items {
+		if row.Action != "compliance.report_generated" || row.Actor != "user:admin" {
+			t.Fatal("incorrect audit filter")
+		}
+	}
+	// Ties in timestamps must not repeat or omit rows across pages.
+	for _, workspace := range []string{a, b} {
+		if err := s.db.transaction(ctx, workspace, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO omnitrix.audit(tenant,created_at,actor,action,details)
+        SELECT $1, statement_timestamp(),$1,'fixture.audit','{"private":"hidden"}'::jsonb FROM generate_series(1,27)`, workspace)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var auditFirst, auditSecond page[complianceAuditRow]
+	call("GET", logPath+"?action=fixture.audit", "admin", nil, 200, &auditFirst)
+	if len(auditFirst.Items) != 25 || auditFirst.Next == "" {
+		t.Fatal("expected a full page and cursor")
+	}
+	call("GET", logPath+"?action=fixture.audit&after="+auditFirst.Next, "admin", nil, 200, &auditSecond)
+	if len(auditSecond.Items) != 2 || auditSecond.Next != "" {
+		t.Fatal("unexpected final audit page")
+	}
+	seenAudit := map[string]bool{}
+	for _, row := range append(auditFirst.Items, auditSecond.Items...) {
+		if row.Actor != a || seenAudit[row.ID] {
+			t.Fatal("foreign or duplicate audit row")
+		}
+		seenAudit[row.ID] = true
 	}
 	auditRef := report.Sections[2].Evidence[0]
 	auditPath := path + "/compliance/audit/" + auditRef.ID
@@ -571,7 +629,7 @@ func TestGrowthFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, framework := range []string{"soc2", "iso27001"} {
+	for _, framework := range []string{"soc2", "iso27001", "pcidss", "hipaa", "nistcsf"} {
 		var evidence complianceReport
 		call("POST", path+"/compliance/reports", "admin", map[string]any{"framework": framework, "days": 1}, 200, &evidence)
 		events := map[string]bool{}

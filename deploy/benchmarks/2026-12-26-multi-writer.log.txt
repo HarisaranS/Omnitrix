@@ -1,0 +1,48 @@
+Status FAIL 1
+=== RUN   TestPilotLoad
+load_test.go:346: running steady workload for 1m0s at 2026-12-26T16:26:21Z
+load_test.go:407: accepted 30000 events in 59.073309383s
+load_test.go:346: running burst workload for 1m59.9999988s at 2026-12-26T16:27:20Z
+load_test.go:397: restarting workers after 1,500 acknowledged events during outage
+load_test.go:405: burst throughput fell behind schedule: 2m6.536240671s
+load_test.go:407: accepted 180000 events in 2m6.53667158s
+load_test.go:430: batch p95 including serialization and retries 379.68692ms, 10500 duplicate receipts
+load_test.go:443: drain: 528 pending initial detection, 19473 pending behavior
+load_test.go:446: all queues drained after 7.883132262s
+load_test.go:494: steady: 30000 stored events, 3000 detections, p95 detection 0.578s
+load_test.go:494: burst: 180000 stored events, 18000 detections, p95 detection 0.503s
+load_test.go:509: case reconciliation: 97 saved, 0 incorrect
+load_test.go:521: alerts: 1300 samples, p95 21.305331ms
+load_test.go:521: case detail: 1300 samples, p95 15.770053ms
+load_test.go:521: event search: 1300 samples, p95 353.037761ms
+load_test.go:521: case workflow: 97 samples, p95 602.497618ms
+load_test.go:523: case workflow latency acceptance gate failed
+--- FAIL: TestPilotLoad (195.27s)
+FAIL
+Samples 39 latest 2026-12-26T16:29:35.420210+00:00
+host_cpu_pct             min=10.13 max=39.66 latest=25.93
+available_kib            min=3028668.00 max=3805920.00 latest=3384624.00
+swap_free_kib            min=97616.00 max=109156.00 latest=109156.00
+runner_rss_kib           min=31252.00 max=47688.00 latest=38520.00
+free_bytes               min=69827149824.00 max=73081430016.00 latest=69827149824.00
+database_bytes           min=14023703.00 max=1083227159.00 latest=1083227159.00
+pending_detection        min=0.00 max=1000.00 latest=0.00
+pending_behavior         min=0.00 max=19517.00 latest=0.00
+wal_bytes                min=9686598.00 max=2186829439.00 latest=2186829439.00
+requested_checkpoints    min=0.00 max=0.00 latest=0.00
+SET
+SET
+      source      | stored |  ids  | alerts | anchors | mismatches
+------------------+--------+-------+--------+---------+------------
+ entra            |  42000 | 42000 |   4200 |    4200 |          0
+ google-workspace |  42000 | 42000 |   4200 |    4200 |          0
+ linux-journald   |  42000 | 42000 |   4200 |    4200 |          0
+ okta             |  42000 | 42000 |   4200 |    4200 |          0
+ windows-security |  42000 | 42000 |   4200 |    4200 |          0
+(5 rows)
+
+metered_including_seed 210001
+events 210000 distinct 210000 unprocessed 0 unchecked 0 lookup_errors 0
+alerts 21000 distinct_anchors 21000 wrong_alerts 0
+confirmed_cases 97 wrong_revisions 0
+RECONCILED

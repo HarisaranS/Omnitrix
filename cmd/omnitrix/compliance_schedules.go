@@ -79,7 +79,7 @@ func (s server) saveComplianceSchedule(w http.ResponseWriter, r *http.Request, p
 	now := time.Now().UTC()
 	input.Name = strings.TrimSpace(input.Name)
 	if input.Name == "" || utf8.RuneCountInString(input.Name) > 100 || strings.ContainsFunc(input.Name, unicode.IsControl) ||
-		complianceControls[input.Framework] == nil || (input.Cadence != "daily" && input.Cadence != "weekly") ||
+		len(evidenceFrameworks[input.Framework].controls) == 0 || (input.Cadence != "daily" && input.Cadence != "weekly") ||
 		input.Days < 1 || input.Days > 90 || input.Next.After(now.AddDate(1, 0, 0)) ||
 		(!input.Next.IsZero() && input.Next.Before(now.Add(-time.Minute))) ||
 		(id == "" && input.Revision != 0) || (id != "" && input.Revision < 1) {

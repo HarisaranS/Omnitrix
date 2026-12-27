@@ -40,6 +40,14 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   assert.equal(inboxBefore.status, 200);
   assert.equal((await inboxBefore.json()).items.filter((entry) => entry.case_id === item.id).length, 0);
 
+  await page.goto(url + "/?" + new URLSearchParams({tenant,page:"cases"}));
+  await page.getByRole("button",{name:"Kanban",exact:true}).click();
+  const card=page.locator(".lane-card").filter({hasText:title}).first();
+  await card.click();
+  await page.getByRole("heading",{name:title,exact:true}).waitFor();
+  await page.locator(".detail-toolbar").getByText("Close",{exact:true}).click();
+  await card.waitFor();
+  await page.getByRole("button",{name:"List",exact:true}).click();
   await page.goto(caseURL);
   await page.getByRole("heading", { name: title, exact: true }).waitFor();
   const row = page.getByRole("region", { name: "Case queue", exact: true }).getByRole("listitem")
@@ -53,7 +61,7 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   await page.getByRole("button", { name: "Assign an owner", exact: true }).click();
   const select = page.getByLabel("Case assignee");
   await select.locator("option", { hasText: owner }).waitFor({ state: "attached" });
-  assert(!((await select.locator("option").allTextContents()).includes("foreign-only")));
+  assert.equal(await select.locator("option").filter({ hasText: /^foreign-only$/ }).count(), 0);
   await select.selectOption(owner);
   await page.getByRole("button", { name: "Save assignment", exact: true }).click();
   await page.getByText("Unassigned → " + owner, { exact: true }).waitFor();

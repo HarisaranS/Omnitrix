@@ -6,7 +6,7 @@ The root Compose bundle builds a non-root application image, provisions a privat
 
 ```sh
 python3 deploy/compose/init-local.py
-docker compose --env-file .omnitrix-local/compose.env up --build --wait
+deploy/compose/local.sh up --build --wait
 python3 deploy/compose/smoke.py
 ```
 
@@ -15,7 +15,7 @@ Install Python 3, Docker Compose, and Apache `htpasswd` first. The initializer k
 The database lives in a named volume. Ordinary shutdown preserves it.
 
 ```sh
-docker compose --env-file .omnitrix-local/compose.env down
+deploy/compose/local.sh down
 ```
 
 The migration job initializes an empty database and checks completed schemas on restart. Apply later migrations in sequence using the release documentation after backing up an existing database. Both small and managed deployments use the same application, tenant rules, and case workflows.
@@ -46,3 +46,36 @@ Install the Entra collector and AWS-backed audit exporter jobs using the pilot g
 OMNITRIX_MODE=server docker compose -f compose.production.yaml --profile workers up --build --wait --scale worker=2
 ```
 Validate live Entra consent, OIDC login, S3 version retention, failover behavior, and the intended workload before onboarding production data. [Pilot operations](PILOT.md) · [Worker sizing](GROWTH.md)
+
+## Deployment checks
+
+Run `omnitrix check` from the same image, working directory, account, secrets and network as the service. It runs configuration and rule parsing, PostgreSQL role, forced isolation, durability, writable primary and index checks. In API modes it also loads the console and configured identity and signing material, including OIDC discovery. It exits before activating or revoking keys, starting workers or binding a port. Unknown commands fail closed. Run it separately for each mode.
+
+```sh
+docker compose -f compose.production.yaml run --rm --no-deps app check
+docker compose -f compose.production.yaml --profile workers run --rm --no-deps worker check
+```
+
+The JSON result lists capabilities loaded by this process. A false flag is allowed for optional services. Verify each capability required for the deployment. A successful check cannot establish that sign-in, external archive delivery, backups, failover, signer activation or ingestion have succeeded. Perform the [pilot](PILOT.md), [recovery](RELEASE-RECOVERY.md) and [multi-host](MULTI-HOST.md) drills before accepting traffic.
+
+## Signed exports
+
+For a loopback demo initialized in the default directory, run the following from the repository root with OpenSSL installed. The initializer refuses existing signing directories. Use the wrapper on subsequent restarts to keep the overlay enabled.
+
+```sh
+python3 deploy/compose/init-evidence.py
+deploy/compose/local.sh run --rm --no-deps app check
+deploy/compose/local.sh up -d --no-deps app
+deploy/compose/local.sh exec -T app /usr/local/bin/omnitrix ready
+```
+
+The demo issuer is for testing only. Keep the private signing directory out of source control and restrict it to the operator. Distribute only the public keys over an authenticated independent channel. Back up key material securely before changing hosts. Losing a key can prevent signing or disrupt trust continuity.
+
+For managed deployments, provision distinct Ed25519 PKCS #8 evidence and trust keys through the approved key custody process. Set `OMNITRIX_EVIDENCE_ISSUER` to your issuer and `OMNITRIX_EVIDENCE_SIGNING_KEY_FILE` and `OMNITRIX_EVIDENCE_TRUST_SIGNING_KEY_FILE` to the absolute host paths of the protected files. The container UID must be able to read them. Apply the overlay to both application replicas on every invocation. The worker receives neither key.
+
+```sh
+docker compose -f compose.production.yaml -f compose.evidence.yaml config -q
+docker compose -f compose.production.yaml -f compose.evidence.yaml run --rm --no-deps app check
+```
+
+Confirm that both `evidence_signer_loaded` and `verifier_loaded` are true. Follow the existing audited rotation procedure for any subsequent key changes. Signed evidence does not replace [independent audit retention](PILOT.md#external-audit-retention).

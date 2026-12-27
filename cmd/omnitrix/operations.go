@@ -14,6 +14,7 @@ import (
 const sourcePageSize = 50
 
 type sourceHealth struct {
+	Provider       string     `json:"provider,omitempty"`
 	Source         string     `json:"source"`
 	Status         string     `json:"status"`
 	StaleMinutes   int        `json:"stale_after_minutes"`
@@ -47,8 +48,22 @@ type operationsStatus struct {
 }
 
 func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
+	s.readOperations(w, r, p, false)
+}
+
+func (s server) connections(w http.ResponseWriter, r *http.Request, p session) {
+	s.readOperations(w, r, p, true)
+}
+
+func (s server) readOperations(w http.ResponseWriter, r *http.Request, p session, connections bool) {
+	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	state := r.URL.Query().Get("state")
+	if connections && (len(query) > 160 || !slices.Contains([]string{"", "attention", "recent", "waiting", "stale", "retrying", "error"}, state)) {
+		problem(w, 400, "Invalid connector filter.")
+		return
+	}
 	after := r.URL.Query().Get("after")
-	overview := r.URL.Query().Get("overview") == "1"
+	overview := !connections && r.URL.Query().Get("overview") == "1"
 	if after != "" && (overview || !identifier.MatchString(after)) {
 		problem(w, http.StatusBadRequest, "Invalid source cursor.")
 		return
@@ -62,7 +77,8 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 		}
 		start := sort.Search(len(policies), func(i int) bool { return policies[i].Source > after })
 		end := min(start+sourcePageSize, len(policies))
-		if overview {
+		if overview || connections {
+			start = 0
 			end = len(policies)
 			result.Fleet = &fleetOverview{Total: end}
 		} else if end < len(policies) {
@@ -72,11 +88,15 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 		for _, policy := range policies[start:end] {
 			sources = append(sources, policy.Source)
 		}
-		err = tx.QueryRow(ctx, `SELECT transaction_timestamp(), count(*), min(received_at),
+		if connections {
+			err = tx.QueryRow(ctx, "SELECT transaction_timestamp()").Scan(&result.CheckedAt)
+		} else {
+			err = tx.QueryRow(ctx, `SELECT transaction_timestamp(), count(*), min(received_at),
 			(SELECT count(*) FROM omnitrix.source_watch WHERE tenant=$1 AND missing_since IS NOT NULL)
 			FROM (SELECT received_at FROM omnitrix.events WHERE tenant=$1 AND processed_at IS NULL
 				ORDER BY received_at,id LIMIT $2) AS pending`, p.Tenant, backlogLimit+1).
-			Scan(&result.CheckedAt, &result.Pending, &result.OldestPendingAt, &result.MissingSources)
+				Scan(&result.CheckedAt, &result.Pending, &result.OldestPendingAt, &result.MissingSources)
+		}
 		if err != nil {
 			return err
 		}
@@ -124,6 +144,31 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 					}
 				}
 			}
+			if connections {
+				item.Provider = policy.providerLabel()
+				if item.Source <= after || !strings.Contains(strings.ToLower(item.Source+" "+item.Provider), query) {
+					continue
+				}
+				switch state {
+				case "":
+				case "attention":
+					if healthRank(item) > 2 {
+						continue
+					}
+				case "retrying", "error":
+					if item.RunState == nil || *item.RunState != state {
+						continue
+					}
+				default:
+					if item.Status != state {
+						continue
+					}
+				}
+				if len(result.Sources) == sourcePageSize {
+					result.Next = result.Sources[sourcePageSize-1].Source
+					continue
+				}
+			}
 			result.Sources = append(result.Sources, item)
 		}
 		return rows.Err()
@@ -142,18 +187,23 @@ func (s server) operations(w http.ResponseWriter, r *http.Request, p session) {
 func (s server) sourcePolicies(ctx context.Context, tx pgx.Tx, tenant string) ([]sourcePolicy, error) {
 	policies := slices.Clone(s.config.sources[tenant])
 	if len(s.config.setupAdmins[tenant]) > 0 {
-		rows, err := tx.Query(ctx, `SELECT source,stale_minutes FROM omnitrix.setup_collectors
+		rows, err := tx.Query(ctx, `SELECT source,stale_minutes,provider FROM omnitrix.setup_collectors
 			WHERE tenant=$1 AND credential_digest IS NOT NULL AND provider<>'misp'`, tenant)
 		if err != nil {
 			return nil, err
 		}
+		known := make(map[string]bool, len(policies))
+		for _, policy := range policies {
+			known[policy.Source] = true
+		}
 		for rows.Next() {
 			var managed sourcePolicy
-			if err := rows.Scan(&managed.Source, &managed.StaleMinutes); err != nil {
+			if err := rows.Scan(&managed.Source, &managed.StaleMinutes, &managed.Provider); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			if !slices.ContainsFunc(policies, func(entry sourcePolicy) bool { return entry.Source == managed.Source }) {
+			if !known[managed.Source] {
+				known[managed.Source] = true
 				policies = append(policies, managed)
 			}
 		}
@@ -179,4 +229,46 @@ func healthRank(item sourceHealth) int {
 		return 3
 	}
 	return 4
+}
+
+// Return display names only. Provider bindings and credential references are private.
+func (p sourcePolicy) providerLabel() string {
+	switch {
+	case p.Provider == "entra":
+		return "Microsoft Entra"
+	case p.Provider == "cloudtrail":
+		return "AWS CloudTrail"
+	case p.Provider == "webhook":
+		return "Webhook"
+	case p.DefenderTenant != "" || p.Provider == "defender":
+		return "Microsoft Defender for Endpoint"
+	case p.M365Tenant != "":
+		return "Microsoft 365"
+	case p.WorkspaceCustomer != "":
+		return "Google Workspace"
+	case p.OktaOrg != "":
+		return "Okta"
+	case p.SentinelWorkspace != "":
+		return "Microsoft Sentinel"
+	case p.FalconCID != "":
+		return "CrowdStrike Falcon"
+	case p.SentinelOneAccount != "" || p.SentinelOneCloudSite != "":
+		return "SentinelOne"
+	case p.CortexXDRHost != "":
+		return "Cortex XDR"
+	case p.CortexXSOARHost != "":
+		return "Cortex XSOAR"
+	case p.VisionOneAccount != "" || p.VisionOneOATCustomer != "":
+		return "Trend Micro Vision One"
+	case p.QRadarAccount != "":
+		return "IBM QRadar"
+	case p.QRadarSOARAccount != "":
+		return "IBM QRadar SOAR"
+	case p.ServiceNowSIRAccount != "":
+		return "ServiceNow SIR"
+	case p.SplunkSOARAccount != "":
+		return "Splunk SOAR"
+	default:
+		return "API collector"
+	}
 }

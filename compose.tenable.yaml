@@ -1,0 +1,16 @@
+# Optional overlay for the single-host application in all mode.
+services:
+  app:
+    environment:
+      OMNITRIX_TENABLE_TENANT: "${OMNITRIX_TENABLE_TENANT:?Choose the destination workspace}"
+      OMNITRIX_TENABLE_INTERVAL_MINUTES: "${OMNITRIX_TENABLE_INTERVAL_MINUTES:-60}"
+      TENABLE_ACCESS_KEY_FILE: /run/secrets/tenable_access
+      TENABLE_SECRET_KEY_FILE: /run/secrets/tenable_secret
+    secrets:
+      - tenable_access
+      - tenable_secret
+secrets:
+  tenable_access:
+    file: "${TENABLE_ACCESS_KEY_FILE:?Set the access key file path}"
+  tenable_secret:
+    file: "${TENABLE_SECRET_KEY_FILE:?Set the secret key file path}"

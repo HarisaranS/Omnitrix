@@ -95,7 +95,7 @@ export async function testSetup({ page, reviewer, url, tenant, otherTenant, secr
   const managedSource = page.getByRole("listitem").filter({ hasText: "setup-webhook" });
   await managedSource.getByText(/Latest ingestion lag/).waitFor();
   await managedSource.getByRole("button", { name: "Health history for setup-webhook" }).click();
-  await managedSource.getByText("Omnitrix intake unavailable", { exact: true }).waitFor();
+  await page.getByRole("region", { name: "Source health history" }).getByText("Omnitrix intake unavailable", { exact: true }).waitFor();
   const history = await request("tenants/" + tenant + "/operations/health-history?source=setup-webhook");
   assert.deepEqual((await history.json()).items.map((item) => item.state), ["healthy", "retrying"]);
 

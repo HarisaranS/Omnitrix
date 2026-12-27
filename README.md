@@ -10,7 +10,7 @@ With Docker Compose, Python 3 and Apache `htpasswd` installed:
 
 ```sh
 python3 deploy/compose/init-local.py
-docker compose --env-file .omnitrix-local/compose.env up --build --wait
+deploy/compose/local.sh up --build --wait
 python3 deploy/compose/smoke.py
 ```
 
@@ -32,7 +32,7 @@ CREATE ROLE omnitrix_archive LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
 ```sh
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f db/001_initial.sql -f db/002_audit_archive.sql -f db/003_event_search.sql \
-  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql -f db/021_endpoint_timeline.sql -f db/022_tenant_data_policy.sql -f db/023_event_archive.sql -f db/024_asset_inventory.sql -f db/025_alert_triage_groups.sql -f db/026_threat_intelligence.sql -f db/027_misp_sync.sql -f db/028_signin_sequence.sql -f db/029_managed_sequences.sql -f db/030_workspace_aliases.sql -f db/031_alias_suggestion_decisions.sql -f db/032_reopen_alias_suggestions.sql -f db/033_rollback_alias_approvals.sql -f db/034_case_tasks.sql -f db/035_case_closure_reports.sql -f db/036_case_artifacts.sql -f db/037_evidence_signing_rotation.sql -f db/038_evidence_signing_revocation.sql -f db/039_trust_signing_rotation.sql -f db/040_trust_signing_revocation.sql -f db/041_dashboard_layouts.sql -f db/042_dashboard_presets.sql -f db/043_scim_users.sql -f db/044_authored_playbooks.sql -f db/045_multistep_playbooks.sql -f db/046_compliance_schedules.sql -f db/047_saved_hunts.sql -f db/048_response_triggers.sql
+  -f db/004_response_playbooks.sql -f db/005_copilot.sql -f db/006_compliance.sql -f db/007_identity_failover.sql -f db/008_collector_health.sql -f db/009_entity_timeline.sql -f db/010_detection_management.sql -f db/011_detection_suppression.sql -f db/012_case_coordination.sql -f db/013_case_integrations.sql -f db/014_tenant_setup.sql -f db/015_ingestion_reliability.sql -f db/016_case_activity.sql -f db/017_case_activity_audit_index.sql -f db/018_jira_sync.sql -f db/019_defender_connector.sql -f db/020_defender_evidence_indexes.sql -f db/021_endpoint_timeline.sql -f db/022_tenant_data_policy.sql -f db/023_event_archive.sql -f db/024_asset_inventory.sql -f db/025_alert_triage_groups.sql -f db/026_threat_intelligence.sql -f db/027_misp_sync.sql -f db/028_signin_sequence.sql -f db/029_managed_sequences.sql -f db/030_workspace_aliases.sql -f db/031_alias_suggestion_decisions.sql -f db/032_reopen_alias_suggestions.sql -f db/033_rollback_alias_approvals.sql -f db/034_case_tasks.sql -f db/035_case_closure_reports.sql -f db/036_case_artifacts.sql -f db/037_evidence_signing_rotation.sql -f db/038_evidence_signing_revocation.sql -f db/039_trust_signing_rotation.sql -f db/040_trust_signing_revocation.sql -f db/041_dashboard_layouts.sql -f db/042_dashboard_presets.sql -f db/043_scim_users.sql -f db/044_authored_playbooks.sql -f db/045_multistep_playbooks.sql -f db/046_compliance_schedules.sql -f db/047_saved_hunts.sql -f db/048_response_triggers.sql -f db/049_compliance_frameworks.sql -f db/050_audit_log.sql -f db/051_audit_action.sql -f db/052_behavior.sql -f db/053_event_lookups.sql -f db/054_consolidate_event_indexes.sql
 npm --prefix web ci
 npm --prefix web run build
 go build -trimpath -o omnitrix ./cmd/omnitrix
@@ -113,7 +113,7 @@ The **Rules** workspace manages tenant-owned draft versions, historical dry runs
 
 The **Entity timeline** in alerts and cases shows evidence across configured Defender devices, Entra identities, and CloudTrail principals. [Configure investigation aliases](deploy/INVESTIGATION.md)
 
-The **Compliance** tab generates scoped SOC 2 and ISO 27001 evidence reports and downloads them as HTML. The API also supplies JSON. [Deployment and report scope](deploy/COMPLIANCE.md)
+The **Compliance** tab generates scoped SOC 2, ISO 27001, PCI DSS, HIPAA and NIST CSF evidence reports and downloads them as HTML. The API also supplies JSON. [Deployment and report scope](deploy/COMPLIANCE.md)
 
 ## Release status
 
@@ -157,8 +157,31 @@ The bundled catalog contains the Enterprise matrix tactic order, technique IDs a
 
 ### Asset inventory
 
-Apply [migration 024](db/024_asset_inventory.sql) before upgrading. Workspace administrators can register and update assets with a hostname, optional IPv4 or IPv6 address, owner team or person, and criticality. Direct workspace members can view inventory.
+Open **Assets → Discover devices** to inspect the persistent endpoint inventory. Use **Refresh devices** to fetch changes since opening the page. Users need asset and event read permission. A workspace administrator can review a device, assign its hostname, owner, optional IP address and criticality, and save. Registration binds the inventory ID to the asset, links the reviewed event if still retained and writes audit records in one transaction. A stale review must be refreshed.
 
-In **Assets**, open an asset and paste the **Event ID** from event details. Omnitrix follows the linked event to its alerts and cases in the same workspace. Links can be removed without deleting evidence, and event retention clears links to removed events. Asset edits and link changes are audited. Assets and their evidence links are curated by administrators.
+Open the managed asset’s **Device profile** for the source, provider tenant, device ID, inventory UUID, platform, observed hostname, first and last seen times and event count. An observed rename updates the device profile. The administrator's asset label, owner and criticality remain intact. **Edit asset** changes these fields with revision checks. **Related evidence** supports explicit links to events, alerts and cases. The profile’s latest-event link updates independently of these curated links.
+
+Discovery runs on insert for normalized `endpoint.devices` entries except onboarding tests. Provider device IDs are scoped to workspace, connector source and provider tenant. A missing ID produces a provisional case-insensitive hostname record. Renames of provisional records, a newly available ID or a different source may produce separate records. Verify identifiers before registration. Replay of a retained event and repeated devices within one event do not inflate counts. Event time determines the latest observation, with receipt time and event UUID breaking ties. Expiration removes hot evidence links and per-event bookkeeping. Inventory metadata and aggregate counts persist beyond the event retention period.
+
+**Upgrade** — Back up PostgreSQL and apply [migration 055](db/055_device_inventory.sql) after 054 with a maintenance role using `psql -X -v ON_ERROR_STOP=1 -f db/055_device_inventory.sql` outside a wrapping transaction. The trigger covers new arrivals while the migration backfills retained endpoint events in batches. Rerunning the file resumes safely. Prior discovery registrations are associated only where the audited hostname, linked event and provider evidence identify an unambiguous device. Manual assets and expired historical evidence require separate review. The migration adds tables and a trigger, so an application rollback can leave the inventory intact.
 
 [Native MISP threat intelligence](deploy/MISP.md) synchronizes curated indicators and exposes feed health in the console.
+
+## Vulnerability management
+
+Back up the database and apply [migration 056](db/056_vulnerabilities.sql) after migration 055, then [057](db/057_tenable.sql) and [058](db/058_tenable_schedule.sql) before deploying the updated console and API. Open **Investigate → Vulnerabilities**. Asset readers can review findings and history. Users with both asset read and case coordination permissions can record and update findings.
+
+1. Register a managed host in Assets. Choose **Add finding**, select the asset and enter a vulnerability or scanner reference, affected component, title, CVSS base score, known exploitation flag and supporting evidence. Check the proposed owner and set a UTC due date. The owner is a person or team label copied from the asset at creation and can be reassigned independently.
+2. Review active findings in descending priority, breaking ties by earliest due date and ID. The score adds rounded CVSS × 6, 20 points for reported exploitation and 5/10/15/20 points for low/medium/high/critical asset importance. Asset importance is read live. The weights are local triage defaults. Urgent means active with a score of at least 80. Overdue means the UTC due date has passed and the record is still active.
+3. Use **Update remediation** to move from Open to In progress to Awaiting verification. Record a note on every change. A failed check returns to In progress. A successful check moves to Verified. Use the Verified filter to reopen a regression. Verification is an analyst attestation. Attach the rescan reference in the note. The application does not execute a scan or install patches.
+4. Search by component, reference, title, hostname or owner. Filters and totals cover the full matching queue before pagination. A reference and component pair is unique per asset, ignoring case. The detail page links to the asset and preserves the change history. A stale update returns HTTP 409.
+
+The workspace API exposes GET and POST on `/api/v1/tenants/{tenant}/findings` and GET and PATCH on an individual finding. List parameters are `state`, `q` and `after`. PATCH requires the current revision, next state, owner, due date and note. Writes and audit entries commit together. Do not include credentials in notes.
+
+## Behavior analytics
+
+[User and device behavior](deploy/UEBA.md) describes the hourly risk queue, baseline requirements, scoring model, evidence links and deployment steps.
+
+See [deployment checks and signed exports](deploy/DEPLOYMENT.md#deployment-checks) and [pipeline performance](deploy/INGESTION-RELIABILITY.md#pipeline-performance) for release validation and historical latency measurements.
+
+For scanner-backed findings, follow the [Tenable Vulnerability Management setup](deploy/TENABLE.md). The connector handles verification and recurrence from subsequent exports.

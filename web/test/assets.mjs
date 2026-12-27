@@ -96,5 +96,54 @@ export async function testAssets({ page, secret, url, tenant, otherTenant }) {
   const retained = await findEvent(tenant, "related-browser-event");
   assert.equal((await call(tenant, path + "/events/" + retained, owner, "PUT")).status, 200);
   await page.getByLabel("Workspace", { exact: true }).selectOption(tenant);
+  const button = name => page.getByRole("button",{name,exact:true});
+  await button("Vulnerabilities").click();
+  await button("Add finding").click();
+  await page.getByLabel("Affected asset").selectOption(asset.id);
+  assert.equal(await page.getByLabel("Remediation owner").inputValue(),"Endpoint Operations");
+  await page.getByLabel("Finding title").fill("Outdated package");
+  await page.getByLabel("Reference",{exact:true}).fill("TEST-42");
+  await page.getByLabel("Affected component").fill("Agent");
+  await page.getByLabel("CVSS score").fill("9.5");
+  await page.getByLabel("Known exploitation").check();
+  await page.getByLabel("Due date (UTC)").fill("2025-01-01");
+  await page.getByLabel("Evidence and recommended fix").fill("Inventory report recommends an update");
+  await button("Save finding").click();
+  await page.getByText("Risk 97/100",{exact:true}).waitFor();
+  const result=await call(tenant,"/findings?state=overdue");
+  assert.equal(result.status,200);
+  const [finding]=(await result.json()).items;
+  const findingPath="/findings/"+finding.id;
+  assert.equal((await call(otherTenant,findingPath,"foreign-only")).status,404);
+  assert.equal((await call(tenant,findingPath,"browser-viewer","PATCH",{})).status,403);
+  const proposal={owner:"IT",note:"Fix",due:"2026-01-01",revision:1,state:"verified"};
+  assert.equal((await call(tenant,findingPath,owner,"PATCH",proposal)).status,400);
+  for (const state of ["working","review","verified","open"]) {
+    await button(state==="open"?"Reopen finding":"Update remediation").click();
+    await page.getByLabel("Remediation status").selectOption(state);
+    await page.getByLabel("Remediation owner").fill("IT");
+    await page.getByLabel("Progress or verification evidence").fill("Evidence for "+state);
+    await button("Save update").click();
+    await page.getByText("Evidence for "+state,{exact:true}).waitFor();
+  }
+  assert.equal((await call(tenant,findingPath,owner,"PATCH",proposal)).status,409);
+  assert.equal((await (await call(tenant,findingPath)).json()).history.length,5);
+  await button("← Findings queue").click();
+  await page.getByLabel("Queue filter").selectOption("overdue");
+  const row=page.locator(".finding-row").filter({hasText:"TEST-42"});
+  await row.click();
+  const pane=page.getByRole("region",{name:"Vulnerability workspace"});
+  await pane.getByRole("region",{name:"Remediation history"}).waitFor();
+  if(await pane.getByRole("button",{name:"Expand details"}).isVisible()){
+    await button("Expand details").click();
+    assert.equal(await row.isVisible(),false);
+    await button("Show list").click();
+  }
+  await pane.press("Escape");
+  await page.waitForFunction(()=>document.activeElement?.matches(".finding-row"));
+  await row.click();
+  await button("View asset · finance-workstation").click();
+  await detail.getByText("Endpoint Operations",{exact:true}).waitFor();
+  console.log("Vulnerability remediation passed including ownership, verification, reopening and isolation");
   console.log("Asset inventory passed: create, edit, stale revision, event/alert/case drill-down, duplicate linking, unlink, and workspace isolation");
 }

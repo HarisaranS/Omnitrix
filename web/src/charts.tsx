@@ -59,3 +59,148 @@ export function Distribution({label,items}: {label:string; items:{name:string; c
     <ul>{items.map(item=><li key={item.name}><i style={{background:item.color}}/>{item.name} <b>{item.count.toLocaleString()}</b></li>)}</ul>
   </figure>;
 }
+
+// Horizontal tangents at bucket centers keep each segment within its two values.
+export function trendPath(values: number[], peak: number) {
+  const width = 1000 / values.length;
+  const y = (i: number) => 100 - (values[i] ?? 0) / peak * 100;
+  return values.map((_, i) => {
+    const x = i * width;
+    const end = (i + .5) * width + " " + y(i);
+    return i ? "C" + x + " " + y(i - 1) + " " + x + " " + y(i) + " " + end : "M" + end;
+  }).join(" ");
+}
+
+type Metric = {name:string; count:number; color:string};
+
+// Each lane uses the same denominator, including on partial result pages.
+export function Comparison({label,items}: {label:string;items:Metric[]}) {
+  const total=items.reduce((sum,item)=>sum+item.count,0);
+  if(!total) return null;
+  return <figure className="metric-lanes" aria-label={label}>
+    {items.map(({name,count,color})=><div key={name}>
+      <span>{name}</span><b>{count.toLocaleString()}</b>
+      <i aria-hidden="true"><i style={{width:100*count/total+"%",background:color}}/></i>
+    </div>)}
+  </figure>;
+}
+
+export function EvidenceGauge({covered,total}:{covered:number;total:number}) {
+  const ratio=total ? covered/total : 0;
+  return <figure className="evidence-gauge">
+    <svg viewBox="0 0 120 70" aria-hidden="true">
+      <path d="M10 60 A50 50 0 0 1 110 60" fill="none" stroke="var(--line)" strokeWidth="10"/>
+      <path d="M10 60 A50 50 0 0 1 110 60" fill="none" stroke="var(--series-events)" strokeWidth="10"
+        pathLength="100" strokeDasharray={ratio*100+" 100"}/>
+      <text x="60" y="57" textAnchor="middle" fill="var(--text)" fontSize="19" fontWeight="600">
+        {total ? Math.floor(ratio*100)+"%" : "—"}
+      </text>
+    </svg>
+    <figcaption><strong>Evidence availability by control</strong>
+      <span>With evidence <b>{covered}</b> · No records <b>{total-covered}</b></span>
+    </figcaption>
+  </figure>;
+}
+
+// Segments use the actual source counts. Poll failures can overlap freshness
+// categories, so they stay outside this partition.
+export function Freshness({recent,stale,waiting,label}:{
+  recent:number; stale:number; waiting:number; label:string;
+}) {
+  const total=recent+stale+waiting;
+  const groups=[
+    {name:"Recent",value:recent,start:0,color:"var(--healthy)"},
+    {name:"Stale",value:stale,start:recent,color:"var(--sev-high)"},
+    {name:"Waiting",value:waiting,start:recent+stale,color:"var(--muted)"}
+  ];
+  return <figure className="freshness">
+    <figcaption>{label}</figcaption>
+    <svg viewBox="0 0 104 104" aria-hidden="true">
+      <circle cx="52" cy="52" r="44" fill="none" stroke="var(--line)" strokeWidth="9"/>
+      {groups.map(g=>g.value>0 && <circle key={g.name} cx="52" cy="52" r="44" fill="none"
+        stroke={g.color} strokeWidth="9" pathLength="100" transform="rotate(-90 52 52)"
+        strokeDasharray={100*g.value/total+" 100"} strokeDashoffset={-100*g.start/total}/>)}
+      <text x="52" y="53" fontWeight="650" fontSize={total>9999?14:22} fill="var(--text)" textAnchor="middle">{total.toLocaleString()}</text>
+      <text x="52" y="68" fontSize="10" fill="var(--muted)" textAnchor="middle">Sources</text>
+    </svg>
+    <div>{groups.map(g=><span key={g.name}><i style={{background:g.color}}/>{g.name}<b>{g.value}</b></span>)}</div>
+  </figure>;
+}
+
+export function ReceiptAge({checked,received,limit}:{checked:string;received:string;limit:number}) {
+  const minutes=Math.max(0,(Date.parse(checked)-Date.parse(received))/60000);
+  if (!Number.isFinite(minutes) || limit<=0) return null;
+  const age=minutes<1?"<1 min":minutes<60?Math.floor(minutes)+" min":(minutes/60).toFixed(1)+" h";
+  return <figure className="receipt-age">
+    <figcaption>Last receipt <b>{age} ago</b></figcaption>
+    <div aria-hidden="true"><i style={{width:Math.min(100,minutes/limit*100)+"%",
+      background:minutes>=limit?"var(--sev-high)":"var(--healthy)"}}/></div>
+    <small>Stale after {limit} min</small>
+  </figure>;
+}
+
+// A compact activity histogram. Equal timestamps share one bin.
+export function ActivityBins({events,linked,select}:{
+  events:{key:string;event_time?:number}[]; linked:Set<string>; select:(key:string)=>void;
+}) {
+  const dated=events.flatMap(e=>e.event_time==null?[]:[{time:e.event_time,key:e.key}]);
+  if(dated.length<2) return null;
+  const start=dated[0]!.time, end=dated[dated.length-1]!.time;
+  const bins=Array.from({length:start===end?1:16},()=>({keys:[] as string[],direct:0}));
+  for(const event of dated){
+    const bin=bins[Math.min(bins.length-1,Math.floor((event.time-start)*bins.length/Math.max(1,end-start)))]!;
+    bin.keys.push(event.key);
+    if(linked.has(event.key))bin.direct++;
+  }
+  const peak=Math.max(...bins.map(b=>b.keys.length));
+  const clock=(time:number)=>new Date(time).toISOString().slice(11,19);
+  return <figure className="activity-bins">
+    <figcaption><span>Linked</span><span>Related</span><small>Peak {peak} · UTC</small></figcaption>
+    <div>{bins.map(({keys,direct},i)=>{
+      const label=clock(start+(end-start)*i/bins.length)+" UTC · "+direct+" linked, "+(keys.length-direct)+" related";
+      return <button key={i} type="button" title={label} disabled={!keys.length}
+        aria-label={label+" · Inspect first event"} onClick={()=>select(keys[0]!)}>
+        <i style={{height:100*(keys.length-direct)/peak+"%"}}/><i style={{height:100*direct/peak+"%"}}/>
+      </button>;
+    })}</div>
+    <footer>{clock(start)}<span>{clock(end)}</span></footer>
+  </figure>;
+}
+
+export function UsageCard({name,used,limit}:{name:string;used:number;limit:number}) {
+  return <div className="usage-card">
+    <span>{name}</span><b>{used.toLocaleString()}</b>
+    {limit>0 ? <>
+      <progress value={Math.min(used,limit)} max={limit} aria-label={name}/>
+      <small>{(100*used/limit).toLocaleString(undefined,{maximumFractionDigits:1})}% of {limit.toLocaleString()}</small>
+    </> : <small>No daily limit</small>}
+  </div>;
+}
+
+// Keep lag and detection delay on independent axes. Dropouts are blank,
+// and a negative ingestion lag remains visible below the zero line.
+export function DelayPlots({buckets}:{buckets:{
+  starts_at:string; ingestion_lag_seconds?:number; detection_delay_seconds?:number;
+}[]}) {
+  return <div className="delay-plots">
+    {(["ingestion_lag_seconds","detection_delay_seconds"] as const).map(field=>{
+      const samples=buckets.flatMap(b=>b[field]===undefined?[]:[b[field]]);
+      const low=Math.min(0,...samples), high=Math.max(0,...samples);
+      const scale=(n:number)=>8+84*(n-low)/(high-low||1);
+      const format=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:2})+" s";
+      return <figure key={field}>
+        <figcaption>{field==="ingestion_lag_seconds"?"Mean ingestion lag":"Mean detection delay"}</figcaption>
+        {samples.length ? <>
+          <div aria-hidden="true">
+            <i style={{bottom:scale(0)+"%"}}/>
+            {buckets.map(b=><span key={b.starts_at}>
+              {b[field]!==undefined && <b title={b.starts_at+" · "+format(b[field])}
+                style={{bottom:scale(b[field])+"%"}}/>}
+            </span>)}
+          </div>
+          <small>Min {format(Math.min(...samples))} · Max {format(Math.max(...samples))} · {samples.length} of {buckets.length} buckets</small>
+        </> : <small>No measurements in this period</small>}
+      </figure>;
+    })}
+  </div>;
+}

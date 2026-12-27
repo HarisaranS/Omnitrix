@@ -5,10 +5,8 @@ const signinSequenceRuleID = "76423408-1fdb-4e83-91d5-b6ea5c107ba3"
 // New successes and the first success after each newly processed failure are
 // both evaluated, so a failure delivered late can complete the sequence.
 const signinSequenceSQL = `WITH signins AS NOT MATERIALIZED (
-	SELECT id,source,normalized->>'actor' AS actor,normalized->>'status_id' AS status,
-		(normalized->>'time')::bigint AS at
-	FROM omnitrix.events WHERE tenant=$1 AND normalized->>'class_uid'='3002'
-		AND normalized->>'activity_id'='1' AND coalesce(normalized->>'actor','')<>''
+	SELECT id,source,entity_actor AS actor,signin_outcome AS status,event_ms AS at
+ FROM omnitrix.events WHERE tenant=$1 AND signin_outcome IS NOT NULL AND entity_actor<>''
 ), changed AS MATERIALIZED (
 	SELECT * FROM signins WHERE id=ANY($2::uuid[])
 ), triggers AS (

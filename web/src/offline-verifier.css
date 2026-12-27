@@ -86,7 +86,7 @@
   box-shadow: var(--shadow-inset);
 }
 :root[data-theme="light"] .offline-file input[type="file"]::file-selector-button {
-  background: linear-gradient(180deg, #fff, oklch(0.96 0.01 299));
+  background: var(--surface-2);
   border-color: var(--line);
   color: var(--text-soft);
   box-shadow: var(--shadow-tile);
@@ -112,4 +112,15 @@
 .offline-result h2 {
   font-size: 1.2rem;
   margin: 0;
+}
+
+html:root[data-theme=light] .offline-form fieldset {background:var(--inset)}
+html:root[data-theme=light] .offline-verifier .offline-actions button.primary {
+  border-radius:999px;
+  padding-inline:1.25rem;
+  border-color:var(--accent);
+  box-shadow:none;
+}
+html:root[data-theme=light] .offline-verifier .offline-actions button.primary:hover:not(:disabled) {
+  background:var(--accent-strong);
 }

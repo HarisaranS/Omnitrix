@@ -9,7 +9,7 @@ async function loadRuntime() {
     });
   }
   importScripts("/offline-verifier/generated/wasm_exec.js");
-  const response = await fetch("/offline-verifier/generated/verify.wasm", { credentials: "omit" });
+  const response = await fetch("/offline-verifier/generated/verify.wasm", { credentials: "same-origin", mode: "same-origin", redirect: "error" });
   if (!response.ok) throw new Error("Verifier runtime is unavailable.");
   return response.arrayBuffer();
 }

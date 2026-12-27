@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -301,4 +302,146 @@ func TestWorkspaceDataPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(req("GET", "tenants/"+a+"/events/"+entryA.ID, "alice", "", ""), 503)
+}
+
+// Independent collectors may use identical provider IDs. Concurrent retries
+// must match only their own source and must never increment the meter twice.
+func TestConcurrentCollectorAccounting(t *testing.T) {
+	dsn := os.Getenv("OMNITRIX_TEST_DATABASE")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	db := store{pool}
+	tenant := fmt.Sprintf("parallel-%d", time.Now().UnixNano())
+	const sources = 5
+	const copies = 4
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	for i := range sources {
+		for j := range copies {
+			group.Go(func() {
+				source := fmt.Sprintf("fixture-%d", i)
+				rows := make([]json.RawMessage, 20)
+				for k := range rows {
+					id := k
+					if j%2 != 0 {
+						id = len(rows) - k - 1
+					}
+					rows[k] = json.RawMessage(fmt.Sprintf(`{"id":"shared-%d","event":{"schema_version":"1.3.0","time":1760000000000,"class_uid":3002,"activity_id":1,"status_id":1,"actor":%q}}`, id, source))
+				}
+				<-start
+				results, e := db.ingest(ctx, collector{Source: source, Tenant: tenant}, rows)
+				if e != nil || len(results) != len(rows) {
+					t.Errorf("%s intake: %v, results %d", source, e, len(results))
+					return
+				}
+				for _, r := range results {
+					if r.Status != "accepted" && r.Status != "duplicate" {
+						t.Errorf("%s unexpected result %s", source, r.Status)
+					}
+				}
+			})
+		}
+	}
+	close(start)
+	group.Wait()
+	err = db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+		var count, matched, metered int
+		err := tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE entity_actor=source),
+ (SELECT sum(accepted_events) FROM omnitrix.tenant_ingestion_daily WHERE tenant=$1)
+ FROM omnitrix.events WHERE tenant=$1`, tenant).Scan(&count, &matched, &metered)
+		if err == nil && (count != sources*20 || matched != count || metered != count) {
+			return fmt.Errorf("stored %d matched %d metered %d", count, matched, metered)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Release the competing transaction only after PostgreSQL has rejected the
+// first accounting lock. This exercises a real rollback without a timing race.
+type intakeLockTrace struct {
+	onTimeout func()
+}
+
+func (t *intakeLockTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+func (t *intakeLockTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, d pgx.TraceQueryEndData) {
+	var pg *pgconn.PgError
+	if errors.As(d.Err, &pg) && pg.Code == "55P03" {
+		t.onTimeout()
+	}
+}
+
+func TestIntakeAccountingLockRecovery(t *testing.T) {
+	dsn := os.Getenv("OMNITRIX_TEST_DATABASE")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tenant := fmt.Sprintf("retry-%d", time.Now().UnixNano())
+	blocker, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close(ctx)
+	tx, err := blocker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err = lockAccounting(ctx, tx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["lock_timeout"] = "100ms"
+	attempts := 0
+	cfg.ConnConfig.Tracer = &intakeLockTrace{func() {
+		attempts++
+		if err := tx.Rollback(ctx); err != nil {
+			t.Error(err)
+		}
+	}}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	db := store{pool}
+	input := []json.RawMessage{json.RawMessage(`{"id":"once","event":{"schema_version":"1.3.0","time":1760000000000,"class_uid":3002,"activity_id":1,"status_id":1}}`)}
+	for _, want := range []string{"accepted", "duplicate"} {
+		result, err := db.ingest(ctx, collector{Tenant: tenant, Source: "fixture"}, input)
+		if err != nil || len(result) != 1 || result[0].Status != want {
+			t.Fatalf("want %s got %v %v", want, result, err)
+		}
+	}
+	if attempts != 1 {
+		t.Fatalf("expected one timeout, got %d", attempts)
+	}
+	err = db.transaction(ctx, tenant, func(tx pgx.Tx) error {
+		var events, meter, audits int
+		err := tx.QueryRow(ctx, `SELECT count(*),(SELECT sum(accepted_events) FROM omnitrix.tenant_ingestion_daily WHERE tenant=$1),
+ (SELECT count(*) FROM omnitrix.audit WHERE tenant=$1 AND action='events.accepted') FROM omnitrix.events WHERE tenant=$1`, tenant).Scan(&events, &meter, &audits)
+		if err == nil && (events != 1 || meter != 1 || audits != 1) {
+			return fmt.Errorf("events=%d meter=%d audit=%d", events, meter, audits)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

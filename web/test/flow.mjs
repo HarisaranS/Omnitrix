@@ -1,3 +1,5 @@
+import { testPipeline } from "./performance.mjs";
+import { testBehavior } from "./behavior.mjs";
 import { testHunts } from "./hunts.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -13,6 +15,7 @@ import { testMISP } from "./misp.mjs";
 import { testSigninSequence } from "./signin-sequence.mjs";
 import { testComplianceSchedules } from "./compliance-schedules.mjs";
 import { testSAMLSignInConsole } from "./saml-signin.mjs";
+import { testInternalViews } from "./internal-views.mjs";
 import { testConsolePages } from "./console-pages.mjs";
 import { createWorkspaceAliasFixtures, verifyWorkspaceAliasEdits } from "./workspace-aliases.mjs";
 import { testSequenceAliases } from "./sequence-aliases.mjs";
@@ -250,6 +253,15 @@ try {
   browser = await launch();
   await testSAMLSignInConsole(browser, url, tenant);
   await testConsolePages({ browser, origin: url, tenant, secret });
+  const adminPage=await browser.newPage({extraHTTPHeaders:{"X-Omnitrix-Subject":"browser-analyst","X-Omnitrix-Proxy-Secret":secret}});
+  await adminPage.goto(url);
+  await (await import("./admin-panels.mjs")).testAdminPanels(adminPage);
+  await adminPage.goto(url);
+  await (await import("./clear-layout.mjs")).testClearLayout(adminPage);
+  await adminPage.close();
+  // Release the responsive sweep and its screenshots before the multi-user flow.
+  await browser.close();
+  browser = await launch();
   // In a deployed environment these headers are injected by the authenticated gateway.
   const analystOptions = {
     extraHTTPHeaders: { "X-Omnitrix-Subject": "browser-analyst", "X-Omnitrix-Proxy-Secret": secret },
@@ -263,8 +275,12 @@ try {
   await page.goto(url);
   await page.getByRole("heading",{name:"Command center",exact:true}).waitFor();
   const chart = page.getByRole("region",{name:"Security activity"});
-  await chart.locator("polyline").first().waitFor({state:"attached"});
-  assert.equal(await chart.locator("polyline").count(),2);
+  await chart.locator("path[data-trend]").first().waitFor({state:"attached"});
+  assert.equal(await chart.locator("path[data-trend]").count(),2);
+  for (const line of await chart.locator("path[data-trend]").all()) {
+    const d = await line.getAttribute("d");
+    assert.match(d, /^M[0-9. ]+(C[0-9. ]+){23}$/);
+  }
   const severity = page.locator(".severity-ring");
   const low = severity.getByRole("button", { name:/low/i });
   await low.click();
@@ -275,7 +291,7 @@ try {
   await chart.getByRole("button",{name:"Expand",exact:true}).click();
   await chart.getByRole("button",{name:"Compact",exact:true}).click();
   await chart.getByRole("button",{name:"Event volume"}).click();
-  assert.equal(await chart.locator("polyline").count(),1);
+  assert.equal(await chart.locator("path[data-trend]").count(),1);
   await chart.getByRole("button",{name:"Trend graph"}).click();
   assert.equal(await chart.locator(".cc-bars button").count(),24);
   await chart.locator(".cc-bars button").last().click();
@@ -320,10 +336,12 @@ try {
   await page.getByText("browser-fixture", { exact: true }).waitFor();
   await page.getByRole("listitem").filter({ hasText: "browser-fixture" }).filter({ hasText: "Recent" }).waitFor();
   await page.getByText("0 pending of", { exact: false }).waitFor();
+  await testPipeline(page);
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
   await alert.click();
   await page.getByRole("button", { name: "Open case" }).click();
   await page.getByRole("link", { name: "Permanent case link", exact: true }).waitFor();
+  await testInternalViews({ browser, origin: url, secret, caseURL: new URL(await page.getByText("Permanent case link").getAttribute("href"), url).href });
   await page.getByRole("tab", { name: "Response actions", exact: true }).click();
   await page.getByLabel("Disposition",{exact:true}).waitFor();
   await page.getByRole("button",{name:"Dashboards",exact:true}).click();
@@ -485,11 +503,11 @@ try {
   await approveSequence();
   const activeSequence = reviewer.getByRole("article").filter({ hasText: "Prioritize and preserve · Active" });
   await activeSequence.waitFor();
-  await reviewer.getByText("Priority review active", { exact: true }).waitFor();
+  await reviewer.locator(".flag-banner").filter({hasText:/^Priority review active$/}).waitFor();
   await reviewer.getByText("Disposition hold active", { exact: true }).waitFor();
   await activeSequence.getByRole("button", { name: "Rollback", exact: true }).click();
   await reviewer.getByText("Prioritize and preserve · Rolled back", { exact: true }).waitFor();
-  await reviewer.getByText("Priority review active", { exact: true }).waitFor({ state: "hidden" });
+  await reviewer.locator(".flag-banner").filter({hasText:/^Priority review active$/}).waitFor({ state: "hidden" });
   await reviewer.getByText("Disposition hold active", { exact: true }).waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.getByText("Preserve investigation · Rolled back").waitFor();
@@ -679,12 +697,21 @@ try {
   await page.getByRole("heading", { name: "Detection", exact: true }).waitFor();
   await page.getByLabel("Dashboard period").selectOption("7d");
   await page.getByRole("heading", { name: "Ingestion", exact: true }).waitFor();
+  await page.locator(".dashboard-ingested svg path").first().waitFor({state:"attached"});
+  const columns = page.locator(".dashboard-alerts .dashboard-track");
+  await columns.nth(6).waitFor();
+  assert.equal(await columns.locator(".severity-column").count(), 28);
+  await columns.last().click();
+  assert.equal(await columns.last().getAttribute("aria-pressed"), "true");
+  await columns.last().click();
+  assert.equal(await columns.last().getAttribute("aria-pressed"), "false");
   await page.getByText("Bucket counts and delays", { exact: true }).click();
   assert.equal(await page.getByRole("region", { name: "Dashboard table" }).locator("tbody tr").count(), 7);
   await page.getByText("Rule activity by source", { exact: true }).click();
   const ruleActivity = page.getByRole("region", { name: "Rule activity by source" });
   await ruleActivity.getByRole("cell", { name: "browser-fixture", exact: true }).first().waitFor();
   assert.equal(await delegated.getByRole("button", { name: "Dashboards", exact: true }).count(), 0);
+  await delegated.close();
   await page.getByRole("button", { name: "Setup", exact: true }).click();
   await page.getByRole("button", { name: "Continue to connectors" }).click();
   await page.getByLabel("Source name").fill("defender-browser");
@@ -719,6 +746,24 @@ try {
   assert.equal((await sendEndpoint("mde-first", providerTenant, "endpoint-original", endpointTime)).status, "accepted");
   assert.equal((await sendEndpoint("mde-first", providerTenant, "endpoint-original", endpointTime)).status, "duplicate");
   assert.equal((await sendEndpoint("mde-latest", providerTenant, "endpoint-latest", endpointTime + 100)).status, "accepted");
+  await page.getByRole("button", { name: "Assets", exact: true }).click();
+  await page.getByRole("button", { name: "Discover devices" }).click();
+  await page.getByRole("button", { name: "Review endpoint-latest", exact: true }).click();
+  assert(await page.getByLabel("Hostname", { exact: true }).evaluate(input => input.readOnly));
+  await page.getByLabel("Owner", { exact: true }).fill("Endpoint operations");
+  await page.getByRole("combobox", { name: "Criticality" }).selectOption("high");
+  await page.getByRole("button", { name: "Save asset" }).click();
+  await page.getByRole("region", { name: "Asset details" }).getByRole("link", { name: "mde-latest" }).waitFor();
+  const deviceDetail = page.getByRole("region", { name: "Asset details" });
+  await deviceDetail.getByText("Device profile · endpoint-latest", { exact: true }).click();
+  await deviceDetail.getByText("endpoint-01", { exact: true }).waitFor();
+  await deviceDetail.getByText("Endpoint operations", { exact: true }).waitFor();
+  await deviceDetail.getByText("high", { exact: true }).waitFor();
+  await deviceDetail.getByRole("link", { name: "View latest event" }).waitFor();
+  assert.equal(await deviceDetail.locator(".device-profile dd").last().innerText(), "2");
+  await page.getByRole("button", { name: "Discover devices" }).click();
+  await page.getByRole("button", { name: "Review endpoint-latest-secondary", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Review endpoint-latest", exact: true }).count(), 0);
   await page.getByRole("button", { name: "Alerts", exact: true }).click();
   const defenderAlert = page.getByRole("button", { name: /Defender endpoint alert/i });
   for (let attempt = 0; attempt < 30 && !(await defenderAlert.isVisible()); attempt++) {
@@ -825,8 +870,15 @@ try {
   await createWorkspaceAliasFixtures(workspaceAliases);
   await testSequenceAliases({ page, reviewer, url, tenant, otherTenant, token, entraToken, secret,
     otherToken: otherBrowserToken, defenderToken, secondDefenderToken, sendEndpoint, providerTenant });
+  await reviewer.close();
   await verifyWorkspaceAliasEdits(workspaceAliases);
-  await testAliasSuggestions({ page, url, tenant, otherTenant, otherToken: otherBrowserToken,
+  // Release the investigation pages before loading the verifier and its WASM runtime.
+  await browser.close();
+  browser = await launch();
+  const evidencePage = await browser.newPage(analystOptions);
+  evidencePage.on("pageerror", (error) => errors.push(error.message));
+  await evidencePage.goto(url);
+  await testAliasSuggestions({ page: evidencePage, url, tenant, otherTenant, otherToken: otherBrowserToken,
     secret, providerTenant, suggestionCollectors, sendEndpoint, evidenceVerification });
   // Start the dashboard persistence checks in a fresh browser process after
   // the workflow that opens multiple offline and signed-download contexts.
@@ -838,6 +890,19 @@ try {
   await dashboardPage.goto(url);
   await testDashboardLayout({ page: dashboardPage, url, secret, tenant, otherTenant });
   await testDashboardPresets({ page: dashboardPage, url, secret, tenant, otherTenant });
+  await testBehavior({ page:dashboardPage, url, tenant, otherTenant, secret, token, defenderToken, providerTenant });
+  await dashboardPage.goto(url + "/?" + new URLSearchParams({tenant,page:"dashboard"}));
+  const { testWorkspaceInspectors } = await import("./workspace-inspectors.mjs");
+  await testWorkspaceInspectors(dashboardPage);
+  if (process.env.OMNITRIX_TEST_REPEATED_SOURCES === "1") {
+    const { testRepeatedSources } = await import("./repeated-sources.mjs");
+    await dashboardPage.goto(url + "/?" + new URLSearchParams({tenant,page:"dashboard"}));
+    await testRepeatedSources(dashboardPage);
+  }
+  if (process.env.OMNITRIX_TEST_TENABLE === "1") {
+    const { testTenable } = await import("./tenable.mjs");
+    await testTenable({browser,tenant,url,secret});
+  }
   assert.deepEqual(errors, []);
   console.log(browserName + " browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

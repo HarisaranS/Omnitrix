@@ -15,3 +15,15 @@ Authenticated intake records rejected for invalid content or conflicting event I
 Analysts can see failure metadata. Tenant setup administrators can review retained invalid payloads and submit a corrected intake record. Payloads can contain sensitive material. Payload review and successful replay are audited. Missing or oversized bodies require the operator to supply a new corrected record. The original tenant, source, and valid event ID are preserved, and the source must be active. Conflicting IDs remain visible for diagnosis and cannot overwrite stored events.
 
 Replay uses the standard intake validation and deduplication rules. It commits the replay receipt alongside the event, clears the quarantined body, and links to the accepted evidence. Repeating a completed replay returns the same evidence ID. Replayed events can produce detections while live-source health and ingestion lag continue to reflect actual collector traffic.
+
+## Pipeline performance
+
+Open **Operations → Performance** for all sources or **View trends** on one source. Switch between 24 rolling hourly periods and seven rolling daily periods. Select a bar with a pointer or keyboard for exact period counts. All time boundaries are based on receipt time, inclusive at the start and exclusive at the end.
+
+The workspace-scoped `GET /api/v1/tenants/{tenant}/operations/performance` endpoint requires `operations:read`. Optional parameters are `range=24h|7d` and an exact `source`. Reads are audited. Each period measures its latest 500 retained events. A limited flag identifies truncated samples. Null denotes no usable measurements. The three p95 calculations use different populations.
+
+* Ingestion lag measures event timestamp to receipt. Replays and future timestamps are excluded and counted separately.
+* Detection processing measures receipt to the initial worker's processing timestamp. Pending events are counted separately. Asynchronous behavior assessments may finish later.
+* Alert latency measures receipt to the earliest high or critical alert anchored to each sampled event. A period misses the target when its p95 reaches or exceeds the configured threshold. Events without qualifying alerts do not contribute.
+
+Set `alert_target_seconds` in the application configuration across replicas. The default is 60 seconds. Values from 1 through 86400 are supported and zero restores the default. This comparison is informational and does not trigger paging or change case SLAs. Samples can be biased during bursts. Use the [engineering acceptance plan](../ENGINEERING.md) for full-load certification.

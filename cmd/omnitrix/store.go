@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -65,14 +66,39 @@ func lockIntake(ctx context.Context, tx pgx.Tx, tenant string) error {
 }
 
 func (s store) ingest(ctx context.Context, c collector, records []json.RawMessage) ([]intakeResult, error) {
+	result, err := s.ingestOnce(ctx, c, records)
+	// Retry only definitive transaction aborts, never an uncertain commit,
+	// validation failure, quota or backlog rejection. Rebuild result statuses.
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && (pg.Code == "55P03" || pg.Code == "40P01") {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+			return s.ingestOnce(ctx, c, records)
+		}
+	}
+	return result, err
+}
+
+func (s store) ingestOnce(ctx context.Context, c collector, records []json.RawMessage) ([]intakeResult, error) {
 	batch, err := prepareIntake(records, c)
 	if err != nil {
 		return nil, err
 	}
 	var results []intakeResult
 	err = s.transaction(ctx, c.Tenant, func(tx pgx.Tx) error {
-		if err := lockIntake(ctx, tx, c.Tenant); err != nil {
+		// Inserts from separate collectors can run concurrently. Replay and
+		// policy changes take this same gate exclusively before touching rows.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", c.Tenant); err != nil {
 			return err
+		}
+		// Two endpoint batches can touch the same devices in opposite
+		// orders across events. Keep those writes ordered within a feed.
+		if c.DefenderTenant != "" {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 60))", c.Tenant+":"+c.Source); err != nil {
+				return err
+			}
 		}
 		var err error
 		results, err = batch.persist(ctx, tx, c, false)
@@ -201,10 +227,18 @@ func prepareIntake(records []json.RawMessage, credential collector) (preparedInt
 	return preparedIntake{results: results, ids: ids, documents: documents, raw: raw, indices: indices, first: first}, nil
 }
 
+// Serialize only the accounting, pending-limit and quarantine checks.
+// Use a separate statement so READ COMMITTED sees the preceding commit.
+// Never upgrade the shared gate: two simultaneous upgrades could deadlock.
+func lockAccounting(ctx context.Context, tx pgx.Tx, tenant string) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 59))", tenant)
+	return err
+}
+
 func (batch preparedIntake) persist(ctx context.Context, tx pgx.Tx, c collector, replay bool) ([]intakeResult, error) {
 	results, ids, indices := batch.results, batch.ids, batch.indices
 	if len(ids) == 0 {
-		return results, nil
+		return results, lockAccounting(ctx, tx, c.Tenant)
 	}
 	rows, err := tx.Query(ctx, `INSERT INTO omnitrix.events (tenant, source, source_event_id, normalized, raw, was_replayed)
             SELECT $1, $2, id, doc::jsonb, raw, $6 FROM (
@@ -230,6 +264,9 @@ func (batch preparedIntake) persist(ctx context.Context, tx pgx.Tx, c collector,
 		size += eventSize
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := lockAccounting(ctx, tx, c.Tenant); err != nil {
 		return nil, err
 	}
 	if count > 0 {
@@ -490,6 +527,7 @@ type alertRow struct {
 }
 
 type alertDetail struct {
+	Behavior       bool            `json:"behavior,omitempty"`
 	SigninSequence bool            `json:"signin_sequence,omitempty"`
 	SequenceEvents []sequenceEvent `json:"sequence_events,omitempty"`
 	IOCMatches     []iocMatch      `json:"ioc_matches,omitempty"`

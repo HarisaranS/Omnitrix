@@ -231,6 +231,16 @@ func evidenceReturn(raw string) string {
 	}
 	values := parsed.Query()
 	tenant, kind, id := values.Get("tenant"), values.Get("evidence"), values.Get("id")
+	if values.Has("page") {
+		if !identifier.MatchString(tenant) || values.Has("evidence") || values.Has("id") || len(values["page"]) != 1 || len(values["tenant"]) != 1 {
+			return "/"
+		}
+		switch page := values.Get("page"); page {
+		case "dashboard", "alerts", "notifications", "cases", "events", "assets", "vulnerabilities", "automation", "rules", "setup", "intel", "operations", "compliance":
+			return "/?" + url.Values{"tenant": {tenant}, "page": {page}}.Encode()
+		}
+		return "/"
+	}
 	if !identifier.MatchString(tenant) || !uuidPattern.MatchString(id) ||
 		(kind != "case" && kind != "event" && kind != "audit" && kind != "alert") {
 		return "/"

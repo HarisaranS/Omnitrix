@@ -72,6 +72,16 @@ func TestSCIMWorkspaceLifecycle(t *testing.T) {
 		}
 		return res
 	}
+	provider := "/scim/v2/" + a + "/ServiceProviderConfig"
+	call("GET", provider, tokenB, "", nil, http.StatusUnauthorized)
+	config := call("GET", provider, tokenA, "", nil, http.StatusOK)
+	var capabilities struct {
+		Patch  struct{ Supported bool }
+		Filter struct{ Supported bool }
+	}
+	if err := json.Unmarshal(config.Body.Bytes(), &capabilities); err != nil || !capabilities.Patch.Supported || !capabilities.Filter.Supported {
+		t.Fatalf("invalid SCIM provider capabilities: %s", config.Body)
+	}
 	usersA, usersB := "/scim/v2/"+a+"/Users", "/scim/v2/"+b+"/Users"
 	apiA, apiB := "/api/v1/tenants/"+a, "/api/v1/tenants/"+b
 	const subject = "immutable-oidc-subject"

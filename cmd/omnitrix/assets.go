@@ -63,6 +63,7 @@ func (s server) listAssets(w http.ResponseWriter, r *http.Request, p session) {
 	reply(w, http.StatusOK, result)
 }
 
+var errManagedHost = errors.New("already managed hostname")
 var errAssetRevision = errors.New("asset revision conflict")
 
 func (s server) saveAsset(w http.ResponseWriter, r *http.Request, p session) {
@@ -74,6 +75,12 @@ func (s server) saveAsset(w http.ResponseWriter, r *http.Request, p session) {
 	input.Owner = strings.TrimSpace(input.Owner)
 	input.IP = strings.TrimSpace(input.IP)
 	id := r.PathValue("id")
+	event := r.PathValue("event")
+	requested := r.URL.Query().Get("device")
+	if (event != "" && !uuidPattern.MatchString(event)) || (requested != "" && (event == "" || !uuidPattern.MatchString(requested))) {
+		problem(w, http.StatusBadRequest, "Invalid discovery event.")
+		return
+	}
 	var ip any
 	if input.IP != "" {
 		addr, err := netip.ParseAddr(input.IP)
@@ -97,6 +104,41 @@ func (s server) saveAsset(w http.ResponseWriter, r *http.Request, p session) {
 		action := "asset.created"
 		var before assetRow
 		var err error
+		var device string
+		if event != "" {
+			// Legacy event-only requests must identify exactly one observed device.
+			rows, err := tx.Query(ctx, `SELECT id::text, asset_id IS NOT NULL, latest_event::text
+				FROM omnitrix.devices WHERE tenant=$1 AND
+				((nullif($2,'') IS NOT NULL AND id=nullif($2,'')::uuid) OR ($2='' AND latest_event=$3))
+				AND (hostname=$4 OR hostname='') ORDER BY id LIMIT 2 FOR UPDATE`,
+				p.Tenant, requested, event, input.Hostname)
+			if err != nil {
+				return err
+			}
+			type match struct {
+				ID       string
+				Managed  bool
+				Snapshot string
+			}
+			d, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[match])
+			if errors.Is(err, pgx.ErrTooManyRows) {
+				return errManagedHost
+			}
+			if err != nil {
+				return err
+			}
+			if d.Managed || d.Snapshot != event {
+				return errManagedHost
+			}
+			device = d.ID
+			var retained string
+			err = tx.QueryRow(ctx, `SELECT id::text FROM omnitrix.events WHERE tenant=$1 AND id=$2 FOR KEY SHARE`, p.Tenant, event).Scan(&retained)
+			if errors.Is(err, pgx.ErrNoRows) && requested != "" {
+				event = ""
+			} else if err != nil {
+				return err
+			}
+		}
 		if id == "" {
 			saved, err = scanAsset(tx.QueryRow(ctx, `INSERT INTO omnitrix.assets (tenant, hostname, ip, owner_name, criticality)
 				VALUES ($1,$2,$3,$4,$5) RETURNING `+assetFields, p.Tenant, input.Hostname, ip, input.Owner, input.Criticality))
@@ -119,11 +161,30 @@ func (s server) saveAsset(w http.ResponseWriter, r *http.Request, p session) {
 			return err
 		}
 		details := map[string]any{"after": saved.assetInput}
+		if device != "" {
+			if _, err = tx.Exec(ctx, `UPDATE omnitrix.devices SET asset_id=$3 WHERE tenant=$1 AND id=$2`, p.Tenant, device, saved.ID); err != nil {
+				return err
+			}
+			details["device_id"] = device
+		}
+		if event != "" {
+			if _, err = tx.Exec(ctx, `INSERT INTO omnitrix.asset_events (tenant,asset_id,event_id) VALUES ($1,$2,$3)`, p.Tenant, saved.ID, event); err != nil {
+				return err
+			}
+			if err = auditRead(ctx, tx, p, "asset.event_linked", saved.ID, map[string]string{"event_id": event}); err != nil {
+				return err
+			}
+			details["discovery_event_id"] = event
+		}
 		if id != "" {
 			details["before"] = before.assetInput
 		}
 		return auditRead(ctx, tx, p, action, saved.ID, details)
 	})
+	if errors.Is(err, errManagedHost) {
+		problem(w, http.StatusConflict, "This device changed, is ambiguous or is already managed. Refresh the inventory.")
+		return
+	}
 	if errors.Is(err, errAssetRevision) {
 		problem(w, http.StatusConflict, "The asset changed. Refresh and retry your edit.")
 		return
@@ -154,6 +215,7 @@ func (s server) assetDetail(w http.ResponseWriter, r *http.Request, p session) {
 		return
 	}
 	result := struct {
+		Device   *discoveredHost     `json:"device,omitempty"`
 		Asset    assetRow            `json:"asset"`
 		Evidence page[assetEvidence] `json:"evidence"`
 	}{}
@@ -161,6 +223,10 @@ func (s server) assetDetail(w http.ResponseWriter, r *http.Request, p session) {
 	err := s.db.transactionOptions(ctx, p.Tenant, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		var err error
 		result.Asset, err = scanAsset(tx.QueryRow(ctx, `SELECT `+assetFields+` FROM omnitrix.assets WHERE tenant=$1 AND id=$2`, p.Tenant, id))
+		if err != nil {
+			return err
+		}
+		result.Device, err = managedDevice(r, tx, p, id)
 		if err != nil {
 			return err
 		}

@@ -47,7 +47,7 @@ const html = `<!doctype html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#efedf3">
+<meta name="theme-color" content="#ffffff">
 <meta http-equiv="Content-Security-Policy" content="${policy}">
 <title>Offline evidence verifier · Omnitrix</title>
 <style>${css}</style>

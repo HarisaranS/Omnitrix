@@ -107,7 +107,7 @@ func (s managedSequence) query(cte, terminals string, args []any) (string, []any
 	return sql.String(), args
 }
 
-const sequenceColumns = `e.id,e.source,e.source_event_id,(e.normalized->>'time')::bigint AS at,
+const sequenceColumns = `e.id,e.source,e.source_event_id,e.event_ms AS at,
 	e.normalized->>'class_uid' AS class_uid,e.normalized->>'activity_id' AS activity,e.normalized->>'status_id' AS status`
 
 type sequenceAlias struct {
@@ -160,15 +160,15 @@ func (s managedSequence) collectLiveAliases(source string, event normalizedEvent
 }
 
 func (s managedSequence) candidateSQL(bounds string, args []any, aliases []sequenceAlias) (string, []any) {
-	key := "e.normalized->>'actor'"
+	key := "e.entity_actor"
 	from := "omnitrix.events e"
-	filter := "coalesce(e.normalized->>'actor','')<>''"
+	filter := "e.entity_actor<>''"
 	if s.usesAliases() {
 		args = append(args, aliases)
 		key = "a.key"
 		from += fmt.Sprintf(` JOIN jsonb_to_recordset($%d::jsonb) AS a(source text,actor text,device_id text,provider_tenant_id text,key text)
 			ON a.source=e.source`, len(args))
-		filter = "e.normalized->>'actor'=a.actor AND NOT (e.normalized ? 'endpoint')"
+		filter = "e.entity_actor=a.actor AND NOT (e.normalized ? 'endpoint')"
 		if s.Key == sequenceDevice {
 			filter = `e.normalized ? 'endpoint' AND lower(e.normalized->'endpoint'->>'provider_tenant_id')=a.provider_tenant_id
 				AND (e.normalized->'endpoint'->'devices') @> jsonb_build_array(jsonb_build_object('id',a.device_id))`
@@ -229,7 +229,7 @@ func previewSequence(ctx context.Context, tx pgx.Tx, tenant string, sequence *ma
 		(SELECT count(*) FROM selected), coalesce((SELECT jsonb_agg(jsonb_build_object(
 			'id',m.id,'source',m.source,'source_event_id',m.source_event_id,'time',m.at,
 			'evidence',(SELECT jsonb_agg(jsonb_build_object('id',e.id,'source',e.source,
-				'source_event_id',e.source_event_id,'time',(e.normalized->>'time')::bigint) ORDER BY (e.normalized->>'time')::bigint,e.id)
+				'source_event_id',e.source_event_id,'time',e.event_ms) ORDER BY e.event_ms,e.id)
 				FROM omnitrix.events e WHERE e.tenant=$1 AND e.id=ANY(m.evidence))) ORDER BY m.at DESC,m.id)
 			FROM examples m),'[]'::jsonb)`, args...).Scan(&result.Scanned, &result.Truncated, &result.Matched, &result.Examples)
 }

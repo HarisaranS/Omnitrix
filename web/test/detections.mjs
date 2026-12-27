@@ -60,7 +60,7 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
     assert.equal(rows.some(({ active_rules }) => active_rules.some((rule) => rule.title === title)), expected.length > 0);
   }
 
-  await page.getByLabel("Workspace").selectOption(tenant);
+  await page.getByLabel("Workspace",{exact:true}).selectOption(tenant);
   await page.getByRole("button", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: "New rule", exact: true }).click();
   await page.getByLabel("Rule title").fill(title);
@@ -92,13 +92,28 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   assert.equal((await call(approver, v1 + "/decision", { decision: "publish" })).status, 409);
   assert.equal((await call(owner, otherTenant + "/rules/" + rule.id + "/versions", rule.definition)).status, 404);
 
-  await intake([["historical-api-event", "dry-run-actor"]]);
+  const historical = Array.from({ length: 8 }, (_, index) => "historical-api-event-" + index);
+  await intake(historical.map(id => [id, "dry-run-actor"]));
   await intake([["foreign-api-event", "dry-run-actor"]], otherToken);
   await drain();
   assert.equal((await managedAlerts(rule.id)).length, 0);
   await page.getByRole("button", { name: "Run historical dry run", exact: true }).click();
-  await page.getByText(/1 match in \d+ events? before suppression/).waitFor();
-  await page.getByRole("link", { name: "historical-api-event" }).waitFor();
+  await page.getByText(/8 matches in \d+ events? before suppression/).waitFor();
+  const samples = page.getByRole("list", { name: "Dry-run evidence", exact: true }).getByRole("link");
+  const firstPage = await samples.allTextContents();
+  assert.equal(firstPage.length, 5);
+  await page.getByRole("button", { name: "Next samples" }).click();
+  const secondPage = await samples.allTextContents();
+  assert.deepEqual([...firstPage, ...secondPage].sort(), historical);
+  const eventPage = await page.context().newPage();
+  try {
+    await eventPage.goto(new URL(await samples.first().getAttribute("href"), url).href);
+    await eventPage.getByRole("heading", { name: secondPage[0], exact: true }).waitFor();
+  } finally {
+    await eventPage.close();
+  }
+  await page.getByRole("button", { name: "Previous samples" }).click();
+  assert.deepEqual(await samples.allTextContents(), firstPage);
   assert.equal(await page.getByRole("link", { name: "foreign-api-event" }).count(), 0);
   assert.equal((await call(owner, v1 + "/decision", { decision: "publish" })).status, 409);
   assert.equal((await managedAlerts(rule.id)).length, 0);
@@ -107,7 +122,7 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await reviewer.getByRole("button",{name:/^Awaiting review ·/}).click();
   await reviewer.getByLabel("Search rules").fill("T1078.004");
   await reviewer.getByRole("button", { name: title + " · v1 draft", exact: true }).click();
-  await reviewer.getByText(/1 match in \d+ events? before suppression/).waitFor();
+  await reviewer.getByText(/8 matches in \d+ events? before suppression/).waitFor();
   await reviewer.getByRole("button", { name: "Approve and publish", exact: true }).click();
   await reviewer.getByRole("button", { name: title + " · v1 published", exact: true }).waitFor();
 
@@ -135,7 +150,7 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await page.getByLabel("Technique coverage", { exact: true }).selectOption("mapped");
   await heatmap.getByRole("button", { name: /^Persistence / }).click();
   await technique.waitFor();
-  await page.getByLabel("Workspace").selectOption(otherTenant);
+  await page.getByLabel("Workspace",{exact:true}).selectOption(otherTenant);
   await page.getByRole("button", { name: "Dashboards", exact: true }).click();
   await page.getByRole("button", { name: "Analytics", exact: true }).click();
   await page.getByRole("button", { name: "Coverage", exact: true }).click();
@@ -143,7 +158,7 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   await page.getByLabel("Technique coverage", { exact: true }).selectOption("uncovered");
   await cloudRow.getByText("Uncovered", { exact: true }).waitFor();
   assert.equal(await cloudRow.getByText(title, { exact: true }).count(), 0);
-  await page.getByLabel("Workspace").selectOption(tenant);
+  await page.getByLabel("Workspace",{exact:true}).selectOption(tenant);
   await page.getByRole("button", { name: "Dashboards", exact: true }).click();
 
   await intake([["duplicate-actor-a", "same-actor"], ["duplicate-actor-b", "same-actor"], ["distinct-actor", "other-actor"]]);
@@ -227,7 +242,7 @@ export async function testDetections({ page, reviewer, secret, url, tenant, othe
   assert.equal(versions.status, 200);
   assert.deepEqual((await versions.json()).items.map((item) => [item.version, item.state, item.definition.enabled]),
     [[2, "published", false], [1, "superseded", true]]);
-  await page.getByLabel("Workspace").selectOption(otherTenant);
+  await page.getByLabel("Workspace",{exact:true}).selectOption(otherTenant);
   await page.getByRole("button", { name: "Rules", exact: true }).click();
   await page.getByText("No tenant rules yet.").waitFor();
   console.log("Detection workflow passed: drafts, historical dry runs, independent approval, suppression, case creation, version history, tactic heatmap and workspace-scoped rule drill-down");

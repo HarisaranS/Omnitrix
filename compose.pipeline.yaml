@@ -1,0 +1,4 @@
+services:
+  app:
+    volumes:
+      - ./.omnitrix-local/pipeline:/run/omnitrix-pipeline:ro

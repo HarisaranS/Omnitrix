@@ -1,0 +1,46 @@
+Status PASS
+=== RUN   TestPilotLoad
+load_test.go:346: running steady workload for 1m0s at 2026-12-26T16:30:07Z
+load_test.go:407: accepted 30000 events in 59.151828323s
+load_test.go:346: running burst workload for 1m59.9999988s at 2026-12-26T16:31:06Z
+load_test.go:397: restarting workers after 1,500 acknowledged events during outage
+load_test.go:407: accepted 180000 events in 1m59.773016057s
+load_test.go:430: batch p95 including serialization and retries 153.265482ms, 10500 duplicate receipts
+load_test.go:443: drain: 500 pending initial detection, 1804 pending behavior
+load_test.go:446: all queues drained after 2.249205711s
+load_test.go:494: steady: 30000 stored events, 3000 detections, p95 detection 0.251s
+load_test.go:494: burst: 180000 stored events, 18000 detections, p95 detection 0.279s
+load_test.go:509: case reconciliation: 91 saved, 0 incorrect
+load_test.go:521: alerts: 1214 samples, p95 22.720414ms
+load_test.go:521: case detail: 1213 samples, p95 17.318305ms
+load_test.go:521: event search: 1213 samples, p95 42.138403ms
+load_test.go:521: case workflow: 91 samples, p95 100.385099ms
+--- PASS: TestPilotLoad (182.38s)
+PASS
+Samples 37 latest 2026-12-26T16:33:09.613495+00:00
+host_cpu_pct             min=11.58 max=48.83 latest=18.65
+available_kib            min=2908424.00 max=3874144.00 latest=2983528.00
+swap_free_kib            min=64976.00 max=115888.00 latest=64976.00
+runner_rss_kib           min=31656.00 max=49724.00 latest=39928.00
+free_bytes               min=66647314432.00 max=69751595008.00 latest=66647314432.00
+database_bytes           min=13982743.00 max=857717783.00 latest=857717783.00
+pending_detection        min=0.00 max=500.00 latest=0.00
+pending_behavior         min=0.00 max=2707.00 latest=0.00
+wal_bytes                min=9233589.00 max=2232985421.00 latest=2232985421.00
+requested_checkpoints    min=0.00 max=1.00 latest=1.00
+SET
+SET
+      source      | stored |  ids  | alerts | anchors | mismatches
+------------------+--------+-------+--------+---------+------------
+ entra            |  42000 | 42000 |   4200 |    4200 |          0
+ google-workspace |  42000 | 42000 |   4200 |    4200 |          0
+ linux-journald   |  42000 | 42000 |   4200 |    4200 |          0
+ okta             |  42000 | 42000 |   4200 |    4200 |          0
+ windows-security |  42000 | 42000 |   4200 |    4200 |          0
+(5 rows)
+
+metered_including_seed 210001
+events 210000 distinct 210000 unprocessed 0 unchecked 0 lookup_errors 0
+alerts 21000 distinct_anchors 21000 wrong_alerts 0
+confirmed_cases 91 wrong_revisions 0
+RECONCILED

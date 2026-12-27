@@ -1,8 +1,46 @@
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { setTimeout } from "node:timers/promises";
 
 export async function testComplianceSchedules({ page, url, tenant, otherTenant, secret }) {
-  await page.getByRole("button", { name: "Schedules", exact: true }).click();
+  const frameworks = {
+    soc2: ["SOC 2", "CC7.2"], iso27001: ["ISO 27001", "A.8.16"],
+    pcidss: ["PCI DSS", "10.4"], hipaa: ["HIPAA", "§164.308(a)(1)(ii)(D)"], nistcsf: ["NIST CSF", "DE.AE-02"],
+  };
+  const button = name => page.getByRole("button",{name,exact:true});
+  for (const id of ["pcidss","hipaa","nistcsf"]) {
+    await button("Generate").click();
+    await page.getByLabel("Framework",{exact:true}).selectOption(id);
+    await button("Generate report").click();
+    const [name,control] = frameworks[id];
+    await page.getByRole("heading",{name:name+" evidence report",exact:true}).waitFor();
+    await page.getByLabel("View control").selectOption(control);
+    assert.equal(await page.locator(".report-controls > section").count(),1);
+    await page.locator('.report-controls a[href*="evidence=event"]').first().waitFor();
+    const [download] = await Promise.all([page.waitForEvent("download"),button("Download HTML report").click()]);
+    assert.equal(download.suggestedFilename(),"omnitrix-"+id+"-evidence.html");
+    const html = await readFile(await download.path(),"utf8");
+    assert(html.includes(control));
+    for (const kind of ["case","audit","event"]) assert(html.includes(url+"/?evidence="+kind));
+  }
+  await button("Audit log").click();
+  const log = page.getByRole("region",{name:"Workspace audit log"});
+  await log.getByLabel("Exact action").fill("compliance.report_generated");
+  await button("Search audit log").click();
+  const entries = log.getByRole("list",{name:"Audit records"}).getByRole("link");
+  await entries.first().waitFor();
+  assert((await entries.allTextContents()).every(label=>label==="compliance.report_generated"));
+  const [tab] = await Promise.all([page.context().waitForEvent("page"),entries.first().click()]);
+  try {
+    await tab.getByRole("heading",{name:"compliance.report_generated",exact:true}).waitFor();
+    assert.equal(new URL(tab.url()).searchParams.get("tenant"),tenant);
+  } finally { await tab.close(); }
+  await log.getByLabel("Exact action").fill("missing.action");
+  await button("Search audit log").click();
+  await log.getByText("No matching audit records in this window.").waitFor();
+  await button("Clear filters").click();
+  await entries.first().waitFor();
+  await button("Schedules").click();
   const panel = page.getByRole("region", { name: "Scheduled compliance reports" });
   const form = panel.getByRole("form", { name: "Compliance schedule editor" });
   const history = panel.getByRole("region", { name: "Scheduled report run history" });
@@ -12,7 +50,7 @@ export async function testComplianceSchedules({ page, url, tenant, otherTenant, 
   });
   const path = (workspace) => root + workspace + "/compliance/schedules";
   const created = [];
-  for (const [name, framework, cadence] of [["Weekly SOC evidence", "soc2", "weekly"], ["Daily ISO evidence", "iso27001", "daily"]]) {
+  for (const [name, framework, cadence] of [["Weekly SOC evidence", "soc2", "weekly"], ["Daily ISO evidence", "iso27001", "daily"], ["PCI review","pcidss","weekly"], ["HIPAA review","hipaa","daily"], ["NIST review","nistcsf","weekly"]]) {
     await panel.getByRole("button", { name: "New schedule" }).click();
     await form.getByLabel("Schedule name").fill(name);
     await form.getByLabel("Report framework").selectOption(framework);
@@ -51,7 +89,7 @@ export async function testComplianceSchedules({ page, url, tenant, otherTenant, 
     assert(evidence.every(({ href }) => new URL(href, url).searchParams.get("tenant") === tenant));
     await panel.getByRole("button", { name: "Run history for " + schedule.name }).click();
     await history.getByRole("button", { name: "View report" }).click();
-    await page.getByRole("heading", { name: (schedule.framework === "soc2" ? "SOC 2" : "ISO 27001") + " evidence report" }).waitFor();
+    await page.getByRole("heading", { name: frameworks[schedule.framework][0] + " evidence report" }).waitFor();
     await page.getByRole("button", { name: "Schedules", exact: true }).click();
   }
 
@@ -71,5 +109,5 @@ export async function testComplianceSchedules({ page, url, tenant, otherTenant, 
   assert.equal((await fetch(path(tenant), { headers: headers("browser-viewer") })).status, 403);
   const stored = await (await fetch(path(tenant), { headers: headers("browser-analyst") })).json();
   assert(stored.some(({ id, days, enabled }) => id === schedule.id && days === 14 && enabled));
-  console.log("Scheduled compliance reports passed: SOC 2 and ISO 27001, worker generation, stored evidence, history, pause, edit, resume, and workspace isolation");
+  console.log("Scheduled compliance reports passed: five framework downloads, audit log filters and record access, worker generation, stored evidence, history, pause, edit, resume, and workspace isolation");
 }

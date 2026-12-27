@@ -479,9 +479,11 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
   console.log("Auditor package passed: downloaded both signed files, verified a case export offline with one command, and rejected stale or inconsistent inputs");
   const tamperedCurrentZIP = join(evidenceVerification.temp, "tampered-current-evidence.zip");
   await run("python3", ["-c", rewrite, newZIP, tamperedCurrentZIP]);
-  const openedVerifier = page.context().waitForEvent("page");
-  await handoff.getByRole("link", { name: "Open offline verifier", exact: true }).click();
-  const offline = await openedVerifier;
+  // Observe both failures so cleanup cannot mask a failed link click.
+  const [offline] = await Promise.all([
+    page.context().waitForEvent("page", { timeout: 30000 }),
+    handoff.getByRole("link", { name: "Open offline verifier", exact: true }).click({ timeout: 30000 }),
+  ]);
   const browserContext = page.context();
   try {
     await offline.getByText("Ready for offline verification", { exact: true }).waitFor();

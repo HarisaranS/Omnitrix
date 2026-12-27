@@ -1,0 +1,14 @@
+# Apply to compose.yaml or compose.production.yaml. Never mount signing keys into workers.
+services:
+  app: &signed_exports
+    environment:
+      OMNITRIX_EVIDENCE_ISSUER: "${OMNITRIX_EVIDENCE_ISSUER:?Set a distinct evidence issuer}"
+      OMNITRIX_EVIDENCE_SIGNING_KEY_FILE: /run/secrets/evidence_signer
+      OMNITRIX_EVIDENCE_TRUST_SIGNING_KEY_FILE: /run/secrets/trust_signer
+    secrets: [evidence_signer, trust_signer]
+  app-standby: *signed_exports
+secrets:
+  evidence_signer:
+    file: "${OMNITRIX_EVIDENCE_SIGNING_KEY_FILE:?Set the evidence key path}"
+  trust_signer:
+    file: "${OMNITRIX_EVIDENCE_TRUST_SIGNING_KEY_FILE:?Set the trust key path}"

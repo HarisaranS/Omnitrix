@@ -13,7 +13,7 @@ import (
 
 var huntFields = map[string]string{
 	"source": "e.source", "source_event_id": "e.source_event_id",
-	"actor": "e.normalized->>'actor'", "message": "e.normalized->>'message'",
+	"actor": "e.entity_actor", "message": "e.normalized->>'message'",
 	"class_uid": "e.normalized->>'class_uid'", "activity_id": "e.normalized->>'activity_id'", "status_id": "e.normalized->>'status_id'",
 }
 var huntLine = regexp.MustCompile(`^([a-z_]+)\s*(!=|=|~)\s*(.+)$`)

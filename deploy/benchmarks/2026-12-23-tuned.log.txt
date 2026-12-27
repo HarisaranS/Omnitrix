@@ -1,0 +1,41 @@
+PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit|on|on|512MB|4GB|pglz
+=== RUN   TestPilotLoad
+    load_test.go:302: running steady workload for 1m0s
+    load_test.go:325: accepted 30000 events in 59.85209755s
+    load_test.go:302: running burst workload for 1m59.9999988s
+    load_test.go:318: restarting workers after 1,500 acknowledged events during outage
+    load_test.go:323: burst throughput fell behind schedule: 2m2.608324097s
+    load_test.go:325: accepted 180000 events in 2m2.608401813s
+    load_test.go:329: batch p95 including serialization and retries 139.135769ms, 10500 duplicate receipts
+    load_test.go:342: drain: 200 pending initial detection, 5945 pending behavior
+    load_test.go:345: all queues drained after 4.766863832s
+    load_test.go:393: steady: 30000 stored events, 3000 detections, p95 detection 0.278s
+    load_test.go:393: burst: 180000 stored events, 18000 detections, p95 detection 0.228s
+    load_test.go:410: case detail: 1253 samples, p95 34.22914ms
+    load_test.go:410: event search: 1253 samples, p95 72.989291ms
+    load_test.go:410: case workflow: 94 samples, p95 175.806128ms
+    load_test.go:410: alerts: 1254 samples, p95 48.818891ms
+--- FAIL: TestPilotLoad (188.38s)
+FAIL
+FAIL	github.com/HarisaranS/Omnitrix/cmd/omnitrix	188.400s
+FAIL
+SET
+ events | unique_ids | unprocessed | unchecked | lookup_errors
+--------+------------+-------------+-----------+---------------
+ 210000 |     210000 |           0 |         0 |             0
+(1 row)
+
+ alerts | unique_anchors | wrong_rule_or_severity
+--------+----------------+------------------------
+  21000 |          21000 |                      0
+(1 row)
+
+ confirmed_cases | wrong_revisions
+-----------------+-----------------
+              94 |               0
+(1 row)
+
+ missing_or_wrong
+------------------
+                0
+(1 row)

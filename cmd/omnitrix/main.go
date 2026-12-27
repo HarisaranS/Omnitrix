@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,14 +69,17 @@ func (s store) validateRole(ctx context.Context) error {
 		return errors.New("connect using the restricted omnitrix_app database role")
 	}
 	var isolated bool
-	err = s.pool.QueryRow(ctx, `SELECT count(*) = 41 AND bool_and(relrowsecurity AND relforcerowsecurity AND
+	err = s.pool.QueryRow(ctx, `SELECT count(*) = 42 AND bool_and(relrowsecurity AND relforcerowsecurity AND
 		NOT pg_has_role(relowner, 'MEMBER')) FROM pg_class
-		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses','copilot_summaries','copilot_feedback','oidc_flows','oidc_sessions','collector_health','detection_versions','case_assignments','case_notifications','case_deliveries','setup_members','setup_collectors','connector_history','source_watch','failed_records','case_activity','jira_sync','jira_comments_seen','jira_comment_outbox','tenant_data_policy','tenant_ingestion_daily','event_archive','assets','asset_events','threat_indicators','event_ioc_matches','alert_sequence_events','workspace_entities','alias_suggestion_decisions','case_tasks','case_task_activity','case_closure_reports','case_artifacts','dashboard_layouts','dashboard_presets','scim_users')`).Scan(&isolated)
+		WHERE relnamespace = 'omnitrix'::regnamespace AND relname IN ('events','alerts','cases','audit','event_terms','responses','copilot_summaries','copilot_feedback','oidc_flows','oidc_sessions','collector_health','detection_versions','case_assignments','case_notifications','case_deliveries','setup_members','setup_collectors','connector_history','source_watch','failed_records','case_activity','jira_sync','jira_comments_seen','jira_comment_outbox','tenant_data_policy','tenant_ingestion_daily','event_archive','assets','asset_events','threat_indicators','event_ioc_matches','alert_sequence_events','workspace_entities','alias_suggestion_decisions','case_tasks','case_task_activity','case_closure_reports','case_artifacts','dashboard_layouts','dashboard_presets','scim_users','behavior_windows')`).Scan(&isolated)
 	if err != nil || !isolated {
 		return errors.New("database migration or row isolation check failed")
 	}
 	var evidenceReady bool
-	err = s.pool.QueryRow(ctx, `SELECT has_column_privilege(current_user,'omnitrix.audit','evidence_id','SELECT')
+	err = s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM pg_index WHERE indexrelid IN
+            (to_regclass('omnitrix.actor_observations'),to_regclass('omnitrix.signin_observations'),to_regclass('omnitrix.behavior_work'),to_regclass('omnitrix.actor_across_sources')) AND indisvalid)=4
+        AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='omnitrix.events'::regclass AND tgname='project_event_lookups' AND tgenabled IN ('O','A'))
+        AND has_column_privilege(current_user,'omnitrix.audit','evidence_id','SELECT')
         AND NOT has_column_privilege(current_user,'omnitrix.audit','details','SELECT')
         AND has_column_privilege(current_user,'omnitrix.alerts','triage_case_id','UPDATE')
         AND has_column_privilege(current_user,'omnitrix.setup_collectors','ioc_synced_at','UPDATE')
@@ -119,8 +124,12 @@ func readiness() error {
 	return nil
 }
 
-func run() error {
+func run(check bool) error {
 	mode := env("OMNITRIX_MODE", "all")
+	tenable := len(os.Args) == 2 && os.Args[1] == "tenable-sync"
+	if tenable {
+		mode = "worker"
+	}
 	if mode != "all" && mode != "server" && mode != "worker" {
 		return errors.New("OMNITRIX_MODE must be all, server or worker")
 	}
@@ -197,6 +206,9 @@ func run() error {
 	if err := (store{pool}).validateRole(connectCtx); err != nil {
 		return err
 	}
+	if tenable {
+		return tenableOnce(ctx, store{pool}, cfg.Tenants)
+	}
 	s := server{repositoryRules: rules, db: store{pool}, config: cfg, proxySecret: proxySecret, evidenceSigner: signing, integrationHTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect}}
 	if mode != "worker" {
 		s.saml, err = loadWorkspaceSAML(cfg, os.Getenv("OMNITRIX_PUBLIC_ORIGIN"), pool)
@@ -226,6 +238,29 @@ func run() error {
 			return err
 		}
 	}
+	// Stop before any key activation, worker startup or listener binding.
+	if check {
+		var writable, validIndexes bool
+		checkCtx, done := context.WithTimeout(ctx, 5*time.Second)
+		defer done()
+		err := pool.QueryRow(checkCtx, `SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off',
+    NOT EXISTS (SELECT FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+       WHERE c.relnamespace='omnitrix'::regnamespace AND NOT i.indisvalid)
+    AND to_regclass('omnitrix.behavior_pending') IS NOT NULL`).Scan(&writable, &validIndexes)
+		if err != nil || !writable || !validIndexes {
+			return errors.New("preflight requires a writable primary and valid application indexes")
+		}
+		if mode == "server" {
+			workers = 0
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"configuration": "validated", "mode": mode, "workspaces": len(cfg.Tenants), "repository_rules": len(rules),
+			"pool_connections": connectionCount, "detection_workers": workers, "alert_target_seconds": s.alertTarget(),
+			"database": "writable primary", "oidc_discovery": s.identity != nil, "saml_workspaces": len(s.saml),
+			"proxy_configured": proxySecret != "", "evidence_signer_loaded": signing != nil,
+			"verifier_loaded": s.verifier != nil, "event_archive_configured": s.archive != nil,
+		})
+	}
 	if mode != "worker" {
 		activationCtx, done := context.WithTimeout(ctx, 10*time.Second)
 		defer done()
@@ -244,6 +279,14 @@ func run() error {
 	}
 	var detectionWorkers sync.WaitGroup
 	if mode != "server" {
+		if os.Getenv("OMNITRIX_TENABLE_INTERVAL_MINUTES") != "" {
+			minutes, e := strconv.Atoi(os.Getenv("OMNITRIX_TENABLE_INTERVAL_MINUTES"))
+			tenant := os.Getenv("OMNITRIX_TENABLE_TENANT")
+			if e != nil || minutes < 5 || minutes > 10080 || !slices.Contains(cfg.Tenants, tenant) {
+				return errors.New("invalid Tenable schedule or workspace")
+			}
+			detectionWorkers.Go(func() { s.db.tenableWorker(ctx, tenant, minutes, cfg.Tenants) })
+		}
 		for offset := range workers {
 			detectionWorkers.Go(func() { s.detectionWorker(ctx, rules, offset) })
 		}
@@ -251,6 +294,7 @@ func run() error {
 		detectionWorkers.Go(func() { s.complianceScheduleWorker(ctx) })
 		detectionWorkers.Go(func() { s.caseSLAWorker(ctx) })
 		detectionWorkers.Go(func() { s.sourceWatchWorker(ctx) })
+		detectionWorkers.Go(func() { s.behaviorWorker(ctx) })
 		detectionWorkers.Go(func() { s.dataRetentionWorker(ctx) })
 		if len(cfg.caseIntegrations) > 0 {
 			detectionWorkers.Go(func() { s.integrationWorker(ctx) })
@@ -296,7 +340,12 @@ func main() {
 		}
 		return
 	}
-	if err := run(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	check := len(os.Args) == 2 && os.Args[1] == "check"
+	if len(os.Args) > 1 && !check && !(len(os.Args) == 2 && os.Args[1] == "tenable-sync") {
+		fmt.Fprintln(os.Stderr, "usage: omnitrix [check|ready|tenable-sync]")
+		os.Exit(2)
+	}
+	if err := run(check); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("Omnitrix stopped", "error", err)
 		os.Exit(1)
 	}

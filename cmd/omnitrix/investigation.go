@@ -177,19 +177,19 @@ func (entities entityIndex) correlateEvents(ctx context.Context, tx pgx.Tx, tena
 	), bounds AS (
 		SELECT DISTINCT id,event_time FROM (
 			SELECT match.* FROM aliases a CROSS JOIN LATERAL (
-				SELECT c.id,(c.normalized->>'time')::bigint AS event_time FROM omnitrix.events c
-				WHERE c.tenant=$1 AND c.source=a.source AND c.id<>$3 AND c.normalized->>'actor'=a.actor
+				SELECT c.id,c.event_ms AS event_time FROM omnitrix.events c
+				WHERE c.tenant=$1 AND c.source=a.source AND c.id<>$3 AND c.entity_actor=a.actor
 				AND NOT (c.normalized ? 'endpoint')
-				AND (c.normalized->>'time')::bigint BETWEEN $4 AND $5
+				AND c.event_ms BETWEEN $4 AND $5
 				ORDER BY event_time DESC,c.id DESC LIMIT $6
 			) match WHERE a.actor IS NOT NULL
 			UNION ALL
 			SELECT match.* FROM aliases a CROSS JOIN LATERAL (
-				SELECT c.id,(c.normalized->>'time')::bigint AS event_time FROM omnitrix.events c
+				SELECT c.id,c.event_ms AS event_time FROM omnitrix.events c
 				WHERE c.tenant=$1 AND c.source=a.source AND c.id<>$3 AND c.normalized ? 'endpoint'
 				AND lower(c.normalized->'endpoint'->>'provider_tenant_id')=a.provider_tenant_id
 				AND (c.normalized->'endpoint'->'devices') @> jsonb_build_array(jsonb_build_object('id',a.device_id))
-				AND (c.normalized->>'time')::bigint BETWEEN $4 AND $5
+				AND c.event_ms BETWEEN $4 AND $5
 				ORDER BY event_time DESC,c.id DESC LIMIT $6
 			) match WHERE a.device_id IS NOT NULL
 		) candidates ORDER BY event_time DESC,id DESC LIMIT $6

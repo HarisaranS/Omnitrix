@@ -1,0 +1,22 @@
+# Optional local benchmark profile. Requires a PostgreSQL restart.
+# Leave fsync, full-page writes and synchronous commits enabled.
+services:
+  db:
+    command:
+      - postgres
+      - -c
+      - shared_buffers=1GB
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - wal_compression=pglz
+      - -c
+      - autovacuum_naptime=10s
+      - -c
+      - bgwriter_delay=50ms
+      - -c
+      - bgwriter_lru_maxpages=500
+      - -c
+      - backend_flush_after=256kB
+      - -c
+      - wal_buffers=16MB

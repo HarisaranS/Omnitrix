@@ -117,8 +117,15 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 			if len(terms) == 0 {
 				return auditRead(ctx, tx, p, "events.searched", "", map[string]int{"returned": 0})
 			}
-			query = `SELECT ` + projection + ` FROM omnitrix.event_terms candidate
-                JOIN omnitrix.events e ON (e.tenant,e.id) = (candidate.tenant,candidate.event_id)
+			// Keep paginated keyword searches on the ordered term index. A
+			// generic plan starting from events can walk the whole source for a
+			// rare term. Aggregate hunts retain the planner's choice of join.
+			join := "JOIN omnitrix.events e ON (e.tenant,e.id) = (candidate.tenant,candidate.event_id)"
+			if !aggregate {
+				join = `JOIN LATERAL (SELECT * FROM omnitrix.events
+           WHERE tenant=candidate.tenant AND id=candidate.event_id LIMIT 1) e ON true`
+			}
+			query = `SELECT ` + projection + ` FROM omnitrix.event_terms candidate ` + join + `
                 WHERE candidate.tenant=$1 AND candidate.received_at >= $2 AND candidate.received_at < $3
                 AND candidate.term = $4 AND NOT EXISTS (
                     SELECT FROM unnest($5::text[]) AS requested(term)
@@ -139,7 +146,7 @@ func (s server) searchEvents(w http.ResponseWriter, r *http.Request, p session) 
 			filter(` AND e.source = $%d`, source)
 		}
 		if actor != "" {
-			filter(` AND e.normalized->>'actor' = $%d`, actor)
+			filter(` AND e.entity_actor = $%d`, actor)
 		}
 		for _, condition := range conditions {
 			filter(condition.clause, condition.value)

@@ -63,8 +63,12 @@ func dbError(w http.ResponseWriter, err error) {
 	problem(w, http.StatusServiceUnavailable, "Storage is temporarily unavailable.")
 }
 
-func (s server) routes(static http.Handler) http.Handler {
-	mux := http.NewServeMux()
+type routeRegistrar interface {
+	Handle(string, http.Handler)
+	HandleFunc(string, func(http.ResponseWriter, *http.Request))
+}
+
+func (s server) registerRoutes(mux routeRegistrar, static http.Handler) {
 	if s.identity != nil {
 		mux.HandleFunc("GET /auth/login", s.identity.login)
 		mux.HandleFunc("GET /auth/callback", s.identity.callback)
@@ -134,6 +138,16 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/notifications", s.authorize(s.caseInbox, caseCoordinate))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/notifications/unread", s.authorize(s.caseInboxUnread, caseCoordinate))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/notifications/{id}/read", s.authorize(s.readCaseNotification, caseCoordinate))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/behavior/{id}/risk", s.authorize(s.entityRisk, eventsRead, alertsRead, casesRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/behavior", s.authorize(s.behavior, eventsRead, alertsRead, casesRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/asset-discoveries", s.authorize(s.discoverAssets, assetsRead, eventsRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/asset-discoveries/{event}", s.authorize(s.saveAsset, assetsRead, eventsRead, tenantSetup))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/tenable", s.authorize(s.tenableHealth, assetsRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/tenable/match", s.authorize(s.matchTenable, assetsRead, tenantSetup))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/findings", s.authorize(s.findings, assetsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/findings/{id}", s.authorize(s.findings, assetsRead))
+	mux.HandleFunc("POST /api/v1/tenants/{tenant}/findings", s.authorize(s.saveFinding, assetsRead, caseCoordinate))
+	mux.HandleFunc("PATCH /api/v1/tenants/{tenant}/findings/{id}", s.authorize(s.saveFinding, assetsRead, caseCoordinate))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/assets", s.authorize(s.listAssets, assetsRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/assets", s.authorize(s.saveAsset, assetsRead, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/assets/{id}", s.authorize(s.assetDetail, assetsRead, eventsRead, alertsRead, casesRead))
@@ -168,6 +182,7 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/compliance/schedules/{id}", s.authorize(s.saveComplianceSchedule, complianceRead, casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/compliance/schedules/{id}/runs", s.authorize(s.complianceRunHistory, complianceRead, casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/compliance/schedules/{id}/runs/{run}", s.authorize(s.scheduledComplianceReport, complianceRead, casesRead, alertsRead, eventsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/compliance/audit", s.authorize(s.auditLog, complianceRead, casesRead, alertsRead, eventsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/compliance/audit/{id}", s.authorize(s.auditEvidence, complianceRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/threat-intel/feeds", s.authorize(s.mispFeedStatus, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/threat-intel", s.authorize(s.listIndicators, operationsRead))
@@ -176,7 +191,10 @@ func (s server) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/dashboard/layout", s.authorize(s.saveDashboardLayout, operationsRead, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/dashboard/teams/{team}/presets", s.authorize(s.dashboardPresets, operationsRead))
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/dashboard/teams/{team}/presets", s.authorize(s.dashboardPresets, operationsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/connectors", s.authorize(s.connections, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations", s.authorize(s.operations, operationsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/live", s.authorize(s.livePipeline, operationsRead))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/performance", s.authorize(s.pipelinePerformance, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/health-history", s.authorize(s.connectorHistory, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/failed-records", s.authorize(s.failedRecords, operationsRead))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/operations/failed-records/{id}", s.authorize(s.failedRecordDetail, tenantSetup))
@@ -223,6 +241,11 @@ func (s server) routes(static http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 		static.ServeHTTP(w, r)
 	})
+}
+
+func (s server) routes(static http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	s.registerRoutes(mux, static)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -488,14 +511,20 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 		LEFT JOIN omnitrix.cases linked ON $5 AND (linked.tenant,linked.id)=(a.tenant,coalesce(c.id,a.triage_case_id))`
 	review := `EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(linked.tenant,linked.id)
 		AND r.state='active' AND r.playbook='priority_review' AND r.active_until>$6)`
+	// Keep the projected alert columns on the bounded newest-first page.
+	// Joining IDs back to alerts can otherwise scan the entire tenant queue.
+	from := "queued a"
+	order := "a.created_at DESC,a.id DESC"
 	query := `WITH queued AS (
-		SELECT id,created_at,0 AS score FROM omnitrix.alerts WHERE tenant=$1 AND ($4='' OR severity=$4)
+		SELECT tenant,id,created_at,event_id,title,severity,triage_case_id,rule_id,rule_version FROM omnitrix.alerts WHERE tenant=$1 AND ($4='' OR severity=$4)
 		AND ($2='' OR (created_at,id)<(SELECT created_at,id FROM omnitrix.alerts WHERE tenant=$1 AND id=nullif($2,'')::uuid))
 		ORDER BY created_at DESC,id DESC LIMIT $3
 	) `
 	args := []any{p.Tenant, after, pageSize + 1, severity, p.permits(casesRead), now}
 	if q.ranked() {
 		result.AsOf = &now
+		from = "queued JOIN omnitrix.alerts a ON a.tenant=$1 AND a.id=queued.id"
+		order = "queued.score DESC,queued.created_at DESC,queued.id DESC"
 		query = rankedQueueSQL(`SELECT a.id,a.created_at,a.severity,linked.status,linked.sla_deadline,linked.resolved_at,
 			linked.updated_at,`+review+` AS priority_review FROM omnitrix.alerts a`+joins+`
 			WHERE a.tenant=$1 AND ($4='' OR a.severity=$4)`, "$7", "$8::boolean", "$6::timestamptz")
@@ -508,9 +537,9 @@ func (s server) alerts(w http.ResponseWriter, r *http.Request, p session) {
 		     WHEN linked.status IN ('confirmed','benign') THEN
 		       CASE WHEN coalesce(linked.resolved_at,linked.updated_at)<=linked.sla_deadline THEN 'met' ELSE 'missed' END
 		     WHEN linked.sla_deadline<=$6 THEN 'overdue' ELSE 'within_sla' END,` + review + `
-		FROM queued JOIN omnitrix.alerts a ON a.tenant=$1 AND a.id=queued.id
+		FROM ` + from + `
 		JOIN omnitrix.events e ON (e.tenant,e.id)=(a.tenant,a.event_id)` + joins + `
-		ORDER BY queued.score DESC,queued.created_at DESC,queued.id DESC`
+		ORDER BY ` + order
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
@@ -579,6 +608,7 @@ func (s server) alert(w http.ResponseWriter, r *http.Request, p session) {
 			return err
 		}
 		item.Raw = string(raw)
+		item.Behavior = item.RuleID == behaviorRuleID && p.permits(casesRead) && p.permits(eventsRead)
 		item.IOCMatches, err = readIOCMatches(ctx, tx, p.Tenant, []string{item.EventID}, 96)
 		if err != nil {
 			return err
