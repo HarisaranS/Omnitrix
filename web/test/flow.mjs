@@ -592,7 +592,9 @@ try {
   await page.getByRole("heading", { name: "SOC 2 evidence report" }).waitFor();
   const links = [];
   for (const kind of ["case", "event", "audit"]) {
-    const evidence = page.locator('a[href*="evidence=' + kind + '"]').first();
+    const evidence = kind === "audit"
+      ? page.getByRole("region", { name: "Control evidence" }).getByRole("link", { name: "case.opened", exact: true })
+      : page.locator('a[href*="evidence=' + kind + '"]').first();
     await evidence.waitFor();
     links.push(await evidence.getAttribute("href"));
   }
@@ -620,7 +622,10 @@ try {
     await target.getByText(label, { exact: true }).waitFor();
     if (index === 0) await target.getByRole("heading", { name: "Failed sign-in", exact: true }).waitFor();
     if (index === 1) await target.getByRole("heading", { name: "browser-event", exact: true }).waitFor();
-    if (index === 2) await target.getByText(/Actor user:browser-analyst/).waitFor();
+    if (index === 2) {
+      await target.getByRole("heading", { name: "case.opened", exact: true }).waitFor();
+      await target.locator(".audit-record-facts dd").getByText("user:browser-analyst", { exact: true }).waitFor();
+    }
     await target.close();
   }
   await testComplianceSchedules({ page, url, tenant, otherTenant, secret });

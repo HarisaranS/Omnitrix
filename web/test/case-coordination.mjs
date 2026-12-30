@@ -88,7 +88,7 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   await handoff.getByRole("button", { name: "Mark as read", exact: true }).click();
   await handoff.getByText("Read", { exact: true }).waitFor();
   assert.equal(await reviewer.getByRole("region",{name:"Investigation details"}).count(),0);
-  await handoff.getByText("Case handed off", { exact: true }).click();
+  await handoff.getByRole("button", { name: title, exact: true }).click();
   await reviewer.getByRole("heading", { name: title, exact: true }).waitFor();
   await reviewer.getByRole("tab", { name: "Response actions", exact: true }).click();
   await reviewer.getByText("Assignment and handoffs", { exact: true }).click();

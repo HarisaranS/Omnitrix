@@ -139,7 +139,11 @@ if (args[0] === "sts") {
     assert.equal(await recovered, 0);
     const healthy = await waitForStatus("Poll succeeded");
     assert.match(await healthy.innerText(), /Attempt 2/);
-    assert.match(await healthy.innerText(), /Last successful poll/);
+    await healthy.getByRole("button", { name: "Health history for aws-cloudtrail", exact: true }).click();
+    const history = page.getByRole("region", { name: "Source health history", exact: true });
+    const lastPoll = history.locator(".connector-facts > div").filter({ hasText: "Last successful poll" });
+    await lastPoll.waitFor();
+    assert.doesNotMatch(await lastPoll.innerText(), /None reported/);
     assert.equal(await poll("replay"), 0);
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     const drained = page.getByText(/^0 pending of /);
@@ -210,8 +214,8 @@ if (args[0] === "sts") {
     await page.getByLabel("Disposition", { exact: true }).selectOption("confirmed");
     await page.getByLabel("Analyst notes", { exact: true }).fill(note);
     await page.getByRole("button", { name: "Save disposition", exact: true }).click();
-    const saved = page.getByRole("button", { name: /Failed sign-in Confirmed/i });
-    await saved.waitFor();
+    await page.getByRole("region", { name: "Case content", exact: true })
+      .locator(".case-stage-pill").getByText("Confirmed", { exact: true }).waitFor();
     await page.reload();
     await page.getByRole("tab", { name: "Timeline", exact: true }).click();
     await page.getByText("Activity timeline", { exact: true }).click();
