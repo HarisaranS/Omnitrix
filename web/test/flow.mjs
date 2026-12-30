@@ -779,9 +779,11 @@ try {
   await page.getByLabel("Owner", { exact: true }).fill("Endpoint operations");
   await page.getByRole("combobox", { name: "Criticality" }).selectOption("high");
   await page.getByRole("button", { name: "Save asset" }).click();
-  await page.getByRole("region", { name: "Asset details" }).getByRole("link", { name: "mde-latest" }).waitFor();
   const deviceDetail = page.getByRole("region", { name: "Asset details" });
-  await deviceDetail.getByText("Device profile · endpoint-latest", { exact: true }).click();
+  const assetView = deviceDetail.getByRole("group", { name: "Asset view", exact: true });
+  await assetView.getByRole("button", { name: "Evidence", exact: true }).click();
+  await deviceDetail.getByRole("link", { name: "mde-latest", exact: true }).waitFor();
+  await assetView.getByRole("button", { name: "Device profile", exact: true }).click();
   await deviceDetail.getByText("endpoint-01", { exact: true }).waitFor();
   await deviceDetail.getByText("Endpoint operations", { exact: true }).waitFor();
   await deviceDetail.getByText("high", { exact: true }).waitFor();

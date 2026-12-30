@@ -14,7 +14,7 @@ export async function testInvestigationGraph({ page, url, tenant, otherTenant, s
   await pivot("Entity pilot-analyst");
   await pivot("Identity " + entraActor);
   await pivot("Event Entra sign-in");
-  await graph.getByRole("heading", { name: "Entra sign-in", exact: true }).waitFor();
+  await graph.getByRole("heading", { name: "Entra sign-in", exact: true, level: 3 }).waitFor();
 
   const eventHref = await graph.getByRole("link", { name: "Open event evidence", exact: true }).getAttribute("href");
   const eventID = new URL(eventHref, url).searchParams.get("id");
@@ -29,7 +29,7 @@ export async function testInvestigationGraph({ page, url, tenant, otherTenant, s
   }
 
   await pivot("Back one pivot");
-  await graph.getByRole("heading", { name: entraActor, exact: true }).waitFor();
+  await graph.getByRole("heading", { name: entraActor, exact: true, level: 3 }).waitFor();
   await pivot("Return to starting record");
   await graph.getByRole("link", { name: "Open case evidence", exact: true }).waitFor();
 
