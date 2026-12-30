@@ -384,7 +384,7 @@ export async function testAliasSuggestions({ page, url, tenant, otherTenant, oth
   await page.goto(url + "/?" + new URLSearchParams({ tenant, evidence: "case", id: caseID }));
   await page.getByText("Investigation graph", { exact: true }).click();
   const graph = page.getByRole("region", { name: "Investigation graph", exact: true });
-  await graph.getByRole("button", { name: /Event reopened-live-identity-start/ }).waitFor();
+  await graph.getByRole("button", { name: "Event reopened-live-identity-start", exact: true }).waitFor();
   await page.getByRole("tab", { name: "Evidence", exact: true }).click();
   await page.getByText("SOC Copilot", { exact: true }).click();
   await page.getByRole("button", { name: "Generate summary", exact: true }).click();
