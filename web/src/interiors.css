@@ -1151,13 +1151,10 @@ html:root[data-theme] .case-reader .investigation-tabs button[role=tab][aria-sel
     min-height:0;overflow:auto;scrollbar-gutter:stable;scroll-padding-block:62px 16px;
   }
 }
-@media (min-height:600px) {
+@media (min-width:1101px) and (min-height:600px) {
   html:root[data-theme] .case-reader .investigation-tabs [role=tablist] {
     position:sticky;top:0;z-index:2;background:var(--surface-2);
   }
-}
-@media (max-width:1100px) and (min-height:600px) {
-  .case-reader .investigation-tabs [role=tabpanel] :focus {scroll-margin-block-start:104px}
 }
 
 .case-lane[data-drop-target=true] {

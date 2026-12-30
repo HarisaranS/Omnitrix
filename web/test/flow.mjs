@@ -67,6 +67,12 @@ async function listenAddress() {
   return address;
 }
 
+async function caseListRow(page, name) {
+  await page.getByRole("group", { name: "Case layout", exact: true })
+    .getByRole("button", { name: "List", exact: true }).click();
+  return page.getByRole("region", { name: "Case queue", exact: true }).getByRole("button", { name });
+}
+
 async function waitForAPI(instance, url) {
   const readyBy = Date.now() + 10000;
   for (;;) {
@@ -435,7 +441,7 @@ try {
   assert.equal(steps[0].matches, true);
   assert.equal(plan.authored_playbook_id, playbook.id);
   assert.equal(plan.duration_minutes, 12);
-  await page.getByRole("list", { name: "Playbook step preview" }).getByText("Hold disposition", { exact: true }).waitFor();
+  await page.getByRole("region", { name: "Workflow canvas" }).getByText("Hold disposition", { exact: true }).waitFor();
   assert.equal(await page.getByText("Disposition hold active", { exact: true }).count(), 0);
   const altered = await fetch(responsePath, { method: "POST", headers: requestHeaders,
     body: JSON.stringify({ ...plan, duration_minutes: 60, reason: "Preserve the evidence." }) });
@@ -454,7 +460,7 @@ try {
   });
   await reviewer.goto(url);
   await reviewer.getByRole("button", { name: "Cases", exact: true }).click();
-  await reviewer.getByRole("button", { name: /Failed sign-in Open/i }).click();
+  await (await caseListRow(reviewer, /Failed sign-in Open/i)).click();
   await reviewer.getByRole("tab", { name: "Response actions", exact: true }).click();
   await reviewer.getByText("Response playbooks", { exact: true }).click();
   await reviewer.getByRole("button", { name: "Approve and execute" }).click();
@@ -471,7 +477,7 @@ try {
   async function submitSequence() {
     await page.getByRole("button", { name: "Dry run", exact: true }).click();
     const preview = page.locator("form").filter({ has: page.getByRole("button", { name: "Request approval" }) })
-      .getByRole("list", { name: "Playbook step preview" });
+      .getByRole("region", { name: "Workflow canvas" });
     await preview.getByText("Priority review", { exact: true }).waitFor();
     assert.equal(await preview.getByText(/Condition matched/).count(), 2);
     await page.getByLabel("Response reason").fill("Prioritize the investigation and preserve its disposition.");
@@ -525,10 +531,10 @@ try {
   await reviewer.getByText("Disposition hold active", { exact: true }).waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.getByText("Preserve investigation · Rolled back").waitFor();
-  await page.getByLabel("Disposition").selectOption("benign");
+  await page.getByLabel("Disposition", { exact: true }).selectOption("benign");
   await page.getByLabel("Analyst notes").fill("Reviewed the source event in the browser flow.");
   await page.getByRole("button", { name: "Save disposition" }).click();
-  await page.getByRole("button", { name: /Failed sign-in Benign/i }).waitFor();
+  await (await caseListRow(page, /Failed sign-in Benign/i)).waitFor();
   const savedCatalog = await fetch(catalogRoot + tenant + "/playbooks", { headers: requestHeaders });
   const sequence = (await savedCatalog.json()).find(({ title }) => title === "Prioritize and preserve");
   const skipPreview = await fetch(responsePath + "/preview", { method: "POST", headers: requestHeaders,
@@ -537,7 +543,7 @@ try {
   assert.deepEqual((await skipPreview.json()).steps.map(({ matches }) => matches), [true, false]);
   await page.reload();
   await page.getByRole("button", { name: "Cases", exact: true }).click();
-  await page.getByRole("button", { name: /Failed sign-in Benign/i }).click();
+  await (await caseListRow(page, /Failed sign-in Benign/i)).click();
   await page.getByRole("tab", { name: "Response actions", exact: true }).click();
   assert.equal(await page.getByLabel("Analyst notes").inputValue(), "Reviewed the source event in the browser flow.");
 
@@ -619,7 +625,7 @@ try {
   }
   await testComplianceSchedules({ page, url, tenant, otherTenant, secret });
   await page.getByRole("button", { name: "Cases", exact: true }).click();
-  await page.getByRole("button", { name: /Failed sign-in Benign/i }).click();
+  await (await caseListRow(page, /Failed sign-in Benign/i)).click();
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
     const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
@@ -799,7 +805,7 @@ try {
   await page.getByRole("region", { name: "Defender observations" }).getByRole("link").first().click();
   await page.getByRole("heading", { name: "mde-latest", exact: true }).waitFor();
   await page.getByRole("button", { name: "Cases", exact: true }).click();
-  await page.getByRole("button", { name: /Defender endpoint alert Open/i }).click();
+  await (await caseListRow(page, /Defender endpoint alert Open/i)).click();
   assert.equal((await sendEndpoint("mde-foreign", providerTenant, "endpoint-latest", endpointTime, {
     token: foreignDefenderToken, title: "Foreign Defender observation",
   })).status, "accepted");

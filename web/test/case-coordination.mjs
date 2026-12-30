@@ -126,8 +126,8 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   await detail.getByText("Priority 75/100", { exact: true }).click();
   await detail.getByText("SLA overdue · +15", { exact: true }).waitFor();
   await detail.getByRole("button", { name: "Review disposition" }).click();
-  assert(await reviewer.getByLabel("Disposition").evaluate((field) => field === document.activeElement));
-  await reviewer.getByLabel("Disposition").selectOption("benign");
+  assert(await reviewer.getByLabel("Disposition", { exact: true }).evaluate((field) => field === document.activeElement));
+  await reviewer.getByLabel("Disposition", { exact: true }).selectOption("benign");
   await reviewer.getByLabel("Analyst notes").fill("Reviewed after the handoff.");
   await reviewer.getByLabel("File a closure report").check();
   await reviewer.getByLabel("Findings", { exact: true }).fill("The service owner confirmed this was authorized activity.");
@@ -141,6 +141,7 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   if (await filters.getByRole("button", { name: "Filters", exact: true }).getAttribute("aria-expanded") === "false") await filters.getByRole("button", { name: "Filters", exact: true }).click();
   assert.equal(await filters.getByLabel("Case status").inputValue(), "active");
   assert.equal(await filters.getByLabel("Sort by").inputValue(), "priority");
+  await page.getByRole("group", { name: "Case layout" }).getByRole("button", { name: "List", exact: true }).click();
   const activeQueue = page.getByRole("region", { name: "Case queue", exact: true });
   await activeQueue.waitFor();
   assert.equal(await activeQueue.getByRole("button", { name: /Unexpected cloud API activity.*Benign/ }).count(), 0);

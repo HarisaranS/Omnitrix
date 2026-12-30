@@ -122,6 +122,7 @@ export async function testAlertGroups({ page, tenant, otherTenant, secret, url, 
   await filters.getByLabel("Case status").selectOption("confirmed");
   await filters.getByLabel("Assignment").selectOption("unassigned");
   await filters.getByRole("button", { name: "Apply filters" }).click();
+  await page.getByRole("group", { name: "Case layout" }).getByRole("button", { name: "List", exact: true }).click();
   const caseQueue = page.getByRole("region", { name: "Case queue", exact: true });
   await caseQueue.getByRole("button", { name: /Failed sign-in.*Confirmed/ }).first().waitFor();
   await filters.getByRole("button", { name: "Filters", exact: true }).click();

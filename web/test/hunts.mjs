@@ -35,7 +35,9 @@ export async function testHunts({page,url,tenant,otherTenant,secret}) {
   assert.equal((await post("Bad range",{...hunt.filters,period:"custom",from:"2026-03-01T00:00:00Z",to:"2026-03-09T00:00:00Z"})).status,400);
   await page.reload();
   await page.getByRole("button",{name:"Events",exact:true}).click();
+  await page.getByRole("button", { name: "Show query", exact: true }).click();
   await page.getByLabel("My saved hunts").selectOption(hunt.id);
+  await page.locator(".hunt-advanced summary").click();
   assert.equal(await page.getByLabel("Actor or message").inputValue(),"Earlier");
   assert.equal(await editor.inputValue(),expression);
   await page.getByRole("button", { name: "Timeline & fields", exact: true }).click();

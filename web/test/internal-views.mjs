@@ -63,7 +63,7 @@ export async function testInternalViews({browser,origin,secret,caseURL}) {
       await check("asset","form:has(input[name=hostname])");
       await go("Threat intel");
       await page.getByText("Import indicator feed",{exact:true}).click();
-      await check("import","form:has(input[name=feed])");
+      await check("import","form.feed-import");
       await go("Rules");
       await button("New rule").click();
       await page.getByLabel("Rule title",{exact:true}).fill("Multiple failed sign-ins before success");
