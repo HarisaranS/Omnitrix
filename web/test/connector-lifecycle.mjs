@@ -68,10 +68,28 @@ export async function testConnectorLifecycle({ url, tenant, otherTenant, secret,
       assert.equal((await request("tenants/" + foreignWorkspace + "/alerts/" + row.first_event_alert_id, foreignSubject)).status, 404);
       assert(!results.has(row.first_event_id));
       results.set(row.first_event_id, row.first_event_alert_id);
+      if (workspace === tenant && provider === "entra") {
+        for (let i = 0; i < 8; i++) {
+          assert.equal((await request("ingest/status", subject, {state:"error",error_code:errorCode,attempt:1}, token)).status,204);
+          assert.equal((await request("ingest/status", subject, {state:"healthy",attempt:1}, token)).status,204);
+        }
+      }
     }
   }
   const click = name => page.getByRole("button", {name,exact:true}).click();
   await click("Connectors");
+  await click("Connector catalog");
+  const catalog=page.getByRole("region",{name:"Connector catalog",exact:true});
+  await catalog.getByText("ServiceNow Security Incident Response",{exact:true}).waitFor();
+  await catalog.getByLabel("Search connectors").fill("crowdstrike");
+  assert.equal(await catalog.getByRole("listitem").count(),2);
+  await catalog.getByLabel("Category").selectOption("Network and email");
+  await catalog.getByText("No matching connector options.").waitFor();
+  await click("Clear filters");
+  const tenable=catalog.getByRole("listitem").filter({hasText:"Tenable Vulnerability Management"});
+  await tenable.locator("summary").press("Enter");
+  await tenable.getByText("deploy/TENABLE.md",{exact:true}).waitFor();
+  await click("Event sources");
   await page.getByLabel("Source or provider").fill("lifecycle-entra");
   await click("Search");
   const sourceRow=page.locator(".connection-row").filter({hasText:"lifecycle-entra"});
@@ -84,6 +102,18 @@ export async function testConnectorLifecycle({ url, tenant, otherTenant, secret,
   const samples=pane.locator(".health-strip a");
   await samples.first().click();
   assert.equal(await pane.locator("li:focus").count(),1);
+  const viewport=page.viewportSize();
+  await page.setViewportSize({width:1440,height:640});
+  const scroller=pane.getByRole("region",{name:"Scrollable details"});
+  await scroller.evaluate(node=>node.scrollTop=0);
+  await scroller.hover();
+  await page.mouse.wheel(0,400);
+  await page.waitForFunction(()=>document.querySelector('[aria-label="Connection details"] .record-pane-content')?.scrollTop>0);
+  await page.setViewportSize({width:390,height:640});
+  assert.equal(await scroller.evaluate(node=>node.scrollHeight<=node.clientHeight+1),true);
+  await pane.locator("li[id^=health-]").last().scrollIntoViewIfNeeded();
+  assert(await pane.locator("li[id^=health-]").last().evaluate(node=>node.getBoundingClientRect().bottom<=window.innerHeight+1));
+  if (viewport) await page.setViewportSize(viewport);
   await pane.getByRole("button",{name:"Refresh history",exact:true}).click();
   await pane.getByRole("button",{name:"Manage source",exact:true}).click();
   await page.getByRole("region",{name:"Connector management"}).getByText("secret://fixture/entra",{exact:true}).waitFor();

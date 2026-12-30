@@ -4,13 +4,10 @@ import { createRoot } from "react-dom/client";
 import "./style.css";
 import "./offline-verifier.css";
 
-type Receipt = {
-  export_id: string | null;
-  auditor_package_sha256: string | null;
-  signing_key_id: string | null;
-  result: "verified" | "failed";
-};
-type Completion = { receipt: Receipt; error?: string };
+import { VerificationFields } from "./verification-fields";
+import type { VerificationReceipt } from "./verification-fields";
+
+type Completion = { receipt: VerificationReceipt; error?: string };
 type Theme = "light" | "dark";
 
 const THEME_STORAGE_KEY = "omnitrix-theme";
@@ -41,7 +38,7 @@ const fileFields = [
   { name: "key", title: "Trusted public key", accept: ".pem", limit: 8192, size: "8 KiB" },
 ];
 
-function downloadReceipt(receipt: Receipt) {
+function downloadReceipt(receipt: VerificationReceipt) {
   const file = new Blob([JSON.stringify(receipt, null, 2) + "\n"], { type: "application/json" });
   const url = URL.createObjectURL(file);
   const link = document.createElement("a");
@@ -76,6 +73,7 @@ function startVerifier(): Worker {
 
 function OfflineVerifier() {
   const worker = useRef<Worker | null>(null);
+  const resultHeading = useRef<HTMLHeadingElement>(null);
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const [busy, setBusy] = useState(false);
@@ -116,6 +114,10 @@ function OfflineVerifier() {
       worker.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (completion) resultHeading.current?.focus();
+  }, [completion]);
 
   function clearResult() {
     setCompletion(undefined);
@@ -168,7 +170,7 @@ function OfflineVerifier() {
   );
 
   return <>
-    <header className="topbar">
+    <header className="topbar offline-topbar">
       {standalone ? <span className="brand">{brandContent}</span> : <a className="brand" href="/">{brandContent}</a>}
       <div className="topbar-actions">
         <button
@@ -184,7 +186,6 @@ function OfflineVerifier() {
     </header>
     <main className="offline-verifier">
       <header className="offline-intro">
-        <p className="eyebrow">Audit handoff <span>/</span> Offline verification</p>
         <h1>Offline evidence verifier</h1>
         <p className="page-subtitle">Verify a signed case export and save a JSON receipt. The selected files stay in this browser.</p>
         {status === "loading" && <p role="status">Loading local verifier…</p>}
@@ -192,11 +193,11 @@ function OfflineVerifier() {
         {status === "unavailable" && <p role="alert" className="inline-alert">The verifier could not start. {standalone ? "Open the downloaded HTML in a browser with WebAssembly and Worker support." : "Open this page while connected in a browser with WebAssembly support."}</p>}
       </header>
       <form className="panel offline-form" onSubmit={verify} onChange={clearResult}>
-        <fieldset disabled={busy}>
+        <fieldset disabled={busy} className="offline-files">
           <legend>Evidence and trust files</legend>
           {fileFields.map((field) => <label className="offline-file" key={field.name}>
             <span>{field.title} <small>Up to {field.size}</small></span>
-            <input type="file" name={field.name} accept={field.accept} required />
+            <input className="verification-file-input" type="file" name={field.name} accept={field.accept} required />
           </label>)}
         </fieldset>
         <fieldset disabled={busy} className="offline-trust">
@@ -212,18 +213,16 @@ function OfflineVerifier() {
         {inputError && <p role="alert" className="form-alert">{inputError}</p>}
       </form>
       {completion && <section className="panel offline-result" aria-label="Verification result">
-        <p><span className={"audit-result audit-result-" + completion.receipt.result}>
-          {completion.receipt.result === "verified" ? "Verified" : "Verification failed"}
-        </span></p>
-        <h2 className={completion.receipt.result === "verified" ? "offline-ready" : undefined}>
-          {completion.receipt.result === "verified" ? "Case evidence verified" : "Verification failed"}
-        </h2>
+        <header className="offline-result-head">
+          <h2 ref={resultHeading} tabIndex={-1}>
+            {completion.receipt.result === "verified" ? "Case evidence verified" : "Verification failed"}
+          </h2>
+          <span className={"audit-result audit-result-" + completion.receipt.result}>
+            {completion.receipt.result === "verified" ? "Verified" : "Failed"}
+          </span>
+        </header>
         {completion.error && <p role="alert" className="inline-alert">{completion.error}</p>}
-        <dl className="audit-fields">
-          <div><dt>Export ID</dt><dd>{completion.receipt.export_id ?? "Unavailable"}</dd></div>
-          <div><dt>Auditor package SHA-256</dt><dd><code>{completion.receipt.auditor_package_sha256 ?? "Unavailable"}</code></dd></div>
-          <div><dt>Evidence signing key ID</dt><dd><code>{completion.receipt.signing_key_id ?? "Unavailable"}</code></dd></div>
-        </dl>
+        <VerificationFields receipt={completion.receipt}/>
         <div className="form-actions">
           <button type="button" className="btn-secondary" onClick={() => downloadReceipt(completion.receipt)}>Download JSON receipt</button>
         </div>

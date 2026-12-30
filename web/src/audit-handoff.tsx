@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, MouseEvent } from "react";
+import { VerificationFields } from "./verification-fields";
+import type { VerificationReceipt } from "./verification-fields";
 
 const packageFilename = "omnitrix-auditor-package.json";
 const fingerprintPattern = /^[a-f0-9]{64}$/;
@@ -7,14 +9,7 @@ const issuerPattern = /^[a-z0-9][a-z0-9_.:-]{0,127}$/i;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 type DownloadedPackage = { issuer: string; fingerprint: string };
-type Receipt = {
-  export_id: string | null;
-  auditor_package_sha256: string | null;
-  signing_key_id: string | null;
-  result: "verified" | "failed";
-};
-
-function parseReceipt(input: unknown): Receipt {
+function parseReceipt(input: unknown): VerificationReceipt {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new Error("Select a JSON receipt from the Omnitrix verifier.");
   }
@@ -150,7 +145,7 @@ function useAuditorPackage(tenant:string) {
 }
 
 function ReceiptPreview({fingerprint}:{fingerprint?:string}) {
-  const [receipt,setReceipt]=useState<Receipt>();
+  const [receipt,setReceipt]=useState<VerificationReceipt>();
   const [receiptError,setReceiptError]=useState("");
   const receiptVersion=useRef(0);
   useEffect(()=>()=>{receiptVersion.current++;},[]);
@@ -178,23 +173,19 @@ function ReceiptPreview({fingerprint}:{fingerprint?:string}) {
       <p className="muted">Preview the verifier’s JSON receipt locally. The file stays in your browser.</p>
       <label className="audit-file">
         <span>Choose verification receipt</span>
-        <input type="file" accept=".json,application/json" onChange={previewReceipt} />
+        <input className="verification-file-input" type="file" accept=".json,application/json" onChange={previewReceipt} />
       </label>
       {receiptError && <p role="alert">{receiptError}</p>}
       {receipt && <div className="audit-receipt-preview" aria-label="Receipt preview" role="region">
-        <p><span className={"audit-result audit-result-" + receipt.result}>
+        <header className="receipt-preview-head"><strong>Result</strong><span className={"audit-result audit-result-" + receipt.result}>
           {receipt.result === "verified" ? "Receipt reports verified" : "Receipt reports failed"}
-        </span></p>
+        </span></header>
         {fingerprint && receipt.auditor_package_sha256 && <p className="muted">
           {fingerprint === receipt.auditor_package_sha256
             ? "Receipt fingerprint matches this download."
             : "Receipt fingerprint differs from this download."}
         </p>}
-        <dl className="audit-fields">
-          <div><dt>Export ID</dt><dd>{receipt.export_id ?? "Unavailable"}</dd></div>
-          <div><dt>Auditor package SHA-256</dt><dd><code>{receipt.auditor_package_sha256 ?? "Unavailable"}</code></dd></div>
-          <div><dt>Evidence signing key ID</dt><dd><code>{receipt.signing_key_id ?? "Unavailable"}</code></dd></div>
-        </dl>
+        <VerificationFields receipt={receipt}/>
       </div>}
     </div>;
 }
@@ -208,12 +199,14 @@ export function ComplianceVerification({tenant}:{tenant:string}) {
         <p>Get the current signed trust bundle and revocation list for case evidence verification.</p>
         <a className="audit-action audit-primary" href={packageURL} aria-disabled={busy||undefined}
           onClick={downloadPackage}>Download auditor package</a>
-        {busy&&<p role="status">Preparing auditor package…</p>}
-        {downloadError&&<p role="alert">{downloadError}</p>}
-        {download&&<dl className="audit-fields">
-          <div><dt>Issuer</dt><dd>{download.issuer}</dd></div>
-          <div><dt>Auditor package SHA-256</dt><dd><code>{download.fingerprint}</code></dd></div>
-        </dl>}
+        {(busy||downloadError||download)&&<div className="audit-package-result">
+          {busy&&<p role="status">Preparing auditor package…</p>}
+          {downloadError&&<p role="alert">{downloadError}</p>}
+          {download&&<dl className="audit-fields">
+            <div><dt>Issuer</dt><dd>{download.issuer}</dd></div>
+            <div><dt>Auditor package SHA-256</dt><dd><code>{download.fingerprint}</code></dd></div>
+          </dl>}
+        </div>}
       </article>
       <article>
         <h2>Offline verifier</h2>
@@ -248,7 +241,7 @@ export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: s
     }
   }
 
-  return <section className="audit-handoff" aria-label="Audit handoff">
+  return <section className="audit-handoff case-audit-handoff" aria-label="Audit handoff">
     <header>
       <h3>Audit handoff</h3>
       <p className="muted">Download the case evidence and current trust materials, then verify the export offline.</p>
@@ -264,8 +257,10 @@ export function AuditHandoff({ casePath, tenant }: { casePath: string; tenant: s
         <p>Current signed trust bundle, signed revocation list, and their fingerprints.</p>
         <a className="audit-action audit-primary" href={packageURL} aria-disabled={busy || undefined}
           onClick={downloadPackage}>Download auditor package</a>
-        {busy && <p role="status">Preparing auditor package…</p>}
-        {downloadError && <p role="alert">{downloadError}</p>}
+        {(busy || downloadError) && <div className="audit-package-result">
+          {busy && <p role="status">Preparing auditor package…</p>}
+          {downloadError && <p role="alert">{downloadError}</p>}
+        </div>}
       </article>
     </div>
     <details className="audit-standalone">

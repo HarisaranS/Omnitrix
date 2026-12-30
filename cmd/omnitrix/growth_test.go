@@ -443,6 +443,83 @@ func TestGrowthFlow(t *testing.T) {
 		t.Fatal("priority response remained effective after expiry")
 	}
 
+	var sequence authoredPlaybook
+	call("POST", path+"/playbooks", "admin", map[string]any{
+		"title": "Queued case review", "steps": []playbookStep{{Action: "priority_review", Minutes: 5}},
+	}, 201, &sequence)
+	queue := func() responseRun {
+		t.Helper()
+		var plan map[string]any
+		call("POST", responsePath+"/preview", "admin", map[string]string{"authored_playbook_id": sequence.ID}, 200, &plan)
+		delete(plan, "steps")
+		delete(plan, "effect")
+		plan["reason"] = "Verify the durable worker"
+		call("POST", responsePath, "admin", plan, 201, nil)
+		var queued responseRun
+		approval := responsePath + "/" + plan["id"].(string) + "/approve"
+		for range 2 {
+			call("POST", approval, "reviewer", map[string]any{}, 200, &queued)
+			if queued.State != "queued" || queued.QueuedAt == nil || queued.Until != nil {
+				t.Fatalf("approval did not preserve a queued run: %+v", queued)
+			}
+		}
+		return queued
+	}
+	queued := queue()
+	call("GET", casePath, "admin", nil, 200, &current)
+	if current.PriorityReview {
+		t.Fatal("approval applied a case effect before the worker ran")
+	}
+	if err := s.db.transaction(ctx, a, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE omnitrix.cases SET revision=revision+1 WHERE tenant=$1 AND id=$2`, a, opened.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	worker := server{db: store{pool}, config: cfg}
+	if processed, err := worker.executeQueuedResponse(ctx, b); err != nil || processed {
+		t.Fatalf("foreign workspace claimed the run: %v, %v", processed, err)
+	}
+	if processed, err := worker.executeQueuedResponse(ctx, a); err != nil || !processed {
+		t.Fatalf("worker did not consume the queued run: %v, %v", processed, err)
+	}
+	var staleRun responseRun
+	call("POST", responsePath+"/"+queued.ID+"/approve", "reviewer", map[string]any{}, 200, &staleRun)
+	if staleRun.State != "failed" || staleRun.Failure != "case_changed" {
+		t.Fatalf("worker accepted a stale plan: %+v", staleRun)
+	}
+	queued = queue()
+	type workerResult struct {
+		processed bool
+		err       error
+	}
+	results := make(chan workerResult, 2)
+	for range 2 {
+		go func() {
+			processed, err := worker.executeQueuedResponse(ctx, a)
+			results <- workerResult{processed, err}
+		}()
+	}
+	executions := 0
+	for range 2 {
+		result := <-results
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		if result.processed {
+			executions++
+		}
+	}
+	call("GET", casePath, "admin", nil, 200, &current)
+	if executions != 1 || !current.PriorityReview {
+		t.Fatalf("expected exactly one worker to apply the response, got %d", executions)
+	}
+	call("POST", responsePath+"/"+queued.ID+"/rollback", "reviewer", map[string]any{}, 200, nil)
+	call("GET", casePath, "admin", nil, 200, &current)
+	if current.PriorityReview {
+		t.Fatal("rolling back the queued execution left a case effect")
+	}
+
 	copilotPath := casePath + "/copilot"
 	var snap *summarySnapshot
 	call("GET", copilotPath, "admin", nil, 200, &snap)
@@ -663,7 +740,7 @@ func TestGrowthFlow(t *testing.T) {
 
 		var executed, rolledBack int
 		if err := archive.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='response.executed'),
-            count(*) FILTER (WHERE action='response.rolled_back') FROM omnitrix.audit WHERE tenant=$1`, a).Scan(&executed, &rolledBack); err != nil || executed != 2 || rolledBack != 2 {
+            count(*) FILTER (WHERE action='response.rolled_back') FROM omnitrix.audit WHERE tenant=$1`, a).Scan(&executed, &rolledBack); err != nil || executed != 3 || rolledBack != 3 {
 			t.Fatalf("unexpected response audit counts: %d %d %v", executed, rolledBack, err)
 		}
 		var summaries, ratings int
@@ -796,7 +873,8 @@ func TestGrowthFlow(t *testing.T) {
 		cursor = batch.Next
 	}
 	if kinds["note"] != 56 || kinds["alert_linked"] != 1 || kinds["event_linked"] != 1 ||
-		kinds["case.opened"] != 1 || kinds["case.sla_escalated"] != 1 || kinds["response.rolled_back"] != 2 || kinds["disposition_note"] != 1 {
+		kinds["case.opened"] != 1 || kinds["case.sla_escalated"] != 1 || kinds["response.rolled_back"] != 3 ||
+		kinds["response.queued"] != 2 || kinds["disposition_note"] != 1 {
 		t.Fatalf("incomplete case timeline: %+v", kinds)
 	}
 

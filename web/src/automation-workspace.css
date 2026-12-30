@@ -1,0 +1,141 @@
+.soar .studio-layout {margin-block-start:14px}
+.soar .soar-trigger-layout {grid-template-columns:minmax(0,1fr)}
+.soar .soar-run-list {margin:0}
+.soar .soar-run-list .soar-card {padding:0}
+.soar .soar-run-detail {display:grid;gap:14px;min-width:0}
+.soar .soar-run-detail h2,.soar-reason p {margin:0}
+.soar .soar-run-facts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr))}
+.soar .soar-run-facts dd {overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.soar .soar-reason {display:grid;gap:5px}
+.soar .soar-state:is([data-state=queued],[data-state=waiting]) {color:var(--accent)}
+.soar .studio-layout:has(.record-pane[data-full=true]) {grid-template-columns:minmax(0,1fr)}
+.soar .studio-layout:has(.record-pane[data-full=true]) > :not(.record-pane) {display:none}
+.soar .record-pane[data-scroll-content=true] .record-pane-content {min-height:0;overscroll-behavior:contain}
+html:root[data-theme] .soc-content .soar :is(.soar-actions,.soar-controls,.record-tools,.editor-actions) button {
+  border-radius:999px;
+}
+html:root[data-theme] .soc-content button.soar-run-row {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:7px;
+  width:100%;padding:14px;text-align:start;white-space:normal;overflow-wrap:anywhere;
+  color:var(--text);background:var(--surface);border:1px solid transparent;border-radius:11px;
+}
+.soar-run-row > span:last-child {grid-column:1/-1;color:var(--muted);font-size:12px}
+html:root[data-theme] .soc-content button.soar-run-row[aria-expanded=true] {
+  border-color:var(--accent-line);background:var(--accent-soft);
+}
+
+.soar-flow {container-type:inline-size;min-width:0;margin:0}
+.soar-canvas-frame {container-type:inline-size;min-width:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.soar-canvas-tools {display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px;border-bottom:1px solid var(--line);background:var(--surface)}
+.soar-canvas-tools output {min-width:42px;text-align:center;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.soar-viewport {
+  min-height:140px;max-height:min(46dvh,370px);overflow:auto;overscroll-behavior:contain;cursor:grab;
+  background-color:var(--inset);
+  background-image:radial-gradient(var(--line-strong) .75px,transparent .75px);
+  background-size:14px 14px;
+}
+.soar-viewport:active {cursor:grabbing}
+.soar-viewport:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.soar-flow .soar-canvas {
+  --flow-gap:24px;
+  display:grid;grid-auto-rows:1fr;gap:var(--flow-gap);list-style:none;margin:0;padding:16px;
+}
+.soar-canvas li {position:relative;min-width:0;margin:0}
+.soar-canvas li:has(.soar-drag-handle) .soar-node {padding-inline-end:29px}
+.soar-drag-handle {
+  position:absolute;inset-inline-end:4px;top:50%;transform:translateY(-50%);
+  display:grid;place-items:center;width:22px;min-height:32px;border-radius:6px;
+  color:var(--muted);font-size:17px;cursor:grab;user-select:none;
+}
+.soar-drag-handle:hover {color:var(--accent);background:var(--inset)}
+.soar-canvas li[data-error-action] .soar-node {border-style:dashed;border-color:var(--sev-high)}
+.soar-canvas li[data-error-action] .soar-node-icon {color:var(--sev-high)}
+.soar-canvas li[data-error-action]::before {opacity:.7;background:var(--sev-high)}
+.soar-canvas li[data-drop=true] .soar-node {outline:2px dashed var(--accent);outline-offset:2px}
+.soar-canvas li + li::before,.soar-canvas li + li::after {content:"";position:absolute;pointer-events:none}
+.soar-canvas li + li::before {height:var(--flow-gap);width:1px;left:50%;bottom:100%;background:var(--line-strong)}
+.soar-canvas li + li::after {
+  width:6px;height:6px;left:50%;top:-8px;
+  border-right:1px solid var(--line-strong);border-bottom:1px solid var(--line-strong);
+  transform:translateX(-50%) rotate(45deg);
+}
+html:root[data-theme] .soc-content button.soar-node {
+  display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:9px;
+  min-width:0;width:100%;height:100%;padding:10px;text-align:start;white-space:normal;overflow-wrap:anywhere;
+  background:var(--surface);color:var(--text);border:1px solid var(--line-strong);border-radius:9px;
+}
+html:root[data-theme] .soc-content button.soar-node[aria-pressed=true] {border-color:var(--accent);background:var(--accent-soft)}
+.soar-node-icon {display:grid;place-items:center;width:26px;height:26px;border-radius:7px;color:var(--accent);background:var(--inset);font-size:17px}
+[data-kind=approval] .soar-node-icon {color:var(--sev-medium)}
+[data-kind=wait] .soar-node-icon {color:var(--sev-medium)}
+[data-kind=condition] .soar-node-icon, [data-kind=sub-workflow] .soar-node-icon {color:var(--accent)}
+[data-kind=action] .soar-node-icon {color:var(--series-events)}
+.soar-node-copy {display:grid;min-width:0;gap:3px}
+.soar-node-copy strong,.soar-node-inspector strong {font-size:13px;line-height:1.35}
+.soar-node-copy :is(small,span),.soar-node-inspector p {color:var(--muted);font-size:12px;line-height:1.4}
+.soar-node-inspector {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:12px 0 0}
+.soar-node-inspector p {margin:3px 0 0}
+.soar-editor-layout {display:grid;gap:20px;min-width:0;padding:clamp(12px,2cqi,22px)}
+.soar-editor-layout > * {min-width:0}
+.soar-edit-grid {display:grid;align-items:start;gap:12px;min-width:0}
+.soar-edit-grid .soar-node-inspector {
+  display:block;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);
+}
+.soar-node-fields {display:grid;min-width:0;gap:10px;padding:0;margin:0;border:0;background:transparent}
+.soar-node-fields legend {padding:0;margin-bottom:9px;color:var(--text);font-size:14px;font-weight:650}
+.soar-node-fields label {min-width:0}
+.soar-node-fields [role=group] {display:flex;flex-wrap:wrap;gap:8px}
+.soar-order-status {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.soar-switch-fields {display:grid;gap:12px}
+.soar-switch-fields .soar-node-fields + .soar-node-fields {padding-top:8px;border-top:1px solid var(--line)}
+.soar-canvas-frame[data-branching] .soar-viewport {max-height:min(60dvh,520px)}
+.soar-flow .soar-canvas[data-branching] {grid-auto-flow:row;grid-template-columns:minmax(0,1fr);grid-auto-rows:auto}
+.soar-canvas[data-branching] > li[data-kind] {width:min(100%,330px);justify-self:center}
+.soar-canvas[data-branching] .soar-branch-lanes {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.soar-canvas[data-branching] .soar-branch-lane {
+  position:relative;display:grid;align-content:start;gap:var(--flow-gap);min-width:0;margin:0;padding:0;list-style:none;
+}
+.soar-branch-lanes .soar-branch-lane::before {
+  content:"";position:absolute;left:50%;bottom:100%;width:1px;height:calc(var(--flow-gap)/2);background:var(--line-strong);
+}
+.soar-canvas[data-branching] .soar-branch-lanes::before {
+  width:1px;height:calc(var(--flow-gap)/2);top:auto;bottom:calc(100% + var(--flow-gap)/2);left:50%;
+}
+.soar-canvas[data-branching] .soar-branch-lanes::after {
+  width:calc(50% + 6px);height:1px;left:50%;top:auto;bottom:calc(100% + var(--flow-gap)/2);
+  transform:translateX(-50%);border:0;background:var(--line-strong);
+}
+.soar-branch-lanes[data-merge] .soar-branch-lane {display:flex;flex-direction:column}
+.soar-branch-lanes[data-merge] .soar-branch-lane::after {
+  content:"";flex:1;align-self:center;width:1px;min-height:calc(var(--flow-gap)/2);
+  margin-block:calc(-1 * var(--flow-gap)) calc(-1 * var(--flow-gap)/2);background:var(--line-strong);
+}
+.soar-canvas[data-branching] > li[data-kind=merge]::before,.soar-canvas[data-branching] > li[data-kind=merge]::after {display:none}
+.soar-branch-lanes[data-merge] {background:
+  linear-gradient(var(--line-strong),var(--line-strong)) center bottom / var(--fork-span,calc(50% + 6px)) 1px no-repeat}
+.soar-branch-lanes[data-lanes="3"] {--fork-span:calc(66.667% + 4px)}
+.soar-branch-lanes[data-lanes="4"] {--fork-span:calc(75% + 3px)}
+.soar-canvas[data-branching] .soar-branch-lanes::after {width:var(--fork-span,calc(50% + 6px))}
+.soar-canvas[data-branching] > li[data-kind=merge] .soar-node {position:relative}
+.soar-canvas[data-branching] > li[data-kind=merge] .soar-node::before {
+  content:"";position:absolute;left:50%;bottom:100%;width:1px;height:var(--flow-gap);background:var(--line-strong);
+}
+@container (min-width:740px) {
+  .soar-edit-grid {grid-template-columns:minmax(0,1fr) minmax(215px,.37fr)}
+}
+
+@container (min-width:660px) {
+  .soar-flow .soar-canvas:not([data-branching]) {grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);grid-auto-rows:auto}
+  .soar-canvas:not([data-branching]) li + li::before {width:var(--flow-gap);height:1px;left:auto;right:100%;top:50%;bottom:auto}
+  .soar-canvas:not([data-branching]) li + li::after {left:-8px;top:50%;transform:translateY(-50%) rotate(-45deg)}
+}
+
+@container (max-width:340px) {
+  .soar-canvas[data-branching] li:is([data-kind=action],[data-kind=sub-workflow]) .soar-node-icon {display:none}
+  html:root[data-theme] .soc-content .soar-canvas[data-branching] li:is([data-kind=action],[data-kind=sub-workflow]) button.soar-node {grid-template-columns:minmax(0,1fr)}
+}
+
+@container (max-width:340px) {
+  html:root[data-theme] .soc-content button.soar-run-row {grid-template-columns:minmax(0,1fr)}
+  .soar-run-row > .soar-state {justify-self:start}
+}

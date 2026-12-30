@@ -484,8 +484,14 @@ try {
   }
   async function approveSequence() {
     await reviewer.getByRole("button", { name: "Refresh", exact: true }).click();
-    await reviewer.getByRole("article").filter({ hasText: "Prioritize and preserve · Pending approval" })
-      .getByRole("button", { name: "Approve and execute", exact: true }).click();
+    const [decision] = await Promise.all([
+      reviewer.waitForResponse(response => response.url().startsWith(responsePath + "/") &&
+        response.url().endsWith("/approve") && response.request().method() === "POST"),
+      reviewer.getByRole("article").filter({ hasText: "Prioritize and preserve · Pending approval" })
+        .getByRole("button", { name: "Approve and execute", exact: true }).click(),
+    ]);
+    assert.equal(decision.status(), 200, await decision.text());
+    assert.equal((await decision.json()).state, "queued");
   }
   await submitSequence();
   await approveSequence();
@@ -705,10 +711,11 @@ try {
   await page.getByRole("heading", { name: "Detection", exact: true }).waitFor();
   await page.getByLabel("Dashboard period").selectOption("7d");
   await page.getByRole("heading", { name: "Ingestion", exact: true }).waitFor();
-  await page.locator(".dashboard-ingested svg path").first().waitFor({state:"attached"});
+  const liveColumns = page.locator(".dashboard-ingested .analytics-column");
+  await liveColumns.nth(6).waitFor();
   const columns = page.locator(".dashboard-alerts .dashboard-track");
   await columns.nth(6).waitFor();
-  assert.equal(await columns.locator(".severity-column").count(), 28);
+  assert.equal(await columns.locator(".analytics-column i").count(), 28);
   await columns.last().click();
   assert.equal(await columns.last().getAttribute("aria-pressed"), "true");
   await columns.last().click();

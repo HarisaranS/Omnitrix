@@ -556,6 +556,7 @@ type caseRow struct {
 	DispositionHeld     bool           `json:"disposition_held"`
 	HasEndpointEvidence bool           `json:"has_endpoint_evidence,omitempty"`
 	PriorityReview      bool           `json:"priority_review"`
+	HandoffReview       bool           `json:"handoff_review,omitempty"`
 	UpdatedAt           time.Time      `json:"updated_at"`
 }
 
@@ -565,7 +566,7 @@ func scanCase(row pgx.Row) (caseRow, error) {
 
 func scanCaseAt(row pgx.Row, now time.Time) (caseRow, error) {
 	var item caseRow
-	err := row.Scan(&item.ID, &item.AlertID, &item.Title, &item.Severity, &item.Status, &item.Note, &item.Revision, &item.UpdatedAt, &item.DispositionHeld, &item.PriorityReview, &item.AssignedTo, &item.SLADeadline, &item.SLAEscalatedAt, &item.SLAStatus, &item.HasEndpointEvidence)
+	err := row.Scan(&item.ID, &item.AlertID, &item.Title, &item.Severity, &item.Status, &item.Note, &item.Revision, &item.UpdatedAt, &item.DispositionHeld, &item.PriorityReview, &item.AssignedTo, &item.SLADeadline, &item.SLAEscalatedAt, &item.SLAStatus, &item.HasEndpointEvidence, &item.HandoffReview)
 	item.Priority = scoreTriage(item.Severity, &linkedCaseTriage{
 		Status: item.Status, Deadline: item.SLADeadline, Priority: item.PriorityReview,
 	}, now)

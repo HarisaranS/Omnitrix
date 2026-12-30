@@ -46,10 +46,16 @@ func (s server) automationTriggers(w http.ResponseWriter, r *http.Request, p ses
 				action = "response.trigger_removed"
 				err = tx.QueryRow(ctx, `DELETE FROM omnitrix.response_triggers WHERE tenant=$1 AND severity=$2 AND id=$3 RETURNING id::text,playbook_id::text`, p.Tenant, input.Severity, input.Remove).Scan(&id, &input.Playbook)
 			} else {
+				var definition []playbookStep
+				if err := tx.QueryRow(ctx, `SELECT steps FROM omnitrix.authored_playbooks
+      WHERE tenant=$1 AND id=$2 AND action='sequence'`, p.Tenant, input.Playbook).Scan(&definition); err != nil {
+					return err
+				}
+				if !hasMatchingPlaybookAction(evaluateSteps(definition, "open", input.Severity)) {
+					return pgx.ErrNoRows
+				}
 				err = tx.QueryRow(ctx, `INSERT INTO omnitrix.response_triggers(tenant,severity,playbook_id,requester)
-     SELECT tenant,$2,id,$4 FROM omnitrix.authored_playbooks WHERE tenant=$1 AND id=$3 AND action='sequence'
-     AND EXISTS(SELECT FROM jsonb_array_elements(steps) step WHERE coalesce(step->>'case_status','open')='open' AND coalesce(step->>'severity',$2)=$2)
-     ON CONFLICT DO NOTHING RETURNING id::text`, p.Tenant, input.Severity, input.Playbook, p.Subject).Scan(&id)
+      VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id::text`, p.Tenant, input.Severity, input.Playbook, p.Subject).Scan(&id)
 			}
 			if err != nil {
 				return err
@@ -78,9 +84,64 @@ func (s server) automationTriggers(w http.ResponseWriter, r *http.Request, p ses
 }
 
 func evaluateSteps(steps []playbookStep, status, severity string) []playbookStepPreview {
-	result := []playbookStepPreview{}
+	var selected, prior string
+	matchesCase := func(step playbookStep) bool {
+		return (step.Status == "" || step.Status == status) && (step.Severity == "" || step.Severity == severity)
+	}
 	for _, step := range steps {
-		result = append(result, playbookStepPreview{playbookStep: step, Matches: (step.Status == "" || step.Status == status) && (step.Severity == "" || step.Severity == severity)})
+		if step.Branch == "" || step.Branch == "merge" || step.Branch == "error" {
+			break
+		}
+		if step.Branch != prior && matchesCase(step) {
+			selected = step.Branch
+			break
+		}
+		prior = step.Branch
+	}
+	result := make([]playbookStepPreview, 0, len(steps))
+	for position, step := range steps {
+		matches := matchesCase(step)
+		if step.Branch == "error" {
+			matches = false
+		} else if step.Branch != "" {
+			matches = step.Branch == selected || (step.Branch == "merge" && selected != "")
+		}
+		child := step.SubWorkflow
+		if child == nil {
+			result = append(result, playbookStepPreview{playbookStep: step, Matches: matches})
+			continue
+		}
+		children := evaluateSteps(child.Steps, status, severity)
+		hasAction := hasMatchingPlaybookAction(children)
+		if child.Wait > 0 {
+			children = append([]playbookStepPreview{{playbookStep: playbookStep{Action: "wait", Delay: child.Wait}, Matches: hasAction}}, children...)
+		}
+		// Resolve both conditions during preview. The worker executes this approved
+		// snapshot and owns all parent and child effects under the same run ID.
+		for i, item := range children {
+			selected := (matches || step.Branch == "error") && hasAction && (item.Matches || item.ErrorMatch)
+			item.OnError = item.errorHandler()
+			for d := range item.ErrorCalls {
+				item.ErrorCalls[d]++
+			}
+			if step.Branch == "error" {
+				item.ErrorCalls = slices.Concat([]int{1}, item.ErrorCalls)
+			}
+			item.Matches = selected && !item.onFailure()
+			item.ErrorMatch = selected && len(item.ErrorCalls) > 0 && !item.OnError
+			item.CallPath = slices.Concat([]int{position + 1}, item.CallPath)
+			item.Branch = step.Branch
+			item.Status, item.Severity = "", ""
+			if i == 0 {
+				item.Status, item.Severity = step.Status, step.Severity
+			}
+			ref := playbookReference{ID: step.SubWorkflowID, Title: child.Title}
+			if item.ChildID == "" {
+				item.ChildID, item.ChildTitle = ref.ID, ref.Title
+			}
+			item.ChildPath = slices.Concat([]playbookReference{ref}, item.ChildPath)
+			result = append(result, item)
+		}
 	}
 	return result
 }
@@ -90,9 +151,9 @@ func evaluateSteps(steps []playbookStep, status, severity string) []playbookStep
 func (s server) triggerCase(ctx context.Context, tx pgx.Tx, tenant string, item caseRow) error {
 	var owner, trigger string
 	var b authoredPlaybook
-	err := tx.QueryRow(ctx, `SELECT t.requester,t.id::text,b.id::text,b.title,b.duration_minutes,b.steps
+	err := tx.QueryRow(ctx, `SELECT t.requester,t.id::text,b.id::text,b.title,b.duration_minutes,b.steps,b.wait_seconds
  FROM omnitrix.response_triggers t JOIN omnitrix.authored_playbooks b ON (b.tenant,b.id)=(t.tenant,t.playbook_id)
- WHERE t.tenant=$1 AND t.severity=$2`, tenant, item.Severity).Scan(&owner, &trigger, &b.ID, &b.Title, &b.Minutes, &b.Steps)
+ WHERE t.tenant=$1 AND t.severity=$2`, tenant, item.Severity).Scan(&owner, &trigger, &b.ID, &b.Title, &b.Minutes, &b.Steps, &b.Wait)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -100,13 +161,13 @@ func (s server) triggerCase(ctx context.Context, tx pgx.Tx, tenant string, item 
 		return err
 	}
 	steps := evaluateSteps(b.Steps, item.Status, item.Severity)
-	if !s.config.access(owner, tenant, time.Now()).permits(responseRequest) || !slices.ContainsFunc(steps, func(v playbookStepPreview) bool { return v.Matches }) {
+	if !s.config.access(owner, tenant, time.Now()).permits(responseRequest) || !canSubmitSequence(responseRun{responsePlan: responsePlan{Playbook: "sequence"}, Steps: steps}) {
 		return audit(ctx, tx, tenant, "system:automation", "response.trigger_skipped", trigger, map[string]string{"case_id": item.ID})
 	}
 	run, err := scanResponse(tx.QueryRow(ctx, `INSERT INTO omnitrix.responses
- (tenant,case_id,playbook,version,case_revision,duration_minutes,requester,authored_playbook_id,authored_title,step_preview,state,reason)
- VALUES($1,$2,'sequence',$3,$4,$5,$6,$7,$8,$9,'pending',$10) RETURNING `+responseFields,
-		tenant, item.ID, responseVersion, item.Revision, b.Minutes, owner, b.ID, b.Title, steps, "Case opened · "+item.Severity+" severity · trigger "+trigger))
+ (tenant,case_id,playbook,version,case_revision,duration_minutes,requester,authored_playbook_id,authored_title,step_preview,state,reason,wait_seconds)
+ VALUES($1,$2,'sequence',$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11) RETURNING `+responseFields,
+		tenant, item.ID, responseVersion, item.Revision, b.Minutes, owner, b.ID, b.Title, steps, "Case opened · "+item.Severity+" severity · trigger "+trigger, b.Wait))
 	if err != nil {
 		return err
 	}
@@ -132,7 +193,7 @@ func (s server) automationHistory(w http.ResponseWriter, r *http.Request, p sess
 		return
 	}
 	state := r.URL.Query().Get("state")
-	if !slices.Contains([]string{"", "pending", "active", "rolled_back", "expired", "failed", "rejected"}, state) {
+	if !slices.Contains([]string{"", "pending", "queued", "waiting", "active", "cancelled", "rolled_back", "expired", "failed", "rejected"}, state) {
 		problem(w, 400, "Invalid run state.")
 		return
 	}

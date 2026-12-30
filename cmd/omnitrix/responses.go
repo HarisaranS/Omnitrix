@@ -20,6 +20,7 @@ type responsePlan struct {
 	Version    int    `json:"version"`
 	Revision   int    `json:"case_revision"`
 	Minutes    int    `json:"duration_minutes"`
+	Wait       int    `json:"wait_seconds,omitempty"`
 }
 
 type responseRun struct {
@@ -33,15 +34,18 @@ type responseRun struct {
 	Reviewer  *string               `json:"reviewer,omitempty"`
 	Deadline  time.Time             `json:"approval_deadline"`
 	Until     *time.Time            `json:"active_until,omitempty"`
+	QueuedAt  *time.Time            `json:"queued_at,omitempty"`
+	ResumeAt  *time.Time            `json:"resume_at,omitempty"`
+	Failure   string                `json:"failure_code,omitempty"`
 }
 
 const responseFields = `id::text,playbook,version,case_revision,duration_minutes,
-	reason,state,requester,reviewer,approval_deadline,active_until,coalesce(authored_playbook_id::text,''),authored_title,step_preview`
+	reason,state,requester,reviewer,approval_deadline,active_until,coalesce(authored_playbook_id::text,''),authored_title,step_preview,queued_at,failure_code,wait_seconds,resume_at`
 
 func scanResponse(row pgx.Row, extra ...any) (responseRun, error) {
 	var run responseRun
 	targets := []any{&run.ID, &run.Playbook, &run.Version, &run.Revision, &run.Minutes,
-		&run.Reason, &run.State, &run.Requester, &run.Reviewer, &run.Deadline, &run.Until, &run.AuthoredID, &run.AuthoredTitle, &run.Steps}
+		&run.Reason, &run.State, &run.Requester, &run.Reviewer, &run.Deadline, &run.Until, &run.AuthoredID, &run.AuthoredTitle, &run.Steps, &run.QueuedAt, &run.Failure, &run.Wait, &run.ResumeAt}
 	err := row.Scan(append(targets, extra...)...)
 	return run, err
 }
@@ -52,6 +56,8 @@ func responseEffect(name string) string {
 		return "Prevent changes to the case disposition and notes until rollback or expiry."
 	case "priority_review":
 		return "Mark the case for priority review until rollback or expiry."
+	case "handoff_review":
+		return "Flag the case for handoff review until rollback or expiry."
 	default:
 		return ""
 	}
@@ -110,16 +116,16 @@ func (s server) previewResponse(w http.ResponseWriter, r *http.Request, p sessio
 		}
 		if plan.AuthoredID != "" {
 			var definition []playbookStep
-			if err := tx.QueryRow(ctx, `SELECT title,action,duration_minutes,steps FROM omnitrix.authored_playbooks
-				WHERE tenant=$1 AND id=$2`, p.Tenant, plan.AuthoredID).Scan(&title, &plan.Playbook, &plan.Minutes, &definition); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT title,action,duration_minutes,steps,wait_seconds FROM omnitrix.authored_playbooks
+				WHERE tenant=$1 AND id=$2`, p.Tenant, plan.AuthoredID).Scan(&title, &plan.Playbook, &plan.Minutes, &definition, &plan.Wait); err != nil {
 				return err
 			}
 			steps = evaluateSteps(definition, caseStatus, severity)
 		}
 		run, err := scanResponse(tx.QueryRow(ctx, `INSERT INTO omnitrix.responses
-            (tenant,case_id,playbook,version,case_revision,duration_minutes,requester,authored_playbook_id,authored_title,step_preview)
-            VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,'')::uuid,$9,$10) RETURNING `+responseFields,
-			p.Tenant, id, plan.Playbook, plan.Version, plan.Revision, plan.Minutes, p.Subject, plan.AuthoredID, title, steps))
+            (tenant,case_id,playbook,version,case_revision,duration_minutes,requester,authored_playbook_id,authored_title,step_preview,wait_seconds)
+            VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,'')::uuid,$9,$10,$11) RETURNING `+responseFields,
+			p.Tenant, id, plan.Playbook, plan.Version, plan.Revision, plan.Minutes, p.Subject, plan.AuthoredID, title, steps, plan.Wait))
 		if err != nil {
 			return err
 		}
@@ -202,6 +208,7 @@ func (s server) requestResponse(w http.ResponseWriter, r *http.Request, p sessio
 func logResponse(ctx context.Context, tx pgx.Tx, tenant, actor, action, caseID string, run responseRun) error {
 	return audit(ctx, tx, tenant, actor, "response."+action, run.ID, map[string]any{
 		"case_id": caseID, "plan": run.responsePlan, "state": run.State, "active_until": run.Until, "authored_title": run.AuthoredTitle, "steps": run.Steps,
+		"queued_at": run.QueuedAt, "resume_at": run.ResumeAt, "failure_code": run.Failure,
 	})
 }
 
@@ -217,7 +224,7 @@ func (s server) responses(w http.ResponseWriter, r *http.Request, p session) {
 			return pgx.ErrNoRows
 		}
 		rows, err := tx.Query(ctx, `SELECT `+responseFields+` FROM omnitrix.responses WHERE tenant=$1 AND case_id=$2 AND reason<>'' AND parent_run IS NULL
-			ORDER BY (state IN ('pending','active')) DESC,created_at DESC,id DESC LIMIT 50`, p.Tenant, id)
+			ORDER BY (state IN ('pending','queued','waiting','active')) DESC,created_at DESC,id DESC LIMIT 50`, p.Tenant, id)
 		if err != nil {
 			return err
 		}
@@ -259,7 +266,7 @@ func (s server) decideResponse(w http.ResponseWriter, r *http.Request, p session
 				return errResponseSelfReview
 			}
 			if run.Reviewer != nil && *run.Reviewer == p.Subject &&
-				((decision == "approve" && (run.State == "active" || run.State == "failed")) || (decision == "reject" && run.State == "rejected")) {
+				((decision == "approve" && (run.State == "queued" || run.State == "waiting" || run.State == "active" || run.State == "failed")) || (decision == "reject" && run.State == "rejected")) {
 				return nil
 			}
 			if run.State != "pending" || !run.Deadline.After(time.Now()) {
@@ -275,37 +282,42 @@ func (s server) decideResponse(w http.ResponseWriter, r *http.Request, p session
 				}
 				next, action = "active", "executed"
 				if run.Playbook == "sequence" {
-					next, action, err = executeCaseSteps(ctx, tx, p, id, run)
-					if err != nil {
-						return err
+					next, action = "queued", "queued"
+					if run.Wait > 0 {
+						next, action = "waiting", "waiting"
 					}
 				}
 			}
 		case "rollback":
-			if run.State == "rolled_back" {
+			if run.State == "rolled_back" || run.State == "cancelled" {
 				return nil
 			}
-			if run.State != "active" {
+			if run.State == "waiting" && run.Until == nil {
+				next, action = "cancelled", "cancelled"
+				finishCaseSteps(run.Steps)
+				break
+			}
+			if run.State != "active" && run.State != "waiting" {
 				return errResponseState
 			}
 			next, action = "rolled_back", "rolled_back"
 			if run.Playbook == "sequence" {
-				if _, err := tx.Exec(ctx, `UPDATE omnitrix.responses SET state='rolled_back'
-					WHERE tenant=$1 AND parent_run=$2 AND state='active'`, p.Tenant, run.ID); err != nil {
+				if err := rollbackCaseSteps(ctx, tx, p.Tenant, run); err != nil {
 					return err
 				}
+				finishCaseSteps(run.Steps)
 			}
 		}
 		reviewer := run.Reviewer
 		if decision != "rollback" {
 			reviewer = &p.Subject
 		}
-		run, err = scanResponse(tx.QueryRow(ctx, `UPDATE omnitrix.responses SET state=$3, reviewer=$4,
-			active_until=CASE WHEN $3='active' AND playbook='sequence' THEN
-				(SELECT max(child.active_until) FROM omnitrix.responses child WHERE child.tenant=$1 AND child.parent_run=$2)
-				WHEN $3='active' THEN clock_timestamp()+duration_minutes*interval '1 minute' ELSE active_until END
+		run, err = scanResponse(tx.QueryRow(ctx, `UPDATE omnitrix.responses SET state=$3, reviewer=$4,step_preview=$5,
+			queued_at=CASE WHEN $3 IN ('queued','waiting') THEN statement_timestamp() ELSE queued_at END,
+resume_at=CASE WHEN $3='waiting' THEN statement_timestamp()+wait_seconds*interval '1 second' ELSE resume_at END,
+			active_until=CASE WHEN $3='active' THEN clock_timestamp()+duration_minutes*interval '1 minute' ELSE active_until END
 			WHERE tenant=$1 AND id=$2 AND (state<>'pending' OR approval_deadline>statement_timestamp())
-			RETURNING `+responseFields, p.Tenant, runID, next, reviewer))
+			RETURNING `+responseFields, p.Tenant, runID, next, reviewer, run.Steps))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errResponseState
 		}
@@ -370,6 +382,17 @@ func (s server) responseWorker(ctx context.Context) {
 			if err != nil && ctx.Err() == nil {
 				slog.Error("response expiry failed", "tenant", tenant, "type", errorType(err))
 			}
+			task, cancel = context.WithTimeout(ctx, 5*time.Second)
+			for range 16 {
+				processed, err := s.executeQueuedResponse(task, tenant)
+				if err != nil && ctx.Err() == nil {
+					slog.Error("response execution failed", "tenant", tenant, "type", errorType(err))
+				}
+				if err != nil || !processed {
+					break
+				}
+			}
+			cancel()
 		}
 		select {
 		case <-ctx.Done():

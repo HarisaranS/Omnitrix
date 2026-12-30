@@ -1,13 +1,21 @@
+/// <reference types="vite/client" />
 import { Fragment, createContext, useContext, useLayoutEffect, useMemo, useId, useEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent, ReactNode, Ref } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 import "./console.css";
 import "./interiors.css";
-import { DelayPlots, UsageCard, ActivityBins, ReceiptAge, Freshness, Comparison, EvidenceGauge, trendPath, countAxis, Distribution, SeverityMix, severityLevels } from "./charts";
+import "./report-layout.css";
+import "./automation-workspace.css";
+import {AutomationCanvas} from "./automation-canvas";
+import type {AutomationBranch, AutomationNode} from "./automation-canvas";
+import reportStyles from "./report-layout.css?inline";
+import { DelayPlots, UsageCard, ActivityBins, ReceiptAge, Freshness, Comparison, EvidenceGauge, trendPath, countAxis, Distribution, SeverityMix, severityLevels, compactDuration, bucketTime, BucketTimeAxis } from "./charts";
 import { constrainGraphPoint, layoutEvidenceGraph } from "./evidence-layout";
 import type { GraphPoint } from "./evidence-layout";
+import { connectorCatalog, connectorFamilies } from "./connector-catalog";
+import type { ConnectorFamily } from "./connector-catalog";
 import { AuditHandoff, ComplianceVerification } from "./audit-handoff";
 
 type Membership = { subject: string; tenant: string; role: "analyst" | "viewer" | "delegated"; scopes: string[]; dashboard_teams?: string[]; provider?: string; native_oidc?: boolean; native_saml?: boolean };
@@ -66,6 +74,7 @@ type Case = {
   has_endpoint_evidence?: boolean;
   disposition_held?: boolean;
   priority_review?: boolean;
+  handoff_review?: boolean;
   triage_priority?: TriagePriority;
   updated_at: string;
 };
@@ -507,7 +516,10 @@ function QuickNavigation({items,go,searchSlot}:{searchSlot:HTMLDivElement|null;i
         onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();ref.current?.close();}if(!e.nativeEvent.isComposing&&e.key==="Enter"&&results[0])choose(results[0].id);}}/>
       <div className="search-hint"><span role="status">{results.length} of {items.length} tools</span><span>↑ ↓ Navigate · Enter Open</span></div>
       <div className="tool-results" key={query}>
-      {results.map(i=><button className="ops-result" key={i.id} onClick={()=>choose(i.id)}><SectionGlyph id={i.id}/><span>{i.label}<small>{sectionSubtitles[i.id]}</small></span></button>)}
+      {results.map(i=><button className="ops-result" key={i.id} onClick={()=>choose(i.id)}>
+        <span className="tool-result-icon"><SectionGlyph id={i.id}/></span>
+        <span className="ops-result-copy"><b>{i.label}</b><small>{sectionSubtitles[i.id]}</small></span>
+      </button>)}
       {!results.length && <p>No matching tools in this workspace.</p>}
       </div>
     </dialog>
@@ -521,8 +533,9 @@ function ShiftBrief({base,actions,refresh}:{base:string;actions:CommandActions;r
   const w=actions.summary;
   return <>
     <button className="brief-launch" onClick={()=>{setOpen(true);dialog.current?.showModal();}}>Shift handover ↗</button>
-    <dialog className="ops-dialog" ref={dialog} aria-label="Shift handover" onClose={()=>setOpen(false)}>
+    <dialog className="ops-dialog shift-brief" ref={dialog} aria-label="Shift handover" onClose={()=>setOpen(false)}>
       <header><h2>Shift handover</h2><button onClick={()=>dialog.current?.close()}>Close</button></header>
+      <div className="brief-body">
       {w && <><small>Queue snapshot · {formatDate(w.as_of)}</small>
         <div className="brief-counts">{([["Active",w.active],["Unassigned",w.unassigned],["Due in 1h",w.due_soon],["Overdue",w.overdue]] as const).map(([label,n])=><span key={label}><b>{n}</b>{label}</span>)}</div></>}
       <p>Open a case to review evidence, discuss next steps or transfer ownership.</p>
@@ -531,10 +544,11 @@ function ShiftBrief({base,actions,refresh}:{base:string;actions:CommandActions;r
       {current?.items.length===0 && <p>No active incidents.</p>}
       {current?.items.map(c=><button key={c.id} className="ops-result" onClick={()=>{dialog.current?.close();actions.openCase(c.id);}}>
         <strong className={"cc-score "+c.severity}>{c.triage_priority?.score ?? "—"}</strong>
-        <span>{c.title} · {c.id.slice(0,8)}<small>{c.assigned_to || "Unassigned"} · {slaLabels[c.sla_status]} {c.sla_deadline && formatDate(c.sla_deadline)}</small>
+        <span className="ops-result-copy"><b>{c.title} · {c.id.slice(0,8)}</b><small>{c.assigned_to || "Unassigned"} · {slaLabels[c.sla_status]} {c.sla_deadline && formatDate(c.sla_deadline)}</small>
         <small>{c.disposition_held?"Disposition on hold · ":""}{c.priority_review?"Priority review · ":""}{c.note || "No disposition note"}</small></span>
       </button>)}
       {current?.next && <button disabled={loading} onClick={loadMore}>Load more incidents</button>}
+      </div>
     </dialog>
   </>;
 }
@@ -606,6 +620,7 @@ function Workspace({ membership, linked, requested, requestedRemediation, search
   useEffect(() => {
     if (!selection) return;
     detail.current?.scrollTo(0, 0);
+    detail.current?.querySelector(".case-reader")?.scrollTo(0, 0);
     if (moveFocus.current) {
       moveFocus.current = false;
       detail.current?.focus();
@@ -884,7 +899,10 @@ function Workspace({ membership, linked, requested, requestedRemediation, search
                 <span className="detail-toolbar-title">{kindsTitle(selection.section)}</span>
                 <div className="detail-navigation">
                   <button type="button" className="btn-sm pane-expand" aria-pressed={expanded}
-                    onClick={()=>setExpanded(!expanded)}>{expanded?"Show list":"Expand details"}</button>
+                    onClick={()=>{
+                      setExpanded(!expanded);
+                      requestAnimationFrame(()=>detail.current?.scrollIntoView({block:"start"}));
+                    }}>{expanded?"Show list":"Expand details"}</button>
                   {!!trail.length && <button type="button" className="btn-sm" onClick={backToEvidence}>Back to previous evidence</button>}
                   <button type="button" className="btn-sm" onClick={closeDetail}>Close</button>
                 </div>
@@ -928,39 +946,105 @@ function reportEvidenceLink(tenant:string,item:ComplianceEvidence) {
   return recordID.test(item.id)&&["case","event","audit"].includes(item.kind)?evidenceURL(tenant,item.kind,item.id):undefined;
 }
 
+function ReportSummary({report, headingRef, standalone, children}: {
+  report: ComplianceReport; headingRef?: Ref<HTMLHeadingElement>; standalone?: boolean; children?: ReactNode;
+}) {
+  const Heading = standalone ? "h1" : "h2";
+  const headingId = useId();
+  return <section className="report-summary" aria-labelledby={headingId}>
+    <Heading id={headingId} ref={headingRef} tabIndex={standalone ? undefined : -1}>
+      {frameworkLabel[report.framework]} evidence report
+    </Heading>
+    <p>{report.edition} · Mapping version {report.version}</p>
+    <dl className="compliance-facts">
+      {standalone && <div><dt>Tenant</dt><dd>{report.tenant}</dd></div>}
+      <div><dt>From</dt><dd><time dateTime={report.from}>{formatDate(report.from)}</time></dd></div>
+      <div><dt>Through</dt><dd><time dateTime={report.to}>{formatDate(report.to)}</time></dd></div>
+      <div><dt>Generated</dt><dd><time dateTime={report.generated_at}>{formatDate(report.generated_at)}</time></dd></div>
+    </dl>
+    <EvidenceGauge covered={report.sections.filter(section=>section.evidence.length>0).length} total={report.sections.length}/>
+    {children}
+    <details className="compliance-scope" open={standalone || undefined}><summary>Evidence scope</summary><p>{report.scope}</p></details>
+  </section>;
+}
+
+function ReportEvidenceCards({sections, tenant, origin}: {sections: ComplianceReport["sections"]; tenant: string; origin?: string}) {
+  const Heading = origin ? "h2" : "h3";
+  return <section className="report-controls" aria-label="Control evidence">
+    {sections.map(section=>{
+      const scrollable = !origin && section.evidence.length > 6;
+      const heading = <header className="report-control-head"><Heading>{section.control} · {section.title}</Heading>
+        <small>{section.evidence.length} {section.evidence.length === 1 ? "record" : "records"}</small></header>;
+      const notes = <>
+        {!section.evidence.length && <p>No matching evidence in this window.</p>}
+        {section.truncated && <p>Showing the latest 50 evidence records.</p>}
+      </>;
+      const rows = section.evidence.map(item=>{
+        const path = reportEvidenceLink(tenant,item);
+        const href = path && origin ? new URL(path,origin).href : path;
+        const key = item.kind + item.id;
+        const evidence = <>
+          <div className="report-evidence-label">
+            {href?<a href={href} target={origin?undefined:"_blank"} rel="noopener noreferrer">{item.label}</a>:<span>{item.label}</span>}
+            <small>{item.kind}</small>
+          </div>
+          <time dateTime={item.time}>{formatDate(item.time)}</time>
+        </>;
+        // The table header repeats with its record count when Chrome prints a continuation page.
+        return origin ? <tr key={key}><td><div className="report-evidence-row">{evidence}</div></td></tr>
+          : <li className="report-evidence-row" key={key}>{evidence}</li>;
+      });
+      return <section className="report-control-card" key={section.control}>
+        {origin ? <table className="report-export-table">
+          <thead><tr><td>{heading}<div className="report-control-notes">{notes}</div></td></tr></thead>
+          <tbody>{rows}</tbody>
+        </table> : <>
+          {heading}{notes}
+          {!!section.evidence.length && <div className="control-evidence" tabIndex={scrollable?0:undefined}
+            role={scrollable?"region":undefined} aria-label={scrollable?section.control+" evidence":undefined}>
+            <ul>{rows}</ul>
+          </div>}
+        </>}
+      </section>;
+    })}
+  </section>;
+}
+
+function StandaloneReport({report}: {report: ComplianceReport}) {
+  return <main className="report-layout">
+    <ReportSummary report={report} standalone/>
+    <ReportEvidenceCards sections={report.sections} tenant={report.tenant} origin={window.location.origin}/>
+  </main>;
+}
+
 function downloadReport(report: ComplianceReport) {
   const title = frameworkLabel[report.framework] + " evidence report";
   const doc = document.implementation.createHTMLDocument(title);
+  doc.documentElement.lang = "en";
+  doc.documentElement.dataset.theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  doc.body.className = "compliance-workspace report-export";
   const charset = doc.createElement("meta");
   charset.setAttribute("charset", "utf-8");
   doc.head.prepend(charset);
-  function append(parent: HTMLElement, tag: string, value: string) {
-    const child = doc.createElement(tag);
-    child.textContent = value;
-    parent.append(child);
-    return child;
+  const viewport = doc.createElement("meta");
+  viewport.name = "viewport";
+  viewport.content = "width=device-width, initial-scale=1";
+  const policy = doc.createElement("meta");
+  policy.httpEquiv = "Content-Security-Policy";
+  policy.content = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+  const style = doc.createElement("style");
+  style.textContent = reportStyles;
+  doc.head.append(viewport, policy, style);
+  const root = createRoot(doc.body);
+  let html: string;
+  try {
+    flushSync(() => root.render(<StandaloneReport report={report}/>));
+    html = "<!doctype html>\n" + doc.documentElement.outerHTML;
+  } finally {
+    root.unmount();
   }
-  append(doc.body, "h1", title);
-  append(doc.body, "p", report.edition + " · Mapping version " + report.version);
-  append(doc.body, "p", "Tenant " + report.tenant + " · " + report.from + " to " + report.to);
-  append(doc.body, "p", "Generated " + report.generated_at);
-  append(doc.body, "p", report.scope);
-  for (const section of report.sections) {
-    append(doc.body, "h2", section.control + " · " + section.title);
-    if (!section.evidence.length) append(doc.body, "p", "No matching evidence in this window.");
-    if (section.truncated) append(doc.body, "p", "Showing the latest 50 evidence records.");
-    const list = append(doc.body, "ul", "");
-    for (const item of section.evidence) {
-      const row = append(list, "li", item.kind + " · " + item.time + " · ");
-      const destination=reportEvidenceLink(report.tenant,item);
-      if(destination){
-        const link=append(row,"a",item.label) as HTMLAnchorElement;
-        link.href=new URL(destination,window.location.origin).href;
-        link.rel="noopener noreferrer";
-      }else append(row,"span",item.label);
-    }
-  }
-  const url = URL.createObjectURL(new Blob(["<!doctype html>\n", doc.documentElement.outerHTML], { type: "text/html;charset=utf-8" }));
+
+  const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
   const link = document.createElement("a");
   link.href = url;
   link.download = "omnitrix-" + report.framework + "-evidence.html";
@@ -2711,7 +2795,7 @@ function RecordPane({title,back,close,children,focusOnOpen=true,scrollContent=fa
     const node=pane.current;
     if(!node||!focusOnOpen)return;
     node.focus({preventScroll:true});
-    if(!isVisiblePaneTop(node))
+    if(!isVisiblePaneTop(node) || (scrollContent && node.getBoundingClientRect().bottom>window.innerHeight))
       node.scrollIntoView({block:"start"});
   },[]);
   return <section ref={pane} tabIndex={-1} className="record-pane" aria-label={title}
@@ -2724,10 +2808,11 @@ function RecordPane({title,back,close,children,focusOnOpen=true,scrollContent=fa
       <button onClick={close}>{back}</button>
       <button className="record-expand" aria-pressed={expanded} onClick={()=>{
         expand(!expanded);
-        if(scrollContent){
+        requestAnimationFrame(()=>{
           body.current?.scrollTo(0,0);
-          requestAnimationFrame(()=>pane.current?.scrollIntoView({block:"start"}));
-        }else pane.current?.scrollTo(0,0);
+          pane.current?.scrollTo(0,0);
+          pane.current?.scrollIntoView({block:"start"});
+        });
       }}>{expanded?"Show list":"Expand details"}</button>
     </div>
     {scrollContent?<div ref={body} className="record-pane-content" tabIndex={0} role="region" aria-label="Scrollable details">{children}</div>:children}
@@ -3760,11 +3845,7 @@ function Dashboards({ base, refresh, canCustomize, team, preference, actions, su
 }
 
 function dashboardDuration(seconds: number | null) {
-  if (seconds === null) return "No samples";
-  if (seconds < 60) return seconds.toFixed(1) + " s";
-  if (seconds < 3600) return (seconds / 60).toFixed(1) + " min";
-  if (seconds < 86400) return (seconds / 3600).toFixed(1) + " h";
-  return (seconds / 86400).toFixed(1) + " d";
+  return seconds === null ? "No samples" : compactDuration(seconds);
 }
 
 function DashboardResults({ data, widgets, coverage }: { coverage:()=>void; data: DashboardData; widgets: DashboardWidget[] }) {
@@ -3794,6 +3875,7 @@ function DashboardResults({ data, widgets, coverage }: { coverage:()=>void; data
 
       <details className="dashboard-detail">
         <summary>Detection and resolution times</summary>
+        <div className="analytics-detail-body">
         <dl className="dashboard-totals">
           <div><dt>Mean time to detect</dt><dd>{dashboardDuration(data.lifecycle.mean_detection_seconds)}</dd>
             <span className="muted">{count.format(data.lifecycle.detection_samples)} sampled alerts</span></div>
@@ -3801,6 +3883,7 @@ function DashboardResults({ data, widgets, coverage }: { coverage:()=>void; data
             <span className="muted">{count.format(data.lifecycle.resolution_samples)} resolved cases</span></div>
         </dl>
         <p>Detection measures event time to alert. Disposition measures the case’s opening alert to its current resolution. Both use alerts in the selected period and exclude replayed events.</p>
+        </div>
       </details>
     </section>,
     "rule-activity": () => <details className="dashboard-detail">
@@ -3818,17 +3901,22 @@ function DashboardResults({ data, widgets, coverage }: { coverage:()=>void; data
             </table>
           </div>}
     </details>,
-    "attack-coverage": () => <section>
-      <h2>MITRE ATT&CK® coverage</h2>
-      <p>{data.attack_coverage.length} of {data.attack_catalog_size} techniques and sub-techniques mapped</p>
-      <progress aria-label="Mapped techniques" value={data.attack_coverage.length} max={Math.max(1,data.attack_catalog_size)}/>
-      <button type="button" onClick={coverage}>Explore coverage →</button>
-    </section>,
+    "attack-coverage": () => {
+      const mapped=data.attack_coverage.length;
+      const catalog=data.attack_catalog_size;
+      const percent=catalog ? 100*mapped/catalog : 0;
+      return <section className="analytics-coverage">
+        <header><h2>MITRE ATT&CK® coverage</h2><button type="button" onClick={coverage}>Explore coverage →</button></header>
+        <p><strong>{catalog ? percent.toLocaleString(undefined,{maximumFractionDigits:1})+"%" : "—"}</strong> {count.format(mapped)} of {count.format(catalog)} techniques and sub-techniques mapped</p>
+        <progress aria-label="Mapped techniques" value={mapped} max={Math.max(1,catalog)}/>
+      </section>;
+    },
     "bucket-details": () => <details className="dashboard-detail">
       <summary>Bucket counts and delays</summary>
+      <div className="analytics-detail-body">
       <p>Ingestion lag measures event time to receipt. Detection delay measures receipt to alert creation.</p>
       <DelayPlots buckets={buckets}/>
-      <div className="dashboard-scroll" tabIndex={0} role="region" aria-label="Dashboard table">
+      <div className="dashboard-scroll analytics-buckets" tabIndex={0} role="region" aria-label="Dashboard table">
         <table>
           <thead><tr>
             <th scope="col">Bucket (UTC)</th><th scope="col">Live</th><th scope="col">Replayed</th>
@@ -3838,15 +3926,16 @@ function DashboardResults({ data, widgets, coverage }: { coverage:()=>void; data
           <tbody>{buckets.map((bucket) => <tr key={bucket.starts_at}>
             <th scope="row">{bucket.starts_at.slice(0, 16).replace("T", " ")}</th>
             <td>{bucket.ingested}</td><td>{bucket.replayed}</td>
-            <td>{bucket.ingestion_lag_seconds === undefined ? "—" : bucket.ingestion_lag_seconds.toFixed(1) + " s"}</td>
+            <td>{bucket.ingestion_lag_seconds === undefined ? "—" : compactDuration(bucket.ingestion_lag_seconds,2)}</td>
             <td>{bucket.alerts}</td><td>{bucket.critical}</td><td>{bucket.high}</td><td>{bucket.medium}</td><td>{bucket.low}</td>
-            <td>{bucket.detection_delay_seconds === undefined ? "—" : bucket.detection_delay_seconds.toFixed(1) + " s"}</td>
+            <td>{bucket.detection_delay_seconds === undefined ? "—" : compactDuration(bucket.detection_delay_seconds,2)}</td>
           </tr>)}</tbody>
         </table>
       </div>
+      </div>
     </details>,
   };
-  return <div className="dashboards" aria-label="Dashboard widgets">
+  return <div className="dashboards dashboard-analytics" aria-label="Dashboard widgets">
     <div className="dashboard-heading">
       <p>As of {formatDate(data.as_of)} · UTC buckets · Current bucket is partial</p>
     </div>
@@ -3941,37 +4030,35 @@ function AttackCoverage({ data }: { data: DashboardData }) {
 function DashboardBars({ buckets, field, label }: {
   buckets: DashboardBucket[]; field: "ingested" | "alerts"; label: string;
 }) {
-  const max = Math.max(1, ...buckets.map((bucket) => bucket[field]));
   const peak = Math.max(0, ...buckets.map((bucket) => bucket[field]));
+  const ticks = countAxis(peak);
+  const max = ticks[0] ?? 1;
   const [stamp, setStamp] = useState("");
   const selected = buckets.find(b=>b.starts_at===stamp);
-  const first = buckets[0]?.starts_at.slice(5, 16).replace("T", " ") ?? "";
-  const last = buckets.at(-1)?.starts_at.slice(5, 16).replace("T", " ") ?? "";
-  const shape=field==="ingested" ? trendPath(buckets.map(b=>b.ingested),max) : "";
   return <figure className={"dashboard-figure dashboard-" + field}>
     <figcaption>{label}</figcaption>
-    <div className="dashboard-bars">
-      {field==="ingested" && buckets.length>0 && <svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
-        <path d={shape+" L"+(1000-500/buckets.length)+" 100 L"+500/buckets.length+" 100 Z"} fill="var(--series-events)" opacity=".14"/>
-        <path d={shape} stroke="var(--series-events)" fill="none" strokeWidth="2" vectorEffect="non-scaling-stroke"/>
-      </svg>}
+    <div className="analytics-chart">
+      <div className="analytics-ticks" aria-hidden="true">{ticks.map(tick=><span key={tick}>{tick.toLocaleString()}</span>)}</div>
+      <div className="dashboard-bars" style={{backgroundSize:"100% "+100/(ticks.length-1)+"%"}}>
       {buckets.map((bucket) => <button key={bucket.starts_at} className="dashboard-track"
+        type="button"
         aria-label={label+" · "+bucket.starts_at+" · "+bucket[field]} aria-pressed={selected===bucket}
         onClick={()=>setStamp(selected===bucket?"":bucket.starts_at)}
         title={bucket.starts_at.slice(0, 16).replace("T", " ") + " UTC · " + bucket[field]}>
-        {field==="ingested" ? <i className="volume-dot" style={{bottom:bucket.ingested/max*100+"%"}}/> :
-          severityLevels.map(level=><i key={level} className="severity-column" style={{height:bucket[level]/max*100+"%",background:"var(--sev-"+level+")"}}/>)}
+        <span className="analytics-column" aria-hidden="true">
+          {field==="ingested" ? <i style={{height:bucket.ingested/max*100+"%", background:"var(--series-events)"}}/> :
+            severityLevels.map(level=><i key={level} style={{height:bucket[level]/max*100+"%",background:"var(--sev-"+level+")"}}/>)}
+        </span>
       </button>)}
+      </div>
+      <BucketTimeAxis buckets={buckets}/>
     </div>
-    {field==="alerts" && <div className="column-key"><small>{selected?"Selected interval":"Period total"}</small>{severityLevels.map(level=><span key={level}>
+    <p className="analytics-readout" aria-live="polite">{selected ?
+      `${bucketTime(selected.starts_at)} UTC · ${selected[field].toLocaleString()} ${field==="alerts"?"alerts":"live events"}` :
+      `Peak per bucket · ${peak.toLocaleString()}`}</p>
+    {field==="alerts" && <div className="column-key"><small>{selected?"Selected bucket":"Period totals"}</small>{severityLevels.map(level=><span key={level}>
       <i style={{background:"var(--sev-"+level+")"}}/>{level} <b>{selected ? selected[level] : buckets.reduce((n,b)=>n+b[level],0)}</b>
     </span>)}</div>}
-    {selected && <small aria-live="polite">{selected.starts_at.slice(0,16).replace("T"," ")} UTC · {selected[field].toLocaleString()} {field==="alerts"?"alerts":"live events"}</small>}
-    <div className="dashboard-axis" aria-hidden="true">
-      <span>{first} UTC</span>
-      <span>{peak.toLocaleString()} peak</span>
-      <span>{last} UTC</span>
-    </div>
   </figure>;
 }
 
@@ -4202,10 +4289,50 @@ function PipelinePanel({base,refresh,source,clear,back}:{base:string;refresh:num
 type LiveSource=OperationsStatus["sources"][number] & {provider:string};
 type LiveInventory={checked_at:string;fleet:NonNullable<OperationsStatus["fleet"]>;sources:LiveSource[];next?:string};
 
+function AvailableConnectors(){
+  const [search,setSearch]=useState("");
+  const [family,setFamily]=useState<ConnectorFamily | "">("");
+  const terms=search.toLowerCase().trim().split(/\s+/);
+  const groups=connectorFamilies.filter(group=>!family||group===family).map(group=>({
+    group,
+    entries:connectorCatalog[group].filter(entry=>{
+      const searchable=[entry.name,entry.coverage,entry.method,entry.setup,group].join(" ").toLowerCase();
+      return terms.every(term=>searchable.includes(term));
+    }),
+  })).filter(({entries})=>entries.length);
+  const total=groups.reduce((count,{entries})=>count+entries.length,0);
+  return <section className="supported-connectors" aria-label="Connector catalog">
+    <header><h3>Connector catalog</h3><p>Browse supported integrations. Event sources shows collectors configured in this workspace.</p></header>
+    <div className="connector-catalog-filters" role="search" aria-label="Filter connector catalog">
+      <label>Search connectors<input type="search" maxLength={120} value={search}
+        onChange={e=>setSearch(e.target.value)} placeholder="Product, telemetry, or method"/></label>
+      <label>Category<select value={family} onChange={e=>setFamily(e.target.value as ConnectorFamily | "")}>
+        <option value="">All categories</option>
+        {connectorFamilies.map(group=><option key={group}>{group}</option>)}
+      </select></label>
+      {(search||family)&&<button type="button" onClick={()=>{setSearch("");setFamily("");}}>Clear filters</button>}
+    </div>
+    <p className="muted" role="status">{total===0?"No matching connector options.":total+" connector "+(total===1?"option":"options")}</p>
+    {groups.map(({group,entries})=><section key={group} className="connector-catalog-group" aria-label={group}>
+      <h4>{group}</h4>
+      <ul>{entries.map(entry=><li key={entry.name+":"+entry.method}>
+        <strong>{entry.name}</strong>
+        <span>{entry.method}</span>
+        <p>{entry.coverage}</p>
+        <details><summary>Setup information</summary>
+          <p>{entry.setup}{entry.setup==="Workspace Setup"&&
+            (["Syslog","CEF forwarding","Host collector"].includes(entry.method) ? " · Register a Generic webhook collector for the runner." : " · Register a connector and configure its runner.")}</p>
+          <small>Guide <code>deploy/{entry.guide}.md</code></small>
+        </details>
+      </li>)}</ul>
+    </section>)}
+  </section>;
+}
+
 function Connections({base,membership,refresh,hunt,selectFeed}:{selectFeed:(feed:string)=>void;base:string;membership:Membership;refresh:number;hunt:(source:string)=>void}){
   const origin=useRecordOrigin();
   const admin=membership.scopes.includes("tenant:setup");
-  const views=["Event sources","MISP feeds",...(membership.scopes.includes("assets:read")?["Tenable"]:[])];
+  const views=["Event sources","Connector catalog","MISP feeds",...(membership.scopes.includes("assets:read")?["Tenable"]:[])];
   const [view,setView]=useConsoleView<string>("connectors","Event sources",views);
   const [management,setManagement]=useState<string>();
   const manage=management!==undefined;
@@ -4220,7 +4347,7 @@ function Connections({base,membership,refresh,hunt,selectFeed}:{selectFeed:(feed
   const path=base+"/connectors?"+new URLSearchParams({q:query,state,after,limit:String(consolePageSize)});
   const config=useRecord<{connectors:SetupConnector[]}>(manage&&admin?base+"/setup/connectors":"",configurationRevision+refresh);
   useEffect(()=>{
-    if(!live||manage||view==="Tenable")return;
+    if(!live||manage||(view!=="Event sources"&&view!=="MISP feeds"))return;
     const check=()=>{if(!document.hidden)bump(v=>v+1);};
     const timer=window.setInterval(check,15000);
     document.addEventListener("visibilitychange",check);
@@ -4228,7 +4355,7 @@ function Connections({base,membership,refresh,hunt,selectFeed}:{selectFeed:(feed
   },[live,manage,view]);
   function closeManagement(){setManagement(undefined);origin.restore();}
   function openManagement(source:string,trigger:HTMLElement){origin.remember(trigger);setManagement(source);}
-  const manager=manage&&admin?<RecordPane title="Connector management" back="← Live connections" scrollContent close={closeManagement}><div className="connector-reader">
+  const manager=manage&&admin?<RecordPane title="Connector management" back={view==="Connector catalog"?"← Connector catalog":"← Live connections"} scrollContent close={closeManagement}><div className="connector-reader">
     {config.error?<p role="alert">{config.error}</p>:config.data?
       <SetupConnectors key={management} initialSource={management} path={base+"/setup"} tenant={membership.tenant}
         connectors={config.data.connectors} refresh={configurationRevision+refresh} changed={()=>{updateConfiguration(v=>v+1);bump(v=>v+1);}}/>:
@@ -4236,12 +4363,13 @@ function Connections({base,membership,refresh,hunt,selectFeed}:{selectFeed:(feed
   </div></RecordPane>:null;
   return <div className="record-layout studio-layout connector-studio"><div className="connections">
     <div className="resource-head">
-      <h2>Live connections</h2>
-      {!manage&&view!=="Tenable"&&<button aria-pressed={live} onClick={()=>{toggle(!live);bump(v=>v+1);}}>{live?"Pause updates":"Resume updates"}</button>}
+      <h2>{view==="Connector catalog"?"Available integrations":"Live connections"}</h2>
+      {!manage&&(view==="Event sources"||view==="MISP feeds")&&<button aria-pressed={live} onClick={()=>{toggle(!live);bump(v=>v+1);}}>{live?"Pause updates":"Resume updates"}</button>}
       {admin&&<button className="primary" aria-expanded={manage} onClick={e=>{if(manage)closeManagement();else openManagement("",e.currentTarget);}}>{manage?"Close management":"Manage connectors"}</button>}
     </div>
     <ModuleViews label="Connector type" options={views} active={view} change={next=>{setView(next);setManagement(undefined);}}/>
-    {view==="MISP feeds"?<MISPFeedList base={base} refresh={version+refresh} historyRefresh={refresh} selectFeed={selectFeed} standalone inspector/>:
+    {view==="Connector catalog"?<AvailableConnectors/>:
+      view==="MISP feeds"?<MISPFeedList base={base} refresh={version+refresh} historyRefresh={refresh} selectFeed={selectFeed} standalone inspector/>:
       view==="Tenable"?<TenablePanel base={base} manage={admin} refresh={refresh} standalone/>:<>
     <form className="connection-filters" role="search" aria-label="Search event connections" onSubmit={e=>{e.preventDefault();apply(search.trim());page([]);}}>
       <label>Source or provider<input type="search" maxLength={120} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search all event sources"/></label>
@@ -4701,8 +4829,10 @@ function AuditLog({ base, tenant }: { base: string; tenant: string }) {
       </select></label>
       <label>Exact actor<input name="actor" maxLength={256} placeholder="All actors"/></label>
       <label>Exact action<input name="action" maxLength={128} placeholder="case.opened"/></label>
-      <button className="primary" type="submit">Search audit log</button>
-      <button type="reset">Clear filters</button>
+      <div className="form-actions">
+        <button className="primary" type="submit">Search audit log</button>
+        <button type="reset">Clear filters</button>
+      </div>
     </form>
     <AuditPage key={path+":"+refresh} path={path} base={base} tenant={tenant}/>
   </section>;
@@ -4738,7 +4868,7 @@ function AuditPage({ path,base,tenant }: {
     </section>
     {active&&<RecordPane key={active.id} title="Audit record details" back="← Audit records" scrollContent close={close}>
       <div className="compliance-reader"><AuditDetail path={base+"/compliance/audit/"+active.id}/>
-        <a href={evidenceURL(tenant,"audit",active.id)} target="_blank" rel="noopener noreferrer">Permanent audit link</a>
+        <a className="compliance-action" href={evidenceURL(tenant,"audit",active.id)} target="_blank" rel="noopener noreferrer">Permanent audit link</a>
       </div>
     </RecordPane>}
   </div>;
@@ -4747,6 +4877,7 @@ function AuditPage({ path,base,tenant }: {
 function CompliancePanel({ base, tenant }: { base: string; tenant: string }) {
   const [control,setControl] = useState("");
   const [report, setReport] = useState<ComplianceReport>();
+  const [printReport, setPrintReport] = useState<ComplianceReport>();
   const views=["Generate","Schedules","Audit log","Verification"];
   const [view,setView] = useConsoleView<string>("compliance","Generate",views);
   function preview(result:ComplianceReport) {
@@ -4760,6 +4891,17 @@ function CompliancePanel({ base, tenant }: { base: string; tenant: string }) {
   useEffect(() => {
     if (report && view === "Report viewer") reportHeading.current?.focus();
   }, [report,view]);
+
+  useEffect(() => {
+    const clearPrint = () => setPrintReport(undefined);
+    window.addEventListener("afterprint", clearPrint);
+    return () => window.removeEventListener("afterprint", clearPrint);
+  }, []);
+
+  function print(report: ComplianceReport) {
+    flushSync(() => setPrintReport(report));
+    window.print();
+  }
 
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -4803,45 +4945,25 @@ function CompliancePanel({ base, tenant }: { base: string; tenant: string }) {
       {error && view === "Generate" && <p role="alert">{error}</p>}
       {report && view === "Report viewer" && (
         <div className="report-layout">
-          <div className="report-summary">
-          <h2 ref={reportHeading} tabIndex={-1}>{frameworkLabel[report.framework]} evidence report</h2>
-          <p>{report.edition} · Mapping version {report.version}</p>
-          <dl className="compliance-facts">
-            <div><dt>From</dt><dd><time dateTime={report.from}>{formatDate(report.from)}</time></dd></div>
-            <div><dt>Through</dt><dd><time dateTime={report.to}>{formatDate(report.to)}</time></dd></div>
-            <div><dt>Generated</dt><dd><time dateTime={report.generated_at}>{formatDate(report.generated_at)}</time></dd></div>
-          </dl>
-          <EvidenceGauge covered={report.sections.filter(s=>s.evidence.length>0).length} total={report.sections.length}/>
+          <ReportSummary report={report} headingRef={reportHeading}>
           <label className="report-filter">View control
             <select value={control} onChange={e=>setControl(e.target.value)}>
               <option value="">All controls</option>
               {report.sections.map(s=><option key={s.control} value={s.control}>{s.control} · {s.title}</option>)}
             </select>
           </label>
-          {control && <p>Downloads include all controls.</p>}
-          <button className="primary" onClick={() => downloadReport(report)}>Download HTML report</button>
-          <details className="compliance-scope"><summary>Evidence scope</summary><p>{report.scope}</p></details>
+          {control && <p>Exports include all controls.</p>}
+          <div className="report-actions">
+            <button className="primary" onClick={() => downloadReport(report)}>Download HTML report</button>
+            <button onClick={() => print(report)}>Print / Save as PDF</button>
           </div>
-          <div className="report-controls">
-          {report.sections.filter(s=>!control || s.control===control).map((section) => (
-            <section key={section.control}>
-              <header className="compliance-card-head"><h3>{section.control} · {section.title}</h3>
-                <small>{section.evidence.length} records</small></header>
-              {!section.evidence.length && <p>No matching evidence in this window.</p>}
-              {section.truncated && <p>Showing the latest 50 evidence records.</p>}
-              <div className="control-evidence" tabIndex={section.evidence.length>6?0:undefined}
-                role={section.evidence.length>6?"region":undefined} aria-label={section.evidence.length>6?section.control+" evidence":undefined}>
-              <ul>{section.evidence.map(item=>{
-                const href=reportEvidenceLink(tenant,item);
-                return <li key={item.kind+item.id}>
-                  {href?<a href={href} target="_blank" rel="noopener noreferrer">{item.label}</a>:<span>{item.label}</span>}
-                  <small>{item.kind} · {formatDate(item.time)}</small>
-                </li>;
-              })}</ul></div>
-            </section>
-          ))}
-          </div>
+          </ReportSummary>
+          <ReportEvidenceCards tenant={tenant} sections={report.sections.filter(section=>!control || section.control===control)}/>
         </div>
+      )}
+      {printReport && createPortal(
+        <div className="compliance-workspace report-export report-print"><StandaloneReport report={printReport}/></div>,
+        document.body,
       )}
     </section>
   );
@@ -4850,11 +4972,13 @@ function CompliancePanel({ base, tenant }: { base: string; tenant: string }) {
 function AuditDetail({ path }: { path: string }) {
   const { data, error } = useRecord<AuditEvidence>(path, 0);
   if (!data || error) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading audit record…"}</p>;
-  return <div className="detail-body">
+  return <div className="detail-body audit-record-body">
     <h2>{data.action}</h2>
-    <p>Recorded {formatDate(data.time)}</p>
-    <p>Actor {data.actor}</p>
-    {data.resource && <p>Resource {data.resource}</p>}
+    <dl className="audit-record-facts">
+      <div><dt>Recorded</dt><dd><time dateTime={data.time}>{formatDate(data.time)}</time></dd></div>
+      <div><dt>Actor</dt><dd>{data.actor}</dd></div>
+      {data.resource && <div><dt>Resource</dt><dd>{data.resource}</dd></div>}
+    </dl>
   </div>;
 }
 
@@ -4961,11 +5085,11 @@ function ComplianceSchedules({ path, viewReport }: { path: string; viewReport: (
         <p>{frameworkLabel[item.framework]} · {item.cadence} · {item.days} day lookback</p>
         {item.enabled&&<p>Next run <time dateTime={item.next_run}>{formatDate(item.next_run)}</time></p>}
         <div className="form-actions">
-          <button disabled={busy} onClick={e=>{origin.remember(e.currentTarget);setHistory(undefined);setEditor(item);setError("");}}>Edit {item.name}</button>
-          <button disabled={busy} onClick={() => void save({
+          <button aria-label={"Edit " + item.name} disabled={busy} onClick={e=>{origin.remember(e.currentTarget);setHistory(undefined);setEditor(item);setError("");}}>Edit</button>
+          <button aria-label={(item.enabled ? "Pause " : "Resume ")+item.name} disabled={busy} onClick={() => void save({
             name: item.name, framework: item.framework, cadence: item.cadence, days: item.days, enabled: !item.enabled,
-          }, item)}>{item.enabled ? "Pause" : "Resume"} {item.name}</button>
-          <button disabled={busy} onClick={e => {origin.remember(e.currentTarget);setEditor(undefined);runs.setData(undefined); setHistory(item); reload(); }}>Run history for {item.name}</button>
+          }, item)}>{item.enabled ? "Pause" : "Resume"}</button>
+          <button aria-label={"Run history for " + item.name} disabled={busy} onClick={e => {origin.remember(e.currentTarget);setEditor(undefined);runs.setData(undefined); setHistory(item); reload(); }}>Run history</button>
         </div>
       </li>)}
     </ul>
@@ -4986,8 +5110,8 @@ function ComplianceSchedules({ path, viewReport }: { path: string; viewReport: (
       <label>First run (UTC)<input type="datetime-local" name="next_run" disabled={busy}
         aria-describedby="schedule-start-hint" />
       <small id="schedule-start-hint" className="muted">{existing ? "Leave blank to keep the next run time." : "Leave blank to run on the next worker check."}</small></label>
-      <label><span>Enabled</span><input type="checkbox" name="enabled" defaultChecked={existing?.enabled ?? true} disabled={busy} /></label>
-      <div className="editor-actions"><button disabled={busy} type="submit">Save schedule</button>
+      <label className="schedule-enabled"><input type="checkbox" name="enabled" defaultChecked={existing?.enabled ?? true} disabled={busy} /><span>Enabled</span></label>
+      <div className="editor-actions"><button className="primary" disabled={busy} type="submit">Save schedule</button>
       <button disabled={busy} type="button" onClick={close}>Cancel</button></div>
     </form>
       </>}
@@ -6267,6 +6391,7 @@ function EvidenceMap({center, records, graph, tenant, onPivot}:{
 }) {
   const [filter, setFilter] = useState<GraphKind | "">("");
   const [view, setView] = useState({x:0,y:0,zoom:100});
+  const graphHelp=useId();
   const [highlight, setHighlight] = useState<string>();
   const [expanding, setExpanding] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -6381,6 +6506,7 @@ function EvidenceMap({center, records, graph, tenant, onPivot}:{
     const element=viewport.current;
     if(!element)return;
     const wheel=(event:WheelEvent)=>{
+      if ((!event.ctrlKey && !event.metaKey) || !event.deltaY) return;
       event.preventDefault();
       const bounds=element.getBoundingClientRect();
       const x=event.clientX-bounds.left-bounds.width/2;
@@ -6448,14 +6574,15 @@ function EvidenceMap({center, records, graph, tenant, onPivot}:{
         <option value="">All records</option>
         {kinds.map(kind => <option key={kind} value={kind}>{graphKinds[kind]}</option>)}
       </select></label>
-      <label>Zoom <input type="range" min="25" max="250" step="5" value={view.zoom}
+      <label title="Ctrl or Command + scroll to zoom">Zoom <input type="range" min="25" max="250" step="5" value={view.zoom}
         onChange={event=>setView({...view,zoom:Number(event.target.value)})}/></label>
       <button type="button" aria-pressed={expanding} onClick={()=>setExpanding(!expanding)}>Expand connections</button>
       <button type="button" onClick={fitToView}>Fit to view</button>
       <button type="button" onClick={()=>{setSelection(center.key);setQuery("");setView({x:0,y:0,zoom:100});setFilter("");setExpanded(new Set());setExpanding(false);setPins(new Map());}}>Reset graph view</button>
     </div>
+    <small id={graphHelp} className="muted">Ctrl or Command + scroll to zoom</small>
     <div className="evidence-map-layout">
-    <div className="evidence-map-scroll" ref={viewport} tabIndex={0} role="region" aria-label="Graph canvas"
+    <div className="evidence-map-scroll" ref={viewport} tabIndex={0} role="region" aria-label="Graph canvas" aria-describedby={graphHelp}
       onKeyDown={event=>{
         if(event.target!==event.currentTarget)return;
         const delta:Record<string,[number,number]>={ArrowUp:[0,30],ArrowDown:[0,-30],ArrowLeft:[30,0],ArrowRight:[-30,0]};
@@ -6696,6 +6823,13 @@ const caseActivityLabels: Record<string, string> = {
   "response.executed": "Playbook executed", "response.rejected": "Playbook rejected",
   "response.rolled_back": "Playbook rolled back", "response.expired": "Playbook expired",
   "response.failed": "Playbook failed", "response.step_conflict": "Playbook step failed",
+  "response.queued": "Playbook queued",
+  "response.waiting": "Playbook waiting",
+  "response.resumed": "Playbook resumed",
+  "response.retry_scheduled": "Playbook retry scheduled",
+  "response.step_retrying": "Action retry scheduled",
+  "response.error_path_executed": "Playbook error path executed",
+  "response.cancelled": "Playbook cancelled before execution",
   "response.step_rolled_back": "Playbook step rolled back", "response.step_applied": "Playbook step applied",
   "response.step_skipped": "Playbook step skipped",
   "integration.slack_queued": "Slack escalation queued", "integration.slack_retrying": "Slack retry scheduled",
@@ -6739,7 +6873,7 @@ function CaseActivityFeed({ path, casePath, membership, refresh, writable, chang
           <strong>{caseActivityLabels[item.kind] ?? "Case activity"}</strong>
           <time dateTime={item.created_at}>{formatDate(item.created_at)}{item.actor ? " · " + item.actor : ""}</time>
           {(detail.previous_owner || detail.new_owner) && <span>{detail.previous_owner || "Unassigned"} → {detail.new_owner || "Unassigned"}</span>}
-          {detail.playbook && <span>{detail.playbook === "hold_disposition" ? "Hold disposition" : detail.playbook === "priority_review" ? "Priority review" : "Case-local sequence"}</span>}
+          {detail.playbook && <span>{playbooks[detail.playbook as StepAction] ?? "Case-local sequence"}</span>}
           {detail.run_id && <span>Run {detail.run_id}</span>}
           {detail.task_title && <span>{detail.task_title} · {detail.task_owner || "Unassigned"}</span>}
           {detail.note && <p className="activity-note">{detail.note}</p>}
@@ -6990,41 +7124,48 @@ function CaseArtifactList({ path, refresh, writable, changed }: {
   const { data, error } = useRecord<{ items: CaseArtifact[] }>(path + "/artifacts", refresh);
   const [custody, setCustody] = useState("");
   const [custodyRefresh, setCustodyRefresh] = useState(0);
-  return <section aria-label="Case forensic evidence">
+  return <section className="case-forensic" aria-label="Case forensic evidence">
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading forensic evidence…</p>}
     {writable && data && <CaseArtifactUpload path={path + "/artifacts"} saved={changed} />}
     {data?.items.length === 0 && <p>No forensic evidence uploaded.</p>}
-    {data && <ul className="entity-events" aria-label="Forensic files">
+    {!!data?.items.length && <ul className="forensic-files" aria-label="Forensic files">
       {data.items.map((item) => <li key={item.id}>
-        <a href={artifactDownload(path, item.id)}>{item.filename}</a>
-        <span>{item.bytes.toLocaleString()} bytes · {item.uploaded_by} · {formatDate(item.created_at)}</span>
-        <code style={{ overflowWrap: "anywhere" }}>SHA-256 {item.sha256}</code>
+        <header className="forensic-file-head">
+          <strong>{item.filename}</strong>
+          <div className="forensic-actions">
+            <a className="audit-action" aria-label={"Download " + item.filename} href={artifactDownload(path, item.id)}>Download file</a>
+            <button type="button" aria-expanded={custody === item.id} aria-label={"Custody history for " + item.filename}
+              onClick={() => setCustody(custody === item.id ? "" : item.id)}>{custody === item.id ? "Hide custody history" : "Custody history"}</button>
+          </div>
+        </header>
+        <small>{item.bytes.toLocaleString()} bytes · {item.uploaded_by} · <time dateTime={item.created_at}>{formatDate(item.created_at)}</time></small>
+        <code className="forensic-fingerprint">SHA-256 {item.sha256}</code>
         {item.acquisition_note && <p className="activity-note">{item.acquisition_note}</p>}
-        <button aria-expanded={custody === item.id} onClick={() => setCustody(custody === item.id ? "" : item.id)}>
-          Custody history for {item.filename}
-        </button>
-        {custody === item.id && <>
-          <button onClick={() => setCustodyRefresh((value) => value + 1)}>Refresh custody</button>
-          <CaseArtifactCustody path={path + "/artifacts/" + item.id + "/custody"} refresh={custodyRefresh} />
-        </>}
+        {custody === item.id && <CaseArtifactCustody key={item.id} path={path + "/artifacts/" + item.id + "/custody"}
+          refresh={custodyRefresh} reload={() => setCustodyRefresh((value) => value + 1)} />}
       </li>)}
     </ul>}
   </section>;
 }
 
-function CaseArtifactCustody({ path, refresh }: { path: string; refresh: number }) {
+function CaseArtifactCustody({ path, refresh, reload }: { path: string; refresh: number; reload: () => void }) {
   const [before, setBefore] = useState("");
   const { data, error } = useRecord<{ items: ArtifactCustodyEntry[]; next?: string }>(
     path + (before ? "?before=" + encodeURIComponent(before) : ""), refresh);
-  return <section aria-label="Forensic chain of custody">
+  return <section className="forensic-custody" aria-label="Forensic chain of custody">
+    <header className="forensic-file-head"><h4>Chain of custody</h4><button type="button" onClick={reload}>Refresh custody</button></header>
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading custody history…</p>}
-    {data && <ol>{data.items.map((entry) => <li key={entry.id}>
-      {caseActivityLabels[entry.action]} · {entry.actor} · {formatDate(entry.created_at)}
+    {data?.items.length === 0 && <p>No custody entries recorded.</p>}
+    {!!data?.items.length && <ol>{data.items.map((entry) => <li key={entry.id}>
+      <div><strong>{caseActivityLabels[entry.action]}</strong> <small>{entry.actor}</small></div>
+      <time dateTime={entry.created_at}>{formatDate(entry.created_at)}</time>
     </li>)}</ol>}
-    {before && <button onClick={() => setBefore("")}>Latest custody entries</button>}
-    {data?.next && <button onClick={() => setBefore(data.next!)}>Older custody entries</button>}
+    {(before || data?.next) && <div className="forensic-actions">
+      {before && <button type="button" onClick={() => setBefore("")}>Latest custody entries</button>}
+      {data?.next && <button type="button" onClick={() => setBefore(data.next!)}>Older custody entries</button>}
+    </div>}
   </section>;
 }
 
@@ -7075,11 +7216,11 @@ function CaseArtifactUpload({ path, saved }: { path: string; saved: () => void }
       setBusy(false);
     }
   }
-  return <form className="notice search-form record-editor" onSubmit={upload}>
-    <label>Evidence file<input type="file" required disabled={busy} onChange={(event) => {
+  return <form className="record-editor forensic-upload" aria-label="Upload forensic evidence" onSubmit={upload}>
+    <label className="audit-file">Evidence file<input className="verification-file-input" type="file" required disabled={busy} onChange={(event) => {
       setFile(event.target.files?.[0]); setUploadID(crypto.randomUUID()); setError(""); setStatus("");
     }} /></label>
-    <label>Acquisition note<textarea maxLength={1000} disabled={busy} value={note}
+    <label>Acquisition note<textarea rows={3} maxLength={1000} disabled={busy} value={note}
       onChange={(event) => setNote(event.target.value)} /></label>
     <p className="muted">Up to 4 MiB per file. Files download as attachments.</p>
     <button type="submit" className="primary" disabled={busy || !file}>{busy ? "Uploading…" : "Upload evidence"}</button>
@@ -7213,7 +7354,7 @@ function CaseDetail({ initialTab, initialDisposition, path, base, refresh, writa
   if (error || !data) return <p className="notice" role={error ? "alert" : "status"}>{error || "Loading case…"}</p>;
   return (
     <div className="detail-body case-reader" data-inbox-preview={inboxPreview||undefined}
-      tabIndex={inboxPreview?0:undefined} role={inboxPreview?"region":undefined} aria-label={inboxPreview?"Case preview":undefined}>
+      tabIndex={0} role="region" aria-label={inboxPreview?"Case preview":"Case content"}>
       <header className="detail-hero case-reader-header">
         <div className="detail-hero-top">
           <Severity level={data.severity} />
@@ -7243,6 +7384,7 @@ function CaseDetail({ initialTab, initialDisposition, path, base, refresh, writa
         </dl>
       </div>
       {data.priority_review && <p className="flag-banner">Priority review active</p>}
+      {data.handoff_review && <p className="flag-banner">Handoff review active</p>}
       {data.disposition_held && <p className="flag-banner">Disposition hold active</p>}
       <InvestigationTabs active={tab} select={setTab} graph={!!showEvent} sticky>
         <RetainedView visible={tab === "graph" || tab === "timeline"}>
@@ -7398,24 +7540,51 @@ function CaseCopilot({ path, revision, refresh, writable, showEvent }: {
 const playbooks = {
   hold_disposition: "Hold disposition",
   priority_review: "Priority review",
+  handoff_review: "Handoff review",
 };
 type StepAction = keyof typeof playbooks;
-type PlaybookStep = { action: StepAction; duration_minutes: number; case_status?: CaseStatus; severity?: string };
-type StepPreview = PlaybookStep & { matches: boolean; result?: "applied" | "rolled_back" | "conflict" | "skipped" };
+type PlaybookStep = { action: StepAction | "wait" | "sub_workflow"; sub_workflow_id?:string; sub_workflow?:{title:string;steps?:PlaybookStep[]}; duration_minutes: number; delay_seconds?:number; retries?:number;
+  backoff_seconds?:number; case_status?: CaseStatus; severity?: string; branch?: AutomationBranch };
+type PlaybookCondition = Pick<PlaybookStep,"case_status"|"severity">;
+type StepPreview = PlaybookStep & { matches: boolean; attempts?:number; on_error?:boolean; call_path?:number[]; error_calls?:number[]; child_playbook_id?:string; child_playbook_title?:string; child_playbook_path?:{id:string;title:string}[]; result?: "applied" | "rolled_back" | "conflict" | "skipped" | "not_run" | "waiting" | "waited" | "cancelled" | "retrying" };
 type ResponsePreview = ResponsePlan & { effect: string; steps?: StepPreview[] };
 type ResponsePlan = {
   id: string; playbook: StepAction | "sequence"; version: number; case_revision: number; duration_minutes: number; authored_playbook_id?: string;
+  wait_seconds?: number;
 };
-type AuthoredPlaybook = { id: string; title: string; action: StepAction | "sequence"; duration_minutes: number; steps?: PlaybookStep[] };
+type AuthoredPlaybook = { id: string; title: string; action: StepAction | "sequence"; duration_minutes: number; steps?: PlaybookStep[]; wait_seconds?:number };
 type ResponseRun = ResponsePlan & {
   authored_title?: string;
   steps?: StepPreview[];
-  reason: string; requester: string; reviewer?: string; state: "pending" | "active" | "rejected" | "expired" | "rolled_back" | "failed";
-  approval_deadline: string; active_until?: string;
+  reason: string; requester: string; reviewer?: string; state: "pending" | "queued" | "waiting" | "active" | "rejected" | "expired" | "rolled_back" | "failed" | "cancelled";
+  approval_deadline: string; active_until?: string; queued_at?: string; resume_at?: string;
+  failure_code?: "case_changed" | "access_changed" | "queue_timeout";
 };
 const responseLabels = {
-  pending: "Pending approval", active: "Active", rejected: "Rejected", expired: "Expired", rolled_back: "Rolled back", failed: "Failed · changes rolled back",
+  pending: "Pending approval", queued: "Queued for execution", waiting: "Waiting to resume", active: "Active",
+  rejected: "Rejected", expired: "Expired", rolled_back: "Rolled back", failed: "Failed", cancelled: "Cancelled",
 };
+
+function awaitingExecution(run?:ResponseRun) {
+  return run?.state==="queued" || run?.state==="waiting";
+}
+const responseFailures = {
+  case_changed: "The case or playbook version changed before execution. Run a new preview.",
+  access_changed: "The requester or reviewer lost response access before execution.",
+  queue_timeout: "The execution window expired before a worker could start the playbook.",
+};
+
+function responseRunLabel(run: ResponseRun) {
+  if(run.state==="waiting"&&run.steps?.some(step=>step.result==="retrying"))return "Waiting to retry";
+  if(run.state==="active"&&run.steps?.some(step=>(step.on_error||step.error_calls?.length||step.branch==="error")&&step.result==="applied"))return "Active · error path applied";
+  return run.state === "failed" && !run.failure_code ? "Failed · changes rolled back" : responseLabels[run.state];
+}
+
+function ResponseFailure({run}:{run:ResponseRun}) {
+  if (run.state !== "failed") return null;
+  return <p>{run.failure_code ? responseFailures[run.failure_code] :
+    "A step conflicted with an existing response. Changes made by this run were rolled back."}</p>;
+}
 
 function ResponsePanel({ path, refresh, membership, changed }: {
   path: string; refresh: number; membership: Membership; changed: () => void;
@@ -7444,17 +7613,19 @@ function AutomationWorkspace({base,membership,refresh,changed}:{base:string;memb
   const catalog=useRecord<AuthoredPlaybook[]>(author&&["Playbooks","Triggers"].includes(view)?base+"/playbooks":"",refresh);
   const triggers=useRecord<CaseTrigger[]>(author&&view==="Triggers"?base+"/automation/triggers":"",refresh);
   const [building,setBuilding]=useState(false);
+  const [playbookID,setPlaybookID]=useState("");
   const [triggerChoice,setTriggerChoice]=useState("");
   const [manualChoice,setManualChoice]=useState("");
   const [severity,setSeverity]=useState("high");
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const selected=catalog.data?.find(b=>b.id===triggerChoice);
-  const matchesOpening=selected?.steps?.some(step=>
-    (!step.case_status||step.case_status==="open")&&(!step.severity||step.severity===severity));
+  const matchesOpening=selected?.steps && hasOpeningAction(selected.steps,severity);
   const occupied=triggers.data?.some(t=>t.severity===severity);
   const searchTerm=query.trim().toLowerCase();
   const playbookMatches=catalog.data?.filter(item=>item.title.toLowerCase().includes(searchTerm));
+  const inspected=playbookMatches?.find(item=>item.id===playbookID);
+  function closePlaybook(){setBuilding(false);setPlaybookID("");origin.restore();}
   async function changeTrigger(body:object){
     setBusy(true);setError("");
     try{
@@ -7467,48 +7638,58 @@ function AutomationWorkspace({base,membership,refresh,changed}:{base:string;memb
     {(error||catalog.error||triggers.error) && <p role="alert">{error||catalog.error||triggers.error}</p>}
     {view==="Playbooks" && <div className="record-layout studio-layout"><div className="soar-library">
       <header className="soar-heading"><div><h2>Playbook library</h2><small>{playbookMatches && playbookMatches.length+" workspace playbooks"}</small></div>
-        <button className="primary" aria-expanded={building} onClick={e=>{origin.remember(e.currentTarget);setBuilding(!building);}}>{building?"Cancel builder":"New playbook"}</button></header>
+        <button className="primary" aria-expanded={building} onClick={e=>{origin.remember(e.currentTarget);setPlaybookID("");setBuilding(!building);}}>{building?"Cancel builder":"New playbook"}</button></header>
       {!!catalog.data?.length&&<input type="search" aria-label="Search playbooks" placeholder="Search playbooks" value={query} onChange={e=>search(e.target.value)}/>}
       {!catalog.data && !catalog.error && <p role="status">Loading playbooks…</p>}
       {catalog.data?.length===0 && !building && <p>Build a conditional workflow or select Manual run to test a built-in response.</p>}
       {!!catalog.data?.length&&playbookMatches?.length===0&&<p>No matching playbooks.</p>}
       <div className="soar-cards">{playbookMatches?.map(item=><article key={item.id} className="soar-card">
         <header><h3>{item.title}</h3><small>{item.duration_minutes} min max</small></header>
-        <ol className="soar-step-list">{(item.steps?.length?item.steps:[{action:item.action as StepAction,duration_minutes:item.duration_minutes}]).map(step=>
-          <li key={step.action}>{playbooks[step.action]}</li>)}</ol>
-        <details><summary>Workflow and conditions</summary>
-          <AutomationFlow steps={item.steps?.length?item.steps:[{action:item.action as StepAction,duration_minutes:item.duration_minutes}]}/>
-        </details>
+        <ol className="soar-step-list">{(item.steps?.length?item.steps:[{action:item.action as StepAction,duration_minutes:item.duration_minutes}]).map((step,index)=>
+          <li key={index}>{step.branch ? branchLabel(step.branch)+" · " : ""}{playbookStepLabel(step)}</li>)}</ol>
         <div className="soar-actions">
+          <button aria-expanded={inspected?.id===item.id} onClick={e=>{
+            if(inspected?.id===item.id){closePlaybook();return;}
+            origin.remember(e.currentTarget);setBuilding(false);setPlaybookID(item.id);
+          }}>View workflow</button>
           <button onClick={()=>{setManualChoice(item.id);setView("Manual run");}}>Test on case</button>
           {!!item.steps?.length && <button onClick={()=>{setTriggerChoice(item.id);setView("Triggers");}}>Configure trigger</button>}
         </div>
       </article>)}</div>
     </div>
-    {building&&<RecordPane title="Playbook editor" back="← Playbooks" close={()=>{setBuilding(false);origin.restore();}}>
-      <PlaybookBuilder path={base+"/playbooks"} saved={()=>{setBuilding(false);search("");changed();origin.restore();}}/>
+    {building&&<RecordPane key="builder" title="Playbook editor" back="← Playbooks" close={closePlaybook} scrollContent>
+      <PlaybookBuilder path={base+"/playbooks"} catalog={catalog.data} saved={item=>{setBuilding(false);setPlaybookID(item.id);search("");changed();}}/>
+    </RecordPane>}
+    {inspected&&<RecordPane key={inspected.id} title="Playbook details" back="← Playbooks" close={closePlaybook} scrollContent>
+      <div className="studio-content"><h2>{inspected.title}</h2>
+      <AutomationFlow waitSeconds={inspected.wait_seconds} steps={inspected.steps?.length?inspected.steps:[{action:inspected.action as StepAction,duration_minutes:inspected.duration_minutes}]}/></div>
     </RecordPane>}
     </div>}
-    {view==="Triggers" && <div className="soar-trigger-layout">
+    {view==="Triggers" && <div className="record-layout studio-layout">
+      <div className="soar-trigger-layout">
       <section className="soar-card">
       <h2>Case opened</h2><p>One playbook per opening alert severity. Matching requests enter the approval queue for 15 minutes.</p>
       <div className="soar-controls">
         <label>Opening severity<select value={severity} onChange={e=>setSeverity(e.target.value)}>
           {["critical","high","medium","low"].map(s=><option key={s}>{s}</option>)}</select></label>
-        <label>Triggered playbook<select value={triggerChoice} onChange={e=>setTriggerChoice(e.target.value)}>
+        <label>Triggered playbook<select value={triggerChoice} onChange={e=>{origin.remember(e.currentTarget);setTriggerChoice(e.target.value);}}>
           <option value="">Choose a workflow</option>{catalog.data?.filter(b=>b.steps?.length).map(b=><option key={b.id} value={b.id}>{b.title}</option>)}</select></label>
         <button className="primary" disabled={busy||!matchesOpening||occupied||!triggers.data}
           onClick={()=>void changeTrigger({playbook_id:triggerChoice,severity})}>Enable trigger</button>
       </div>
       {occupied ? <p>Remove the existing {severity} trigger to replace it.</p> :
         selected&&!matchesOpening && <p>No steps match an open case with {severity} severity.</p>}
-      {selected?.steps && <AutomationFlow steps={selected.steps} severity={severity}/>}
       </section><section className="soar-card"><h2>Enabled triggers</h2>
       {triggers.data?.map(t=><article className="soar-trigger" key={t.id}><header><Severity level={t.severity}/><h3>{t.title}</h3>
         <button disabled={busy} onClick={()=>void changeTrigger({remove:t.id,severity:t.severity})}>Remove trigger</button></header>
         <small>Requested on behalf of {t.requester}</small></article>)}
       {triggers.data?.length===0 && <p>No automatic triggers enabled.</p>}
       </section>
+      </div>
+      {selected?.steps && <RecordPane key={selected.id} title="Trigger preview" back="← Trigger setup" scrollContent
+        close={()=>{setTriggerChoice("");origin.restore();}}>
+        <div className="studio-content"><h2>{selected.title}</h2><AutomationFlow steps={selected.steps} severity={severity} waitSeconds={selected.wait_seconds}/></div>
+      </RecordPane>}
     </div>}
     {view==="Manual run" && <>
       <div className="record-layout studio-layout"><div className="soar-card"><h2>Test and request a response</h2>
@@ -7516,7 +7697,7 @@ function AutomationWorkspace({base,membership,refresh,changed}:{base:string;memb
         <option value="">Choose a case</option>{cases.current?.items.map(c=><option key={c.id} value={c.id}>{c.title} · {statusLabels[c.status]} · {c.severity} · {c.id.slice(0,8)}</option>)}</select></label>
       {cases.error && <p role="alert">{cases.error}</p>}
       {cases.current?.next && <button disabled={cases.loading} onClick={cases.loadMore}>Load more cases</button>}
-      </div>{caseID && <RecordPane key={caseID} title="Response preview" back="← Target cases" close={()=>{setCaseID("");origin.restore();}}><div className="studio-content"><ResponseActions key={caseID+manualChoice} initial={manualChoice} path={base+"/cases/"+caseID+"/responses"} refresh={refresh} membership={membership} changed={changed}/></div></RecordPane>}</div>
+      </div>{caseID && <RecordPane key={caseID} title="Response preview" back="← Target cases" scrollContent close={()=>{setCaseID("");origin.restore();}}><div className="studio-content"><ResponseActions key={caseID+manualChoice} initial={manualChoice} path={base+"/cases/"+caseID+"/responses"} refresh={refresh} membership={membership} changed={changed}/></div></RecordPane>}</div>
     </>}
     {(view==="Approvals"||view==="Execution history") && <>
       <header><h2>{view==="Approvals"?"Pending review":"Response runs"}</h2>
@@ -7529,8 +7710,21 @@ function AutomationWorkspace({base,membership,refresh,changed}:{base:string;memb
 }
 
 function AutomationHistory({hidden,base,state,membership,refresh,changed}:{hidden:boolean;base:string;state:string;membership:Membership;refresh:number;changed:()=>void}){
-  const runs=usePage<AutomationRun>(hidden?"":base+"/automation?state="+state,refresh,true);
+  const origin=useRecordOrigin();
+  const [selection,setSelection]=useState<AutomationRun>();
+  const [poll, setPoll] = useState(0);
+  const runs=usePage<AutomationRun>(hidden?"":base+"/automation?state="+state,refresh+poll,true);
   const {current,error}=runs;
+  const listed=selection && (current?.items.find(run=>run.id===selection.id) ?? selection);
+  const tracking=useRecord<ResponseRun[]>(!hidden&&listed&&awaitingExecution(listed) ? base+"/cases/"+listed.case_id+"/responses" : "",refresh+poll);
+  const update=tracking.data?.find(run=>run.id===listed?.id);
+  const selected=listed && update && awaitingExecution(listed) ? {...listed,...update} : listed;
+  const waiting = !hidden && (awaitingExecution(selected) || (runs.pageNumber===1 && current?.items.some(awaitingExecution)));
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setPoll(n=>n+1), 2000);
+    return () => window.clearTimeout(timer);
+  }, [waiting,poll]);
   const [busy,setBusy]=useState(false);
   const [failure,setFailure]=useState("");
   const [notice,setNotice]=useState("");
@@ -7538,109 +7732,514 @@ function AutomationHistory({hidden,base,state,membership,refresh,changed}:{hidde
     setBusy(true);setFailure("");setNotice("");
     try{
       const result=await api<ResponseRun>(base+"/cases/"+run.case_id+"/responses/"+run.id+"/"+action,{method:"POST",body:"{}"});
-      setNotice(run.case_title+" · "+responseLabels[result.state]);changed();
+      setSelection(current=>current?.id===run.id?{...run,...result}:current);
+      setNotice(run.case_title+" · "+responseRunLabel(result));changed();
     }catch(err){setFailure(message(err));}finally{setBusy(false);}
   }
   if(hidden)return null;
+  function close(){setSelection(undefined);origin.restore();}
+  const canReview=membership.scopes.includes("response:review");
   return <>
     <PageNavigation label="Response run pages" {...runs}/>
     {(failure||error) && <p role="alert">{failure||error}</p>}
     {notice && <p role="status">{notice}</p>}
     {!current && !error && <p role="status">Loading responses…</p>}
     {current?.items.length===0 && <p>No matching requests.</p>}
-    <div className="soar-cards">{current?.items.map(run=><article key={run.id} className="soar-card">
-      <header><h3>{run.authored_title || (run.playbook==="sequence"?"Sequence":playbooks[run.playbook])}{" · "}
-        <span className="soar-state" data-state={run.state}>{responseLabels[run.state]}</span></h3></header>
-      <a className="soar-case" href={evidenceURL(membership.tenant,"case",run.case_id)}>{run.case_title} ↗</a>
-      <dl className="soar-run-facts">
-        <div><dt>Requested</dt><dd>{formatDate(run.created_at)}</dd></div>
-        <div><dt>Requester</dt><dd>{run.requester}</dd></div>
-        {run.reviewer&&<div><dt>Reviewer</dt><dd>{run.reviewer}</dd></div>}
-        <div><dt>Case revision</dt><dd>{run.case_revision}</dd></div>
-        <div><dt>Maximum duration</dt><dd>{run.duration_minutes} min</dd></div>
-      </dl>
-      <p>{run.reason}</p>
-      {run.steps && <details><summary>{run.state==="pending"?"Preview steps":"Step outcome"}</summary><PlaybookSteps steps={run.steps}/></details>}
-      {run.state==="pending" && <p>Approve by {formatDate(run.approval_deadline)}</p>}
-      {run.state==="active" && run.active_until && <p>Active until {formatDate(run.active_until)}</p>}
-      {membership.scopes.includes("response:review") && <div className="soar-actions">
-        {run.state==="pending" && run.requester!==membership.subject && <>
-          <button className="primary" disabled={busy} onClick={()=>void decide(run,"approve")}>Approve and execute</button>
-          <button disabled={busy} onClick={()=>void decide(run,"reject")}>Reject</button></>}
-        {run.state==="active" && <button disabled={busy} onClick={()=>void decide(run,"rollback")}>Rollback</button>}
-      </div>}
+    <div className="record-layout studio-layout">
+    <div className="soar-cards soar-run-list">{current?.items.map(run=><article key={run.id} className="soar-card">
+      <button type="button" className="soar-run-row" aria-expanded={selected?.id===run.id} onClick={event=>{
+        if(selected?.id===run.id){close();return;}
+        origin.remember(event.currentTarget);setSelection(run);
+      }}><strong>{responseTitle(run)}</strong>
+        <span className="soar-state" data-state={run.state}>{responseRunLabel(run)}</span>
+        <span>{run.case_title} · {formatDate(run.created_at)}</span>
+      </button>
     </article>)}</div>
+    {selected&&<RecordPane key={selected.id} title="Run details" back="← Response runs" close={close} scrollContent>
+      <div className="studio-content soar-run-detail">
+      <h2>{responseTitle(selected)} · {responseRunLabel(selected)}</h2>
+      <a className="soar-case" href={evidenceURL(membership.tenant,"case",selected.case_id)}>{selected.case_title} ↗</a>
+      <dl className="soar-run-facts">
+        <div><dt>Requested</dt><dd>{formatDate(selected.created_at)}</dd></div>
+        <div><dt>Requester</dt><dd>{selected.requester}</dd></div>
+        {selected.reviewer&&<div><dt>Reviewer</dt><dd>{selected.reviewer}</dd></div>}
+        {selected.queued_at&&<div><dt>Queued</dt><dd>{formatDate(selected.queued_at)}</dd></div>}
+        {selected.state==="waiting"&&selected.resume_at&&<div><dt>Resume after</dt><dd>{formatDate(selected.resume_at)}</dd></div>}
+        {selected.state==="pending"&&<div><dt>Approve by</dt><dd>{formatDate(selected.approval_deadline)}</dd></div>}
+        {selected.state==="active"&&selected.active_until&&<div><dt>Active until</dt><dd>{formatDate(selected.active_until)}</dd></div>}
+      </dl>
+      <div className="soar-reason"><strong>Request reason</strong><p>{selected.reason}</p></div>
+      <ResponseFailure run={selected}/>
+      <AutomationFlow steps={selected.steps ?? (selected.playbook==="sequence"?[]:[
+        {action:selected.playbook,duration_minutes:selected.duration_minutes},
+      ])} run={selected}/>
+      {canReview && <div className="soar-actions">
+        {selected.state==="pending" && selected.requester!==membership.subject && <>
+          <button className="primary" disabled={busy} onClick={()=>void decide(selected,"approve")}>Approve and execute</button>
+          <button disabled={busy} onClick={()=>void decide(selected,"reject")}>Reject</button></>}
+        {selected.state==="active" && <button disabled={busy} onClick={()=>void decide(selected,"rollback")}>Rollback</button>}
+        {selected.state==="waiting" && <button disabled={busy} onClick={()=>void decide(selected,"rollback")}>{selected.active_until?"Roll back waiting run":"Cancel waiting run"}</button>}
+      </div>}
+      </div>
+    </RecordPane>}
+    </div>
   </>;
 }
 
-function AutomationFlow({steps,severity}:{steps:PlaybookStep[];severity?:string}){
-  return <div className="rule-flow" aria-label="Playbook flow" role="group">
-    <div><small>Trigger</small><strong>{severity?"Case opened":"Case selected"}</strong><span>{severity || "Manual or configured trigger"}</span></div>
-    {steps.map((step,i)=><div key={i}><small>Step {i+1} · {step.duration_minutes} min</small><strong>{playbooks[step.action]}</strong>
-      <span>{step.case_status ? statusLabels[step.case_status] : "Any status"} · {step.severity || "Any severity"}</span>
-      {severity && <b>{(!step.case_status||step.case_status==="open")&&(!step.severity||step.severity===severity)?"Matches":"Skipped"}</b>}</div>)}
-    <div><small>Before execution</small><strong>Independent approval</strong><span>Rollback or automatic expiry</span></div>
-  </div>;
+function responseTitle(run: ResponseRun) {
+  return run.authored_title || (run.playbook==="sequence"?"Playbook sequence":playbooks[run.playbook]);
 }
 
-function PlaybookBuilder({path,saved}:{path:string;saved:(item:AuthoredPlaybook)=>void}){
-  const [stepCount,setStepCount]=useState(1);
+const stepOutcomes = {applied:"Applied",rolled_back:"Rolled back",conflict:"Response conflict",skipped:"Skipped",not_run:"Not run",
+  waiting:"Paused",waited:"Wait completed",cancelled:"Cancelled",retrying:"Retry scheduled"};
+
+function playbookStepLabel(step:PlaybookStep) {
+  if(step.action==="sub_workflow") return step.sub_workflow?.title || "Sub-workflow";
+  return step.action==="wait"?"Wait":playbooks[step.action];
+}
+
+function subWorkflowPath(step: StepPreview) {
+  return step.child_playbook_path?.map(entry=>entry.title).join(" → ") || step.child_playbook_title;
+}
+
+function canReusePlaybook(steps:PlaybookStep[], remaining=3):boolean {
+  return steps.every(step=>step.action!=="sub_workflow" ||
+    (remaining>0 && !!step.sub_workflow?.steps && canReusePlaybook(step.sub_workflow.steps,remaining-1)));
+}
+
+function matchesPlaybookCondition(step:PlaybookStep,status:CaseStatus,severity:string) {
+  return (!step.case_status||step.case_status===status)&&(!step.severity||step.severity===severity);
+}
+
+function hasOpeningAction(steps:PlaybookStep[],severity:string):boolean {
+  const branch=steps.find((step,index)=>step.branch && step.branch!=="merge" && step.branch!=="error" &&
+    step.branch!==steps[index-1]?.branch && matchesPlaybookCondition(step,"open",severity))?.branch;
+  return steps.some(step=>{
+    if(step.action==="wait" || step.branch==="error") return false;
+    const matches=step.branch ? step.branch===branch || (step.branch==="merge" && !!branch) :
+      matchesPlaybookCondition(step,"open",severity);
+    return matches && (step.action!=="sub_workflow" || hasOpeningAction(step.sub_workflow?.steps??[],severity));
+  });
+}
+
+const branchLabels:Record<AutomationBranch,string> = {
+  if:"If match",else:"Else",case1:"Condition 1",case2:"Condition 2",case3:"Condition 3",default:"Default",merge:"Follow-up",error:"On failure",
+};
+function branchLabel(branch:AutomationBranch) {
+  return branchLabels[branch];
+}
+
+function conditionDescription(condition:PlaybookCondition) {
+  return [condition.case_status && statusLabels[condition.case_status],condition.severity && condition.severity+" severity"].filter(Boolean).join(" and ") ||
+    "Choose a case status or alert severity.";
+}
+
+function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
+  steps:(PlaybookStep|StepPreview)[]; severity?:string; run?:ResponseRun;
+  waitSeconds?:number;
+  editor?:{active:number;select:(index:number)=>void;reorder?:(from:number,to:number)=>void;inspector:ReactNode};
+}){
+  const [active,setActive]=useState(0);
+  const switching=steps[0]?.branch==="case1";
+  const condition=switching||steps[0]?.branch==="if" ? steps[0] : undefined;
+  const heads=steps.filter((step,index)=>step.branch&&step.branch!=="merge"&&step.branch!=="error"&&step.branch!==steps[index-1]?.branch);
+  const openingPath=condition&&severity ? heads.find(step=>matchesPlaybookCondition(step,"open",severity))?.branch : undefined;
+  const wait=waitSeconds??run?.wait_seconds;
+  const nodes:AutomationNode[]=[
+    {kind:"trigger",icon:"↳",label:"Trigger",name:severity?"Case opened":run?"Case context":"Case selected",
+      detail:severity?severity+" opening alert":run?"The request is bound to case revision "+run.case_revision+".":"Start from a case or a configured opening-severity trigger."},
+    {kind:"approval",icon:"✓",label:"Approval",name:"Independent review",
+      detail:run?.reviewer?"Reviewed by "+run.reviewer:run?.state==="pending"?"Review due "+formatDate(run.approval_deadline):"A different analyst must approve before any changes are applied."},
+    ...(wait!==undefined ? [{kind:"wait",icon:"◷",label:"Delay",name:"Wait",
+      outcome:run?.state==="cancelled"?"Cancelled":run?.state==="waiting"?"Paused":undefined,
+      detail:run?.state==="waiting"&&run.resume_at?"Resume after "+formatDate(run.resume_at):
+        "Pause for "+wait+" seconds after approval, before applying any actions."}] : []),
+    ...(condition ? [{kind:"condition",icon:"?",label:"Condition",name:switching?"Switch":"If / Else",
+      detail:switching?heads.map(step=>step.branch==="default"?"Default when no condition matches":branchLabel(step.branch!)+": "+conditionDescription(step)).join(" · "):conditionDescription(condition)}] : []),
+    ...steps.flatMap((step,index)=>{
+      const result="result" in step ? step.result :
+        run && run.playbook!=="sequence" && (run.state==="active"||run.state==="rolled_back") ? "applied" : undefined;
+      const matches="matches" in step ? step.matches : step.branch==="error"?undefined:openingPath!==undefined ?
+        (step.branch==="merge" || step.branch===openingPath) :
+        severity ? matchesPlaybookCondition(step,"open",severity) : undefined;
+      const onError=step.branch==="error" || (step as StepPreview).on_error || !!(step as StepPreview).error_calls?.length;
+      const callPosition=(step as StepPreview).call_path?.join(".")??"";
+      const failureOrder=onError ? steps.slice(0,index+1).filter(item=>(item.branch==="error" || (item as StepPreview).on_error || (item as StepPreview).error_calls?.length) &&
+        ((item as StepPreview).call_path?.join(".")??"")===callPosition).length : 0;
+      const outcome=result==="applied" && run?.state==="rolled_back" ? stepOutcomes.rolled_back :
+        result ? stepOutcomes[result] : run && ["rejected","expired","failed","cancelled"].includes(run.state) ?
+        "Not run" : onError ? "Runs on failure" : matches===undefined ? undefined : matches ? (step.branch==="merge"?"After selected path":step.branch?"Selected path":"Condition matched") : "Skipped";
+      const order=step.branch ? steps.slice(0,index+1).filter(item=>item.branch===step.branch).length : index+1;
+      const duration=step.action==="wait"?step.delay_seconds+" s":step.duration_minutes+" min";
+      const retryDetails=step.retries ? " · Up to "+step.retries+" retries, starting at "+step.backoff_seconds+" s" : "";
+      const attempts="attempts" in step && step.attempts ? " · Attempts: "+step.attempts : "";
+      const sub=step.action==="sub_workflow";
+      const childTitle=subWorkflowPath(step as StepPreview);
+      const node:AutomationNode={kind:sub?"sub-workflow":step.action==="wait"?"wait":"action",errorAction:onError,reorderable:!onError || !!editor&&step.branch==="error",
+        icon:sub?"⇥":onError?"!":step.action==="wait"?"◷":"→",label:sub&&onError?"On failure · Sub-workflow":sub?"Sub-workflow":onError?"On failure · "+failureOrder:step.branch?branchLabel(step.branch)+" · "+order:"Step "+order,
+        name:playbookStepLabel(step),outcome,branch:step.branch,
+        detail:step.branch ? (step.branch==="error"?"Runs after an action exhausts its retries and earlier effects are rolled back":step.branch==="merge"?"Runs after the selected path succeeds":step.branch==="default"?"Runs when no condition matches":step.branch==="else"?"Runs when the condition does not match":"Runs when this condition is the first match")+" · "+duration+retryDetails+attempts :
+          [step.case_status ? statusLabels[step.case_status] : "Any case status",
+          step.severity ? step.severity+" severity" : "Any severity",duration].join(" · ")+retryDetails+attempts};
+      if(sub) node.detail=onError?"Runs this workspace playbook on the Error path under the parent approval.":"Runs this workspace playbook under the parent approval.";
+      if(childTitle) {
+        node.label=(onError?"On failure · "+failureOrder+" · ":"Sub-workflow · ")+(step as StepPreview).child_playbook_title;
+        node.detail=(step as StepPreview).error_calls?.length ? "Recovery call · "+childTitle+" · "+duration+retryDetails+attempts : onError ? "If "+childTitle+" fails, roll back that call before starting its Error path. If an Error action exhausts its retries, undo earlier Error actions and pass the failure to the caller. · "+duration+retryDetails+attempts :
+          "From "+childTitle+" · "+duration+retryDetails+attempts;
+      }
+      if(onError && step.action==="wait") {
+        node.detail="Pause the Error path for "+duration+(childTitle?" in "+childTitle:"")+". Resume with the following action.";
+      }
+      return step.branch==="merge" && order===1 ? [{kind:"merge",icon:"⇣",label:"Join",name:"Merge",
+        detail:"Continue into shared follow-ups after the selected path succeeds."},node] : [node];
+    }),
+  ];
+  const selectedIndex=Math.min(editor?.active ?? active,nodes.length-1);
+  const selected=nodes[selectedIndex]!;
+  return <section className="soar-flow" aria-label="Playbook flow">
+    <div className={editor ? "soar-edit-grid" : undefined}>
+      <AutomationCanvas nodes={nodes} branching={!!condition} active={selectedIndex} select={editor?.select ?? setActive} reorder={editor?.reorder}/>
+      <div className="soar-node-inspector" role="region" aria-label="Node settings">
+        {editor && (selected.kind==="action" || selected.kind==="sub-workflow" || selected.kind==="condition" || selected.kind==="merge" || selected.kind==="wait") ? editor.inspector :
+          <div aria-live="polite"><strong>{selected.name}</strong><p>{selected.detail}</p></div>}
+      </div>
+    </div>
+  </section>;
+}
+
+function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlaybook[];saved:(item:AuthoredPlaybook)=>void}){
+  const reusable=(catalog??[]).filter(item=>canReusePlaybook(item.steps??[]));
+  const [mode,setMode]=useState("sequence");
+  const branching=mode!=="sequence";
+  const switching=mode==="switch";
+  const [sequence,setSequence]=useState<PlaybookStep[]>([{action:"hold_disposition",duration_minutes:15}]);
+  const [binary,setBinary]=useState<PlaybookStep[]>([
+    {action:"hold_disposition",duration_minutes:15,branch:"if"},
+    {action:"priority_review",duration_minutes:15,branch:"else"},
+  ]);
+  const [switchSteps,setSwitchSteps]=useState<PlaybookStep[]>([
+    {action:"hold_disposition",duration_minutes:15,branch:"case1"},
+    {action:"hold_disposition",duration_minutes:15,branch:"case2"},
+    {action:"hold_disposition",duration_minutes:15,branch:"default"},
+  ]);
+  const [conditions,setConditions]=useState<Partial<Record<AutomationBranch,PlaybookCondition>>>({
+    if:{case_status:"open"},case1:{case_status:"open"},case2:{case_status:"investigating"},case3:{case_status:"confirmed"},
+  });
+  const branches=switching?switchSteps:binary;
+  const setBranches=switching?setSwitchSteps:setBinary;
+  const hasThird=switchSteps.some(step=>step.branch==="case3");
+  const conditionPaths:AutomationBranch[]=switching?(hasThird?["case1","case2","case3"]:["case1","case2"]):["if"];
+  const paths:AutomationBranch[]=[...conditionPaths,switching?"default":"else"];
+  const steps=branching?branches:sequence;
+  const [errorSteps,setErrorSteps]=useState<PlaybookStep[]>([]);
+  const mainSteps=branching?branches.map((step,i)=>step.branch&&step.branch!==branches[i-1]?.branch?
+    {...step,...conditions[step.branch]}:step):steps;
+  const workflowSteps=[...mainSteps,...errorSteps];
+  const hasStepRoom=workflowSteps.length<16;
+  const nextErrorAction=(["handoff_review","hold_disposition","priority_review"] as const)
+    .find(action=>!errorSteps.some(step=>step.action===action));
+  const setSteps=branching?setBranches:setSequence;
+  const [active,setActive]=useState(2);
+  const [waitDelay,setWaitDelay]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
-  const [preview,setPreview]=useState<PlaybookStep[]>([]);
-  const editor=useRef<HTMLFormElement>(null);
-  function readSteps(){
-    const fields=new FormData(editor.current!);
-    return Array.from({length:stepCount},(_,i)=>({
-      action:fields.get("action-"+i) as StepAction,
-      duration_minutes:Number(fields.get("duration-"+i)),
-      case_status:fields.get("status-"+i) as CaseStatus,
-      severity:String(fields.get("severity-"+i))
-    }));
+  const [announcement,setAnnouncement]=useState("");
+  const conditionNode=waitDelay===null?2:3;
+  const firstAction=conditionNode+Number(branching);
+  const firstShared=steps.findIndex(step=>step.branch==="merge");
+  const mergeNode=firstShared<0?-1:firstShared+firstAction;
+  const nodeIndex=(stepIndex:number)=>stepIndex+firstAction+Number(firstShared>=0&&stepIndex>=firstShared);
+  const stepIndex=(node:number)=>node-firstAction-Number(mergeNode>=0&&node>mergeNode);
+  const index=active===mergeNode?-1:stepIndex(active);
+  const step=workflowSteps[index];
+  const errorStep=step?.branch==="error"?step:undefined;
+  const errorIndex=index-steps.length;
+  const pathSteps=errorStep?errorSteps:step?.branch ? mainSteps.filter(item=>item.branch===step.branch) : mainSteps;
+  const pathIndex=step ? pathSteps.indexOf(step) : -1;
+
+  function reorder(from:number,to:number){
+    const source=workflowSteps[from],target=workflowSteps[to];
+    if (busy || !source || !target || from===to || source.branch!==target.branch) return;
+    const isError=source.branch==="error";
+    const offset=isError?steps.length:0;
+    const next=(isError?errorSteps:steps).slice();
+    const [moved]=next.splice(from-offset,1);
+    next.splice(to-offset,0,moved!);
+    if(isError && !errorWaitPlacement(next)){
+      setAnnouncement("Place Error Wait nodes between actions.");
+      return;
+    }
+    (isError?setErrorSteps:setSteps)(next);
+    setActive(nodeIndex(to));
+    const position=next.slice(0,to-offset+1).filter(item=>item.branch===source.branch).length;
+    setAnnouncement(playbookStepLabel(source)+" moved to "+(source.branch?branchLabel(source.branch)+" step ":"step ")+position+".");
   }
-  function update(){setPreview(readSteps());}
-  useEffect(update,[stepCount]);
+
+  const inlineWaitCount=workflowSteps.filter(item=>item.action==="wait").length;
+  const actionCount=(items:PlaybookStep[])=>items.filter(item=>item.action!=="wait").length;
+  const canAddInlineWait=inlineWaitCount<6&&steps.length<15&&hasStepRoom;
+  function errorWaitPlacement(lane:PlaybookStep[]) {
+    return lane[0]?.action!=="wait" && lane[lane.length-1]?.action!=="wait";
+  }
+
+  function removeErrorStep() {
+    setErrorSteps(previous=>previous.filter((_,i)=>i!==errorIndex));
+    setActive(errorSteps.length>1?nodeIndex(steps.length+Math.min(errorIndex,errorSteps.length-2)):conditionNode);
+  }
+
+  function addInlineWait(at:number,branch?:AutomationBranch) {
+    if (!canAddInlineWait || busy) return;
+    const next=steps.slice();
+    next.splice(at,0,{action:"wait",duration_minutes:0,delay_seconds:30,branch});
+    setSteps(next);
+    setActive(at+firstAction+Number(branch==="merge"));
+  }
+
+  function addBranchAction(branch:AutomationBranch) {
+    const existing=branches.filter(item=>item.branch===branch);
+    if (actionCount(existing)>=2) return;
+    const last=branches.map(item=>item.branch).lastIndexOf(branch);
+    if(last<0)return;
+    const insert=last+1;
+    const available=Object.keys(playbooks).find(action=>!existing.some(step=>step.action===action)&&
+      !branches.some(step=>step.branch==="merge"&&step.action===action)) as StepAction|undefined;
+    if(!available){setError("All remaining actions are assigned to shared follow-ups.");return;}
+    const next=branches.slice();
+    next.splice(insert,0,{action:available,
+      duration_minutes:15,branch});
+    setBranches(next);
+    setActive(insert+firstAction);
+  }
+
+  function addFollowUp() {
+    const action=(Object.keys(playbooks) as StepAction[]).find(action=>!branches.some(step=>step.action===action));
+    if(!action){setError("To add a shared follow-up, free an action on every path.");return;}
+    setBranches([...branches,{action,duration_minutes:15,branch:"merge"}]);
+    setActive(branches.length+firstAction+1);
+    setError("");
+  }
+
+  function updateStep(patch:Partial<PlaybookStep>,stepIndex=index){
+    setSteps(previous=>previous.map((item,i)=>i===stepIndex?{...item,...patch}:item));
+    setError("");
+  }
+
   async function create(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
+    if (busy) return;
     const title=new FormData(event.currentTarget).get("title");
+    const waitSeconds=Number(waitDelay);
+    if(waitDelay!==null&&(!Number.isInteger(waitSeconds)||waitSeconds<1||waitSeconds>3600)){
+      setActive(2);setError("Set the wait from 1 to 3600 seconds.");return;
+    }
+    if(!errorWaitPlacement(errorSteps)){
+      const misplaced=errorSteps[0]?.action==="wait"?0:errorSteps.length-1;
+      setActive(nodeIndex(steps.length+misplaced));setError("Place Error Wait nodes between actions.");return;
+    }
+    const missingChild=workflowSteps.findIndex(item=>item.action==="sub_workflow"&&!item.sub_workflow_id);
+    if(missingChild>=0){setActive(nodeIndex(missingChild));setError("Choose a playbook for the Sub-workflow node.");return;}
+    const invalid=workflowSteps.findIndex(item=>item.action==="sub_workflow"?false:item.action==="wait"?
+      !Number.isInteger(item.delay_seconds)||!item.delay_seconds||item.delay_seconds>3600||item.delay_seconds<1:
+      !Number.isInteger(item.duration_minutes)||item.duration_minutes<1||item.duration_minutes>60);
+    if(invalid>=0){setActive(nodeIndex(invalid));setError("Set actions to 1–60 minutes and waits to 1–3600 seconds.");return;}
+    const retryInvalid=workflowSteps.findIndex(item=>item.retries&&(!Number.isInteger(item.retries)||item.retries>3||item.retries<1||
+      !Number.isInteger(item.backoff_seconds)||!item.backoff_seconds||item.backoff_seconds<1||item.backoff_seconds>300));
+    if(retryInvalid>=0){setActive(nodeIndex(retryInvalid));setError("Set 1–3 retries and a first retry delay of 1–300 seconds.");return;}
+    if(branching && conditionPaths.some(path=>!conditions[path]?.case_status&&!conditions[path]?.severity)){
+      setActive(conditionNode);setError("Choose a case status or alert severity for each condition.");return;
+    }
     setError("");setBusy(true);
-    try{saved(await api<AuthoredPlaybook>(path,{method:"POST",body:JSON.stringify({title,steps:readSteps()})}));}
+    try{saved(await api<AuthoredPlaybook>(path,{method:"POST",body:JSON.stringify({title,steps:workflowSteps,wait_seconds:waitSeconds})}));}
     catch(err){setError(message(err));}finally{setBusy(false);}
   }
-  return <form className="soar-builder" ref={editor} onChange={update} aria-label="New playbook" onSubmit={create}>
-          <div className="logic-layout"><div className="logic-fields">
-          <h3>Playbook settings</h3>
-          <label>Playbook name<input name="title" required maxLength={100} disabled={busy} /></label>
-          {Array.from({ length: stepCount }, (_, index) => <fieldset className="playbook-step" key={index}>
-            <legend>Step {index + 1}</legend>
-            <label>Defensive action<select name={"action-" + index} defaultValue={index === 0 ? "hold_disposition" : "priority_review"} disabled={busy}>
-              {Object.entries(playbooks).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-            </select></label>
-            <label>Action duration (minutes)<input type="number" name={"duration-" + index} min={1} max={60} defaultValue={15} required disabled={busy} /></label>
-            <label>Case status<select name={"status-" + index} disabled={busy}>
-              <option value="">Any status</option>
-              {Object.entries(statusLabels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
-            </select></label>
-            <label>Alert severity<select name={"severity-" + index} disabled={busy}>
-              <option value="">Any severity</option>
-              {["low", "medium", "high", "critical"].map((severity) => <option key={severity} value={severity}>{severity}</option>)}
-            </select></label>
-          </fieldset>)}
-          <div className="editor-actions">
-          {stepCount < 2 ? <button disabled={busy} type="button" onClick={() => setStepCount(2)}>Add step</button>
-            : <button disabled={busy} type="button" onClick={() => setStepCount(1)}>Remove last step</button>}
-          <button className="primary" disabled={busy} type="submit">Save playbook</button></div>
-          {error && <p role="alert">{error}</p>}
-          </div><div className="logic-preview"><h3>Execution preview</h3>
-            <AutomationFlow steps={preview}/>
-          </div></div>
-        </form>;
+  const conditionSettings=(target:PlaybookCondition,update:(patch:PlaybookCondition)=>void)=><>
+    <label>Case status<select value={target.case_status??""} onChange={event=>update({case_status:(event.target.value||undefined) as CaseStatus|undefined})}>
+      <option value="">Any status</option>
+      {Object.entries(statusLabels).map(([status,label])=><option key={status} value={status}>{label}</option>)}
+    </select></label>
+    <label>Alert severity<select value={target.severity??""} onChange={event=>update({severity:event.target.value||undefined})}>
+      <option value="">Any severity</option>
+      {["low","medium","high","critical"].map(severity=><option key={severity} value={severity}>{severity}</option>)}
+    </select></label>
+  </>;
+  function updateErrorStep(patch:Partial<PlaybookStep>) {
+    setErrorSteps(previous=>previous.map((item,i)=>i===errorIndex?{...item,...patch}:item));
+    setError("");
+  }
+  const retrySettings=(target:PlaybookStep,update:(patch:Partial<PlaybookStep>)=>void)=><>
+    <label>Retries<select value={target.retries??0} onChange={event=>{
+      const count=Number(event.target.value);
+      update({retries:count||undefined,backoff_seconds:count?target.backoff_seconds||5:undefined});
+    }}>{[0,1,2,3].map(count=><option key={count} value={count}>{count===0?"None":count}</option>)}</select></label>
+    {!!target.retries&&<label>First retry delay (seconds)<input type="number" min={1} max={300} required value={target.backoff_seconds||""}
+      onChange={event=>update({backoff_seconds:Number(event.target.value)})}/><small>Later retry delays double.</small></label>}
+  </>;
+
+  const moveControls=pathSteps.length>1 && <div className="soar-actions" aria-label="Step order" role="group">
+    <button type="button" disabled={pathIndex===0} onClick={()=>reorder(index,index-1)}>Move earlier</button>
+    <button type="button" disabled={pathIndex===pathSteps.length-1} onClick={()=>reorder(index,index+1)}>Move later</button>
+  </div>;
+  const inspector=waitDelay!==null&&active===2 ? <fieldset className="soar-node-fields" disabled={busy}>
+    <legend>Wait settings</legend>
+    <label>Delay (seconds)<input name="wait-seconds" type="number" min={1} max={3600} value={waitDelay} required
+      onChange={event=>{setWaitDelay(event.target.value);setError("");}}/></label>
+    <small>The delay starts after approval. Case actions begin when the worker resumes the run.</small>
+    <button type="button" onClick={()=>{setWaitDelay(null);setActive(2);setError("");}}>Remove wait</button>
+  </fieldset> : branching&&active===conditionNode ? <div className="soar-switch-fields">
+    {switching&&<small>First match wins. Default runs if no condition matches.</small>}
+    {conditionPaths.map(path=><fieldset key={path} className="soar-node-fields" disabled={busy}>
+      <legend>{switching?branchLabel(path):"Match condition"}</legend>
+      {conditionSettings(conditions[path]??{},patch=>{
+        setConditions(previous=>({...previous,[path]:{...previous[path],...patch}}));setError("");
+      })}
+    </fieldset>)}
+    {switching&&<button type="button" disabled={busy||(!hasThird&&!hasStepRoom)} onClick={()=>{
+      if(hasThird){setSwitchSteps(switchSteps.filter(step=>step.branch!=="case3"));return;}
+      const action=(Object.keys(playbooks) as StepAction[]).find(action=>!switchSteps.some(step=>step.branch==="merge"&&step.action===action));
+      if(!action)return;
+      const insert=switchSteps.findIndex(step=>step.branch==="default");
+      setSwitchSteps([...switchSteps.slice(0,insert),{action,duration_minutes:15,branch:"case3"},...switchSteps.slice(insert)]);
+    }}>{hasThird?"Remove condition 3":"Add condition 3"}</button>}
+  </div> : active===mergeNode ? <div>
+    <strong>Merge</strong><p>Shared follow-ups run once after the selected branch succeeds.</p>
+    <button type="button" disabled={busy||!canAddInlineWait} onClick={()=>addInlineWait(firstShared,"merge")}>Add wait after Merge</button>
+    <button type="button" disabled={busy} onClick={()=>{setBranches(branches.filter(item=>item.branch!=="merge"));setActive(conditionNode);}}>Remove merge</button>
+  </div> : step?.action==="wait" ? <fieldset className="soar-node-fields" disabled={busy}>
+    <legend>{errorStep?"Error Wait settings":"Inline wait settings"}</legend>
+    <label>Delay (seconds)<input type="number" min={1} max={3600} required value={step.delay_seconds||""}
+      onChange={event=>(errorStep?updateErrorStep:updateStep)({delay_seconds:Number(event.target.value)})}/></label>
+    {moveControls}
+    <button type="button" onClick={()=>{
+      if(errorStep){removeErrorStep();return;}
+      setSteps(steps.filter((_,i)=>i!==index));setActive(conditionNode);
+    }}>Remove wait</button>
+  </fieldset> : errorStep ? <fieldset className="soar-node-fields" disabled={busy}>
+    <legend>Error action {errorSteps.slice(0,errorIndex+1).filter(item=>item.action!=="wait").length} of {actionCount(errorSteps)}</legend>
+    <small>Error actions run in order after this playbook rolls back. When retries are exhausted, earlier Error actions roll back before the caller handles the failure.</small>
+    {errorStep.action==="sub_workflow"?<>
+      <label>Reusable playbook<select required value={errorStep.sub_workflow_id??""}
+        onChange={event=>updateErrorStep({sub_workflow_id:event.target.value||undefined})}>
+        <option value="">Choose a playbook</option>
+        {reusable.map(item=><option key={item.id} value={item.id}
+          disabled={item.id!==errorStep.sub_workflow_id&&errorSteps.some(other=>other.sub_workflow_id===item.id)}>{item.title}</option>)}
+      </select></label>
+      <small>The called playbook uses the parent approval. If its own recovery fails, this Error path rolls back and passes the failure to its caller.</small>
+    </>:<>
+      <label>Error path action<select value={errorStep.action} onChange={event=>updateErrorStep({action:event.target.value as StepAction})}>
+        {Object.entries(playbooks).map(([id,title])=><option key={id} value={id}
+          disabled={id!==errorStep.action&&errorSteps.some(item=>item.action===id)}>{title}</option>)}
+      </select></label>
+      <label>Error action duration (minutes)<input type="number" min={1} max={60} required value={errorStep.duration_minutes||""}
+        onChange={event=>updateErrorStep({duration_minutes:Number(event.target.value)})}/></label>
+      {retrySettings(errorStep,updateErrorStep)}
+    </>}
+    {moveControls}
+    <div className="soar-actions">
+      <button type="button" disabled={!hasStepRoom||inlineWaitCount>=6||!errorSteps.slice(errorIndex+1).some(item=>item.action!=="wait")}
+        onClick={()=>{
+          const insert=errorIndex+1;
+          const next=errorSteps.slice();
+          next.splice(insert,0,{action:"wait",branch:"error",duration_minutes:0,delay_seconds:30});
+          setErrorSteps(next);
+          setActive(nodeIndex(steps.length+insert));
+        }}>Add Error wait</button>
+      <button type="button" onClick={removeErrorStep}>{errorSteps.length>1?"Remove error action":"Remove error path"}</button>
+    </div>
+  </fieldset> : step && <fieldset className="soar-node-fields" disabled={busy}>
+    <legend>{step.branch?branchLabel(step.branch)+" · Action "+(pathIndex+1):"Step "+(index+1)}</legend>
+    <label>Defensive action<select value={step.action} onChange={event=>{
+      const action=event.target.value as StepAction|"sub_workflow";
+      if(action==="sub_workflow") {
+        updateStep({action,duration_minutes:0,retries:undefined,backoff_seconds:undefined});
+      } else {
+        updateStep({action,duration_minutes:step.duration_minutes||15,sub_workflow_id:undefined});
+      }
+    }}>
+      {Object.entries(playbooks).map(([id,title])=><option key={id} value={id}
+        disabled={id!==step.action&&branches.some(item=>branching&&item.action===id&&
+          (item.branch===step.branch||item.branch==="merge"||step.branch==="merge"))}>{title}</option>)}
+      <option value="sub_workflow" disabled={!reusable.length}>Sub-workflow</option>
+    </select></label>
+    {step.action==="sub_workflow"?<>
+      <label>Reusable playbook<select required value={step.sub_workflow_id??""}
+        onChange={event=>updateStep({sub_workflow_id:event.target.value||undefined})}>
+        <option value="">Choose a playbook</option>
+        {reusable.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}
+      </select></label>
+      <small>The parent’s independent approval covers the full chain. Actions from each playbook appear in the dry run.</small>
+    </>:<>
+    <label>Action duration (minutes)<input type="number" min={1} max={60} required value={step.duration_minutes||""}
+      onChange={event=>updateStep({duration_minutes:Number(event.target.value)})}/></label>
+    {retrySettings(step,updateStep)}
+    </>}
+    {!branching&&conditionSettings(step,updateStep)}
+    {moveControls}
+    <div className="soar-actions">
+      <button type="button" disabled={!canAddInlineWait} onClick={()=>addInlineWait(index+1,step.branch)}>Add wait after this action</button>
+      {step.branch&&actionCount(pathSteps)>1&&<button type="button" onClick={()=>{
+        setBranches(branches.filter((_,i)=>i!==index));setActive(conditionNode);
+      }}>Remove action</button>}
+    </div>
+  </fieldset>;
+  return <form className="soar-builder" aria-label="New playbook" onSubmit={create}>
+    <div className="soar-editor-layout">
+      <label>Playbook name<input name="title" required maxLength={100} disabled={busy}/></label>
+      <label>Workflow type<select value={mode} disabled={busy} onChange={event=>{
+        setMode(event.target.value);setActive(conditionNode);setError("");setAnnouncement("");
+      }}><option value="sequence">Sequence</option><option value="branch">If / Else</option><option value="switch">Switch</option></select></label>
+      <AutomationFlow steps={workflowSteps.map(step=>{
+        const child=reusable.find(item=>item.id===step.sub_workflow_id);
+        return child?{...step,sub_workflow:{title:child.title}}:step;
+      })} waitSeconds={waitDelay===null?undefined:Number(waitDelay)} editor={{active,select:setActive,
+        reorder:workflowSteps.length>1&&!busy?(from,to)=>reorder(stepIndex(from),stepIndex(to)):undefined,inspector}}/>
+      <span role="status" className="soar-order-status">{announcement}</span>
+      <div className="editor-actions">
+        {waitDelay===null&&<button type="button" disabled={busy} onClick={()=>{setWaitDelay("30");setActive(2);}}>Add wait</button>}
+        {!!reusable.length&&<button type="button" disabled={busy||!hasStepRoom||!step||!!errorStep||actionCount(pathSteps)>=2} onClick={()=>{
+          if(!step)return;
+          const last=steps.map(item=>item.branch).lastIndexOf(step.branch);
+          const next=steps.slice();
+          next.splice(last+1,0,{action:"sub_workflow",duration_minutes:0,branch:step.branch});
+          setSteps(next);
+          setActive(last+1+firstAction+Number(step.branch==="merge"));
+        }}>Add sub-workflow</button>}
+        <button type="button" disabled={busy||!hasStepRoom||!nextErrorAction} onClick={()=>{
+          if(!nextErrorAction)return;
+          setErrorSteps([...errorSteps,{branch:"error",action:nextErrorAction,duration_minutes:15}]);
+          setActive(nodeIndex(steps.length+errorSteps.length));
+        }}>{errorSteps.length?"Add error action":"Add error path"}</button>
+        {!!reusable.length&&<button type="button" disabled={busy||!hasStepRoom} onClick={()=>{
+          setErrorSteps([...errorSteps,{branch:"error",action:"sub_workflow",duration_minutes:0}]);
+          setActive(nodeIndex(steps.length+errorSteps.length));
+        }}>Add Error sub-workflow</button>}
+        {branching && paths.map(branch=><button key={branch} type="button"
+          disabled={busy||!hasStepRoom||actionCount(branches.filter(step=>step.branch===branch))>=2}
+          onClick={()=>addBranchAction(branch)}>Add {branch==="if"?"If":branchLabel(branch)} action</button>)}
+        {branching && <button type="button" disabled={busy||!hasStepRoom||actionCount(branches.filter(step=>step.branch==="merge"))>=2}
+          onClick={addFollowUp}>{mergeNode<0?"Add merge":"Add follow-up action"}</button>}
+        {!branching && (actionCount(steps)<2 ? <button type="button" disabled={busy||!hasStepRoom} onClick={()=>{
+          setSteps([...steps,{action:steps.some(item=>item.action==="hold_disposition")?"priority_review":"hold_disposition",duration_minutes:15}]);
+          setActive(firstAction+steps.length);
+        }}>Add step</button> : <button type="button" disabled={busy} onClick={()=>{
+          const last=steps.map(item=>item.action!=="wait").lastIndexOf(true);
+          setSteps(steps.filter((_,i)=>i!==last));setActive(firstAction);
+        }}>Remove last step</button>)}
+        <button className="primary" disabled={busy} type="submit">Save playbook</button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </div>
+  </form>;
 }
 
 function ResponseActions({ initial, title, path, refresh, membership, changed }: {
   initial?:string; title?:string; path: string; refresh: number; membership: Membership; changed: () => void;
 }) {
   const { data, error } = useRecord<ResponseRun[]>(path, refresh);
+  useEffect(() => {
+    if (!data?.some(awaitingExecution)) return;
+    const timer = window.setTimeout(changed, 2000);
+    return () => window.clearTimeout(timer);
+  }, [data, changed]);
   const [preview, setPreview] = useState<ResponsePreview>();
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -7690,7 +8289,7 @@ function ResponseActions({ initial, title, path, refresh, membership, changed }:
         {canRequest && <button type="button" aria-expanded={authoring} disabled={busy} onClick={() => setAuthoring(!authoring)}>New playbook</button>}
       </header>}
       {canRequest && <>
-        {authoring && <PlaybookBuilder path={catalogPath} saved={item=>{
+        {authoring && <PlaybookBuilder path={catalogPath} catalog={catalog.data} saved={item=>{
           catalog.setData(items=>[...(items??[]),item]);refreshCatalog(n=>n+1);
           setChoice(item.id);setAuthoring(false);setPreview(undefined);
         }}/>}
@@ -7720,11 +8319,13 @@ function ResponseActions({ initial, title, path, refresh, membership, changed }:
             <p>{preview.effect}</p>
             <p className="muted">Maximum duration {preview.duration_minutes} min · Case revision {preview.case_revision}</p>
           </div>
-          {preview.steps && <PlaybookSteps steps={preview.steps} />}
+          <AutomationFlow waitSeconds={preview.wait_seconds} steps={preview.steps ?? (preview.playbook==="sequence"?[]:[
+            {action:preview.playbook,duration_minutes:preview.duration_minutes},
+          ])}/>
           <label>Response reason
             <textarea name="reason" rows={2} required maxLength={500} disabled={busy} />
           </label>
-          <button className="primary" disabled={busy || (preview.steps !== undefined && !preview.steps.some((step) => step.matches))} type="submit">Request approval</button>
+          <button className="primary" disabled={busy || (preview.steps !== undefined && !preview.steps.some((step) => step.matches&&step.action!=="wait"&&!step.on_error&&!step.error_calls?.length&&step.branch!=="error"))} type="submit">Request approval</button>
         </form>
       )}
       {(actionError || error) && <p role="alert">{actionError || error}</p>}
@@ -7732,12 +8333,13 @@ function ResponseActions({ initial, title, path, refresh, membership, changed }:
       {data?.length === 0 && <p>No response requests.</p>}
       {data?.map((run) => (
         <article className="response-run" key={run.id}>
-          <strong>{run.authored_title || (run.playbook === "sequence" ? "Playbook sequence" : playbooks[run.playbook])} · {responseLabels[run.state]}</strong>
+          <strong>{run.authored_title || (run.playbook === "sequence" ? "Playbook sequence" : playbooks[run.playbook])} · {responseRunLabel(run)}</strong>
           {run.steps ? <PlaybookSteps steps={run.steps} /> : run.authored_title && run.playbook !== "sequence" && <p>Defensive action: {playbooks[run.playbook]}</p>}
-          {run.state === "failed" && <p>A step conflicted with an existing response. This run applied no case changes.</p>}
+          <ResponseFailure run={run}/>
           <p>{run.reason}</p>
           <p className="muted">Requested by {run.requester} · {run.duration_minutes} min</p>
           {run.state === "pending" && <p className="muted">Approve by {formatDate(run.approval_deadline)}</p>}
+          {run.state === "waiting" && run.resume_at && <p className="muted">Resume after {formatDate(run.resume_at)}</p>}
           {run.state === "active" && run.active_until && <p className="muted">Active until {formatDate(run.active_until)}</p>}
           {canReview && run.state === "pending" && run.requester !== membership.subject && (
             <div className="response-buttons">
@@ -7747,6 +8349,8 @@ function ResponseActions({ initial, title, path, refresh, membership, changed }:
           )}
           {canReview && run.state === "active" &&
             <button disabled={busy} onClick={() => void send(path + "/" + run.id + "/rollback", {}, changed)}>Rollback</button>}
+          {canReview && run.state === "waiting" &&
+            <button disabled={busy} onClick={() => void send(path + "/" + run.id + "/rollback", {}, changed)}>{run.active_until?"Roll back waiting run":"Cancel waiting run"}</button>}
         </article>
       ))}
     </div>
@@ -7754,10 +8358,10 @@ function ResponseActions({ initial, title, path, refresh, membership, changed }:
 }
 
 function PlaybookSteps({ steps }: { steps: StepPreview[] }) {
-  const labels = { applied: "Applied", rolled_back: "Rolled back", conflict: "Conflicted with an existing response", skipped: "Skipped" };
   return <ol aria-label="Playbook step preview">
-    {steps.map((step) => <li key={step.action}>
-      <strong>{playbooks[step.action]}</strong> · {step.duration_minutes} min · {step.result ? labels[step.result] : step.matches ? "Condition matched" : "Skipped"}
+    {steps.map((step,index) => <li key={index}>
+      <strong>{playbookStepLabel(step)}</strong> · {step.action==="wait"?step.delay_seconds+" s":step.duration_minutes+" min"} · {step.result ? stepOutcomes[step.result] : step.on_error || step.error_calls?.length || step.branch==="error" ? "Runs on failure" : step.matches ? "Condition matched" : "Skipped"}
+      {step.child_playbook_title && <div className="muted">{step.on_error||step.error_calls?.length?"On failure":"Sub-workflow"} · {subWorkflowPath(step)}</div>}
       {(step.case_status || step.severity) && <div className="muted">
         {[step.case_status && statusLabels[step.case_status], step.severity && step.severity + " severity"].filter(Boolean).join(" and ")}
       </div>}

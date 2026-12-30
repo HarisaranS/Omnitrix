@@ -1,0 +1,25 @@
+.verification-fields {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,192px),1fr));gap:8px;
+  margin:0;min-width:0;
+}
+.verification-fields > div {
+  display:grid;align-content:start;gap:5px;min-width:0;padding:10px 12px;
+  border:1px solid var(--line);border-radius:9px;background:var(--inset);
+}
+.verification-fields dt {color:var(--muted);font-size:12px;font-weight:600}
+.verification-fields dd {min-width:0;margin:0;overflow-wrap:anywhere}
+.verification-fields code {
+  padding:0;background:none;color:var(--text);white-space:normal;font-size:12px;
+}
+html:root[data-theme] :is(.offline-file,.audit-file) .verification-file-input[type=file] {
+  box-sizing:border-box;min-width:0;width:100%;max-width:100%;min-height:42px;
+  padding:4px 7px;border:1px solid var(--line-strong);border-radius:999px;
+  background:var(--input);color:var(--text-soft);box-shadow:none;font:inherit;
+}
+.verification-file-input[type=file]::file-selector-button {
+  min-height:32px;margin:0 8px 0 0;padding:4px 11px;border:1px solid var(--accent-line);
+  border-radius:999px;background:var(--accent-soft);color:var(--accent);font:inherit;
+  font-weight:600;cursor:pointer;
+}
+.verification-file-input[type=file]:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+.verification-file-input[type=file]:disabled::file-selector-button {cursor:default}

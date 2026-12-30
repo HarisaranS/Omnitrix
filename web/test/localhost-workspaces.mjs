@@ -75,7 +75,13 @@ try{
        await click("Clear search");
        await p.locator(".queue-row").first().click();
        await p.locator(".case-detail-tiles").waitFor();
-       assert(await p.locator(".case-detail-tiles").evaluate(el=>el.clientWidth >= el.parentElement.clientWidth-38));
+       assert(await p.locator(".case-detail-tiles").evaluate(el=>{
+         const group=el.parentElement;
+         const bounds=el.getBoundingClientRect();
+         const toolbar=group.getBoundingClientRect();
+         const priority=el.previousElementSibling?.getBoundingClientRect();
+         return bounds.right<=toolbar.right && (!priority || priority.right<=bounds.left || priority.bottom<=bounds.top);
+       }));
        if(process.env.OMNITRIX_SCREEN_DIR) await p.screenshot({path:process.env.OMNITRIX_SCREEN_DIR+"/"+theme+"-case-detail-"+width+".png"});
        await checkViews(p, "Investigation views", true);
        await p.getByRole("tab", {name:"Attack graph",exact:true}).click();
@@ -100,7 +106,11 @@ try{
        await p.mouse.move(bounds.x+35,bounds.y+41);
        await p.mouse.up();
        assert.match(await plot.getAttribute("style"),/translate\(23px, 21px\)/);
-       await p.mouse.wheel(0,-100);
+       const wheelCanceled=await canvas.evaluate(node=>!node.dispatchEvent(new WheelEvent("wheel",{deltaY:50,cancelable:true})));
+       assert.equal(wheelCanceled,false);
+       await p.keyboard.down("Control");
+       try { await p.mouse.wheel(0,-100); }
+       finally { await p.keyboard.up("Control"); }
        await p.waitForFunction(()=>document.querySelector('.evidence-map input[type=range]')?.value==="115");
        await button("Reset graph view").click();
        await node.scrollIntoViewIfNeeded();
@@ -200,6 +210,8 @@ try{
        assert.equal(await p.getByRole("form",{name:"Hunt filters"}).count(),0);
        await click("Show query");
        await p.locator(".hunt-fields").waitFor();
+       await p.getByLabel("Received during").selectOption("7d");
+       await click("Run hunt");
        await p.locator('dl[aria-label="Current results page"]').waitFor();
        const [detailResponse]=await Promise.all([
          p.waitForResponse(r=>r.ok() && /\/events\/[^/]+$/.test(new URL(r.url()).pathname) && new URL(r.url()).searchParams.get("view")==="summary"),
@@ -221,7 +233,7 @@ try{
          assert(await row.evaluate(node=>node===document.activeElement));
        }else await eventDetail.getByRole("button",{name:"Close",exact:true}).click();
        await click("Event archive");
-       await p.getByRole("heading",{name:"Archived events",exact:true}).waitFor();
+       await p.locator('ul[aria-label="Archived events"]').waitFor({state:"attached"});
        await click("Return to live events");
 
      }else if(section==="connectors"){

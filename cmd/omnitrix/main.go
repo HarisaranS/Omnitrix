@@ -88,6 +88,19 @@ func (s store) validateRole(ctx context.Context) error {
 	if err != nil || !evidenceReady {
 		return errors.New("audit projection or database migration check failed")
 	}
+	var responseQueueReady bool
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_index
+		WHERE indexrelid=to_regclass('omnitrix.response_execution_queue') AND indisvalid)
+		AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='omnitrix.authored_playbooks'::regclass
+			AND conname='authored_playbooks_error_path_limit' AND convalidated)
+      AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('omnitrix.responses')
+        AND conname='responses_expanded_step_limit' AND convalidated)
+		AND has_column_privilege(current_user,'omnitrix.responses','resume_at','UPDATE')
+        AND has_column_privilege(current_user,'omnitrix.responses','queued_at','UPDATE')
+		AND has_column_privilege(current_user,'omnitrix.responses','failure_code','UPDATE')`).Scan(&responseQueueReady)
+	if err != nil || !responseQueueReady {
+		return errors.New("response execution queue migration check failed")
+	}
 	var durable bool
 	err = s.pool.QueryRow(ctx, `SELECT current_setting('fsync') = 'on' AND current_setting('synchronous_commit') <> 'off'`).Scan(&durable)
 	if err != nil || !durable {

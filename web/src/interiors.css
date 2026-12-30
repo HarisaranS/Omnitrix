@@ -68,24 +68,6 @@ dialog.ops-dialog {scroll-padding-top:88px}
 .disposition-editor > button {justify-self:start}
 @media(max-width:700px) {dialog.ops-dialog > header {top:-13px}}
 
-/* Keep the report scope and export action available while following evidence. */
-.report-layout {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;align-items:start}
-.report-summary,.report-controls > section {
-  min-width:0;overflow-wrap:anywhere;background:var(--inset);border-radius:10px;
-  border:1px solid var(--line);padding:clamp(12px,1.4vw,20px);
-}
-.report-summary p {font-size:13px;color:var(--muted);line-height:1.6}
-.report-controls {display:grid;gap:12px;min-width:0}
-.report-controls ul {list-style:none;padding:0;margin:0}
-.report-controls li {border-top:1px solid var(--line);padding-block:10px;font-size:13px;line-height:1.55}
-.report-controls li:last-child {padding-bottom:0}
-.report-summary h2,.report-controls h3 {margin-top:0}
-@media(min-width:1150px) {
-  .report-layout {grid-template-columns:minmax(290px,34%) minmax(0,1fr)}
-}
-@media(min-width:1150px) and (min-height:800px) {
-  .report-summary {position:sticky;top:80px}
-}
 html:root[data-theme] .dashboard-widget-editor li {
   background:var(--inset);border:1px solid var(--line);box-shadow:none;
 }
@@ -390,6 +372,7 @@ html:root[data-theme] .soc-content .record-layout .entity-events > li:has(button
   box-shadow:inset 3px 0 var(--accent);
 }
 .soc-content .record-layout:has(> .record-pane[data-full=true]) > :first-child {display:none}
+.soc-content .record-layout > .record-pane[data-full=true] {position:static;max-height:none;overflow:visible;scrollbar-gutter:auto}
 .record-pane[data-full=true] > :not(.record-tools) {width:100%;max-width:1080px;justify-self:center}
 @media(min-width:1101px){
   .soc-content .record-layout:has(> .record-pane[data-full=false]){
@@ -397,7 +380,7 @@ html:root[data-theme] .soc-content .record-layout .entity-events > li:has(button
   }
   .record-layout > .record-pane{
     position:sticky;top:76px;max-height:calc(100dvh - 96px);overflow:auto;
-    scrollbar-gutter:stable;overscroll-behavior:contain;scroll-padding-block:72px 16px;
+    scrollbar-gutter:stable;scroll-padding-block:72px 16px;
     border:1px solid var(--line);background:var(--surface);border-radius:12px;
   }
   .soc-content .record-pane > .panel {border:0;box-shadow:none;border-radius:0}
@@ -414,7 +397,7 @@ html:root[data-theme] .soc-content .record-layout .entity-events > li:has(button
 .source-layout > div {min-width:0}
 .source-layout .source-list {margin-top:0}
 .source-layout .source-list > li:has([aria-expanded=true]) {box-shadow:inset 3px 0 var(--accent)}
-.source-layout .record-pane .health-strip {margin-block:16px}
+.source-layout .record-pane .health-strip {margin:16px 0}
 .source-layout .record-pane li[id] {scroll-margin-block:80px}
 .source-layout .record-pane li[id]:target {outline:2px solid var(--accent)}
 .source-center input[type=search] {min-width:0;max-width:100%}
@@ -662,19 +645,32 @@ html:root[data-theme] .soc-content .host-rows button:hover{background:var(--acce
 }
 
 /* Keep navigation and query controls outside the scrolling results. */
-dialog.tool-search[open] {
-  display:grid; grid-template-columns:minmax(0,1fr);
-  grid-template-rows:auto auto auto minmax(0,1fr);
-  height:min(620px,85dvh); overflow:hidden; scroll-padding:0;
+dialog:is(.tool-search,.shift-brief)[open] {
+  display:grid;grid-template-columns:minmax(0,1fr);box-sizing:border-box;
+  overflow:hidden;scroll-padding:0;
 }
-dialog.tool-search > header {position:static;padding:0;margin-bottom:16px}
+dialog.tool-search[open] {grid-template-rows:auto auto auto minmax(0,1fr);height:min(620px,85dvh)}
+dialog.shift-brief[open] {grid-template-rows:auto minmax(0,1fr)}
+dialog:is(.tool-search,.shift-brief) > header {
+  position:static;gap:6px 12px;padding:0 0 12px;margin:0 0 12px;
+}
+html:root[data-theme] dialog:is(.tool-search,.shift-brief) > header > button:not(.primary) {
+  border-radius:999px;min-height:34px;
+}
 .tool-search .search-hint {
   display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;
   font-size:12px;color:var(--muted);padding:4px 0 12px;
 }
-.tool-results {overflow:auto;overscroll-behavior:contain;scroll-padding:5px;padding:3px}
-html:root[data-theme] .tool-results .ops-result:not(.primary):is(:hover,:focus-visible) {
-  background:var(--accent-soft);border-radius:7px;
+.tool-results,.brief-body {
+  min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scroll-padding:4px;
+  padding-inline:4px;
+}
+html:root[data-theme] .ops-dialog .ops-result:not(.primary):is(:hover,:focus-visible) {
+  background:var(--accent-soft);
+}
+.ops-dialog .ops-result:focus-visible {outline-offset:-2px}
+@media (max-width:440px) {
+  .shift-brief .brief-counts {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-height:440px){
   dialog.tool-search[open]{height:95dvh;max-height:95dvh;padding:10px}
@@ -775,7 +771,7 @@ html:root[data-theme] .soc-content .rule-list .rule-row:not(.primary):not(.queue
   .soc-content :is(.record-layout > .record-pane,.workspace > .detail,.hunt-sidebar) {
     top:16px;max-height:calc(100dvh - 32px);scroll-margin-top:16px;
   }
-  .soc-content :is(.admin-editor,.report-summary) {top:16px}
+  .soc-content .admin-editor {top:16px}
 }
 html:root[data-theme=light] .layout-designer .dashboard-editor fieldset {
   background:var(--surface-2);border-color:var(--line);
@@ -1146,6 +1142,7 @@ html:root[data-theme] .case-reader .investigation-tabs button[role=tab][aria-sel
 @container (max-width:375px) {
   .case-reader .case-detail-tiles > :nth-child(3) {grid-column:1/-1}
 }
+.case-reader:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
 .soc-content .detail[data-record-kind=cases] {overflow:visible}
 @media (min-width:1101px) and (min-height:521px) {
   .soc-content .workspace:not([data-expanded=true]) > .detail[data-record-kind=cases] {overflow:hidden;scrollbar-gutter:auto}
@@ -1685,14 +1682,18 @@ html:root[data-theme] .soc-content .source-center .load-bars button {
   .source-center .operations-filters button {flex:1 1 auto}
 }
 
-/* Keep inspector controls reachable while record details scroll independently. */
+/* Desktop readers scroll beneath the toolbar. Narrow, short and expanded views use the page scroll. */
+.soc-content :is(.record-pane,.record-pane-content,.detail,.case-reader,.behavior-detail-scroll) {
+  scrollbar-color:var(--muted) var(--surface);
+}
 .record-pane[data-scroll-content=true] {gap:0;scroll-margin-top:16px}
+.record-pane[data-full=true] > .record-tools {position:static}
 .record-pane-content {display:grid;align-content:start;gap:14px;min-width:0}
 .record-pane-content:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
 .record-pane-content > * {min-width:0}
 .soc-content .record-pane-content > .panel {border:0;box-shadow:none;border-radius:0}
 .record-pane-content > form:not(.panel) {padding:16px}
-@media (min-height:401px) {
+@media (min-width:1101px) and (min-height:521px) {
   .soc-content .record-layout > .record-pane[data-scroll-content=true][data-full=false] {
     display:flex;flex-direction:column;max-height:calc(100dvh - 32px);
     overflow:clip;scrollbar-gutter:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface);
@@ -1704,12 +1705,10 @@ html:root[data-theme] .soc-content .source-center .load-bars button {
     flex:1 1 auto;min-height:0;overflow:auto;scrollbar-gutter:stable;scroll-padding-block:12px;
   }
 }
-@media (min-width:1101px) and (min-height:521px) {
-  .record-pane[data-scroll-content=true][data-full=false] > .record-pane-content {overscroll-behavior-y:contain}
+@media (max-width:1100px), (max-height:520px) {
+  .soc-content .workspace.with-detail > .detail {overflow:visible}
 }
-@media (max-height:400px) {
-  .soc-content .record-layout > .record-pane[data-scroll-content=true] {position:static;max-height:none;overflow:visible}
-}
+.soc-content .workspace.with-detail[data-expanded=true] > .detail {overflow:visible}
 
 .remediation-stages {
   display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;
@@ -1786,10 +1785,27 @@ html:root[data-theme] .soc-content .source-center .load-bars button {
 }
 
 /* Compliance cards, evidence readers and schedule controls. */
-.compliance-workspace {--compliance-pad:clamp(12px,1.5vw,20px);min-width:0;overflow-wrap:anywhere}
+.compliance-workspace {--compliance-pad:clamp(12px,1.5vw,20px);min-width:0;overflow-wrap:anywhere;container-type:inline-size}
+.compliance-workspace > .module-views {gap:5px;padding-bottom:10px}
+html:root[data-theme] .soc-shell .soc-content .compliance-workspace :is(button,select,input:not([type=checkbox]),.audit-action,.audit-links a,.compliance-action) {
+  min-height:38px;border-radius:999px;max-width:100%;box-sizing:border-box;
+}
+.compliance-workspace :is(input:not([type=checkbox]),select) {padding-inline-start:13px}
+html:root[data-theme] .soc-shell .compliance-workspace > .module-views button:not(.primary) {
+  border:1px solid transparent;padding:6px 13px;
+}
+html:root[data-theme] .soc-shell .compliance-workspace > .module-views button[aria-pressed=true]:not(.primary) {
+  color:var(--accent);background:var(--accent-soft);border-color:var(--accent-line);
+}
 .compliance-workspace .report-create {padding:var(--compliance-pad);border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 .compliance-workspace .report-create h2 {margin:0 0 12px}
-.compliance-workspace .report-builder button {justify-self:start}
+.soc-content .compliance-workspace .report-builder {
+  grid-template-columns:minmax(0,1fr);align-items:end;gap:10px 14px;margin:0;
+}
+.compliance-workspace .report-builder select {padding-inline-start:13px}
+@container (min-width:600px) {
+  .soc-content .compliance-workspace .report-builder {grid-template-columns:repeat(2,minmax(0,1fr)) auto}
+}
 .compliance-card,.compliance-workspace .report-controls > section {
   min-width:0;padding:var(--compliance-pad);border:1px solid var(--line);border-radius:12px;background:var(--surface);
 }
@@ -1800,6 +1816,16 @@ html:root[data-theme] .soc-content .source-center .load-bars button {
 .compliance-card-head :is(small,.triage-pagination span) {color:var(--muted);font-size:12px}
 .compliance-workspace .audit-browser {display:grid;gap:12px}
 .compliance-workspace .audit-browser > h2 {margin:0}
+.compliance-workspace .audit-filters {display:grid;grid-template-columns:minmax(0,1fr);align-items:end;gap:10px 14px}
+.compliance-workspace .audit-filters .form-actions {margin:0}
+@container (min-width:530px) {
+  .compliance-workspace .audit-filters {grid-template-columns:minmax(130px,.8fr) repeat(2,minmax(0,1fr))}
+  .compliance-workspace .audit-filters .form-actions {grid-column:1/-1}
+}
+@container (min-width:930px) {
+  .compliance-workspace .audit-filters {grid-template-columns:minmax(130px,.8fr) repeat(2,minmax(0,1fr)) auto}
+  .compliance-workspace .audit-filters .form-actions {grid-column:auto}
+}
 .compliance-audit .compliance-card-head {margin-bottom:10px}
 .compliance-workspace .compliance-cards,.compliance-workspace .compliance-runs {
   display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,235px),1fr));
@@ -1811,43 +1837,75 @@ html:root[data-theme] .soc-content .source-center .load-bars button {
 }
 .compliance-workspace :is(.compliance-cards,.compliance-runs) > li :is(a,button) {justify-self:start;white-space:normal}
 .compliance-workspace :is(.compliance-cards,.compliance-runs) > li p {margin:0;font-size:13px}
-.compliance-workspace .compliance-reader {padding:var(--compliance-pad);min-width:0}
+.compliance-workspace .compliance-cards > li {
+  grid-template-rows:subgrid;grid-row:span 4;align-items:start;
+}
+.compliance-workspace .compliance-cards > li > :is(button,.form-actions) {grid-row:4;margin:0}
+.compliance-workspace .compliance-reader {display:grid;align-content:start;gap:12px;padding:var(--compliance-pad);min-width:0}
 .compliance-workspace .compliance-reader > :first-child {margin-top:0}
+.compliance-reader > :is(h3,form),.compliance-reader .audit-record-body {margin:0}
+.compliance-reader .audit-record-body {padding:0}
+.soc-content .audit-record-body > .audit-record-facts {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:8px;margin:0;padding:0;background:none;border:0;
+}
+.audit-record-facts > div {min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--inset)}
+.audit-record-facts dt {color:var(--muted);font-size:12px}
+.audit-record-facts dd {margin:4px 0 0;overflow-wrap:anywhere}
+html:root[data-theme] .soc-content .compliance-workspace .compliance-action {
+  display:inline-flex;align-items:center;justify-self:start;padding:5px 12px;border:1px solid var(--line-strong);
+  color:var(--text);background:var(--surface-2);text-decoration:none;
+}
+html:root[data-theme] .soc-content .compliance-workspace .compliance-action:hover {
+  color:var(--accent);background:var(--accent-soft);border-color:var(--accent-line);
+}
 .compliance-workspace .compliance-runs {grid-template-columns:minmax(0,1fr)}
+.compliance-reader [aria-label="Scheduled report run history"] :is(h3,p) {margin:0 0 8px}
+html:root[data-theme] .compliance-workspace form.schedule-editor {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px;margin:0;
+}
+html:root[data-theme] .compliance-workspace .schedule-enabled {justify-self:start;align-self:start;padding-block:8px}
 .compliance-schedule-filters {display:flex;align-items:end;flex-wrap:wrap;gap:8px 12px;margin:12px 0}
 .compliance-schedule-filters label {display:grid;gap:5px;min-width:0;font-size:13px}
 .compliance-schedule-filters label:first-child {flex:1 1 170px}
+.compliance-schedule-filters label:last-child {flex:0 1 200px}
 .compliance-schedule-filters :is(input,select) {min-width:0;width:100%}
 .compliance-status {
   width:fit-content;border-radius:999px;padding:3px 8px;font-size:12px;
   background:var(--surface-2);color:var(--muted);
 }
 .compliance-status[data-enabled=true] {background:var(--accent-soft);color:var(--accent)}
-.compliance-workspace .report-controls {
-  grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr));align-items:start;
-}
-.compliance-workspace .report-controls > section {display:grid;gap:8px}
-.compliance-workspace .report-controls li {display:grid;gap:3px;padding:8px 0}
-.compliance-workspace .report-controls small {font-size:12px;color:var(--muted)}
 .compliance-workspace .control-evidence[tabindex] {
-  max-block-size:clamp(170px,39dvh,390px);overflow:auto;scrollbar-gutter:stable;padding-inline-end:8px;
+  max-block-size:clamp(170px,39dvh,390px);
 }
 .compliance-workspace .control-evidence:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
-.compliance-facts {display:grid;gap:5px;margin:10px 0;font-size:13px}
-.compliance-facts > div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px}
-.compliance-facts dt {color:var(--muted)}
-.compliance-facts dd {margin:0}
-.compliance-scope {margin-top:12px}
 .compliance-workspace .compliance-verify {padding:0;border:0;background:transparent;box-shadow:none}
-.compliance-verify .audit-downloads {grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
-.compliance-workspace .compliance-verify :is(.audit-downloads > article,.audit-receipt,.audit-receipt-preview) {
-  min-width:0;padding:var(--compliance-pad);border:1px solid var(--line);border-radius:10px;background:var(--surface);
+:is(.compliance-verify,.case-audit-handoff) .audit-downloads {grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
+:is(.compliance-verify,.case-audit-handoff) :is(.audit-downloads > article,.audit-receipt,.audit-receipt-preview) {
+  min-width:0;padding:var(--compliance-pad,14px);border:1px solid var(--line);border-radius:10px;background:var(--surface);
 }
-.compliance-verify h2 {margin:0;font-size:17px}
-.compliance-verify .audit-standalone {margin-top:10px}
+:is(.compliance-verify,.case-audit-handoff) .audit-downloads > article {
+  display:grid;grid-template-rows:subgrid;grid-row:span 4;align-items:start;gap:8px;
+}
+:is(.compliance-verify,.case-audit-handoff) h2 {margin:0;font-size:17px}
+:is(.compliance-verify,.case-audit-handoff) :is(.audit-standalone,.audit-action) {margin:0}
+:is(.compliance-verify,.case-audit-handoff) .audit-action {justify-self:start}
+html:root[data-theme] .soc-content :is(.compliance-verify,.case-audit-handoff) :is(.audit-action,.audit-links a) {
+  color:var(--text);background:var(--surface-2);border:1px solid var(--line-strong);
+  box-shadow:none;text-shadow:none;text-decoration:none;
+}
+html:root[data-theme] .soc-content :is(.compliance-verify,.case-audit-handoff) .audit-primary {
+  background:var(--accent);color:var(--accent-ink);border-color:var(--accent);
+}
+html:root[data-theme] .soc-content :is(.compliance-verify,.case-audit-handoff) :is(.audit-action,.audit-links a):hover {
+  background:var(--accent-soft);color:var(--accent);border-color:var(--accent-line);
+}
+:is(.compliance-verify,.case-audit-handoff) .audit-links {gap:6px}
+:is(.compliance-verify,.case-audit-handoff) .audit-links a {display:inline-flex;align-items:center;padding:5px 11px}
+:is(.compliance-verify,.case-audit-handoff) .audit-fields {display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));margin:0 0 8px}
+:is(.compliance-verify,.case-audit-handoff) .audit-package-result {min-width:0}
 .soc-content .compliance-workspace .record-pane[data-full=true] {position:static;max-height:none;overflow:visible;scrollbar-gutter:auto}
 @media (max-width:560px) {
-  .compliance-workspace :is(.audit-filters,.compliance-schedule-filters) label {flex:1 1 100%}
+  .compliance-workspace .compliance-schedule-filters label {flex:1 1 100%}
   .compliance-workspace .report-builder button {width:100%}
 }
 
@@ -2043,3 +2101,83 @@ html:root[data-theme] .soc-content .overview .cc-incidents .cc-case:not(.primary
   }
   .overview .cc-axis small {font-size:9px}
 }
+
+.connector-reader .health-strip {margin:12px 0}
+.supported-connectors {display:grid;gap:14px;min-width:0}
+.supported-connectors > header p {margin-top:4px;color:var(--muted)}
+.connector-catalog-filters {
+  display:flex;align-items:end;flex-wrap:wrap;gap:8px;padding:var(--connector-pad);
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;
+}
+.connector-catalog-filters label {display:grid;gap:5px;flex:1 1 200px;min-width:0;font-size:13px}
+.connector-catalog-filters label:first-child {flex-grow:2}
+html:root[data-theme] .soc-content .connector-studio :is(.record-tools,.connector-catalog-filters,.module-views)
+  :is(button,input[type=search],select) {border-radius:999px;min-height:34px;max-width:100%}
+.connector-catalog-group h4 {margin:0 0 8px;color:var(--text);font-size:14px}
+.connector-catalog-group ul {
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,245px),1fr));gap:8px;
+  margin:0;padding:0;list-style:none;
+}
+.connector-catalog-group li {
+  display:grid;grid-template-rows:subgrid;grid-row:span 4;align-items:start;gap:6px;
+  min-width:0;padding:12px;border:1px solid var(--line);
+  border-radius:12px;background:var(--surface);overflow-wrap:anywhere;
+}
+.connector-catalog-group li > :is(strong,p) {min-block-size:2lh}
+.connector-catalog-group li > span {
+  justify-self:start;padding:2px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:12px;
+}
+.connector-catalog-group :is(p,details) {font-size:13px}
+.connector-catalog-group li > details {min-width:0;margin:0}
+.connector-catalog-group details > p,.connector-catalog-group details > small {display:block;margin:8px 12px}
+
+/* Case evidence shares the Compliance download and receipt controls. */
+.case-forensic,.case-audit-handoff {min-width:0;overflow-wrap:anywhere}
+.case-forensic,.forensic-files,.forensic-files > li,.forensic-custody {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:10px;
+}
+.case-forensic > p,.forensic-files p,.forensic-custody h4 {margin:0}
+.forensic-files,.forensic-custody ol {margin:0;padding:0;list-style:none}
+.forensic-files > li,.case-audit-handoff {
+  padding:clamp(10px,2cqi,16px);border:1px solid var(--line);border-radius:12px;
+  background:var(--surface);box-shadow:none;
+}
+.forensic-file-head,.forensic-actions {
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;min-width:0;
+}
+.forensic-file-head {justify-content:space-between}
+.forensic-file-head > strong {min-width:0}
+.forensic-actions .audit-action,.case-audit-handoff .audit-command .audit-action {margin:0}
+.forensic-fingerprint {
+  display:block;max-width:100%;width:fit-content;padding:6px 8px;font-size:12px;
+  white-space:normal;overflow-wrap:anywhere;
+}
+.forensic-custody {padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--inset)}
+.forensic-custody ol > li {
+  display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;
+  gap:3px 12px;padding:8px 0;border-top:1px solid var(--line);
+}
+.forensic-custody :is(time,small),.forensic-files > li > small {font-size:12px;color:var(--muted)}
+.forensic-custody li small {display:block}
+.forensic-custody time {font-variant-numeric:tabular-nums}
+html:root[data-theme] .case-forensic form.forensic-upload {
+  grid-template-columns:minmax(0,1fr);gap:10px 14px;margin:0;padding:12px;
+}
+.forensic-upload .audit-file {margin:0;max-width:none}
+.forensic-upload textarea {resize:vertical}
+@container (min-width:590px) {
+  html:root[data-theme] .case-forensic form.forensic-upload {grid-template-columns:repeat(2,minmax(0,1fr))}
+  html:root[data-theme] .forensic-upload label:has(textarea) {grid-column:auto}
+}
+html:root[data-theme] .soc-shell .soc-content :is(.case-forensic,.case-audit-handoff) :is(button,.audit-action,.audit-links a) {
+  min-height:38px;max-width:100%;border-radius:999px;white-space:normal;box-sizing:border-box;
+}
+html:root[data-theme] .soc-content .case-forensic .audit-action {
+  padding:5px 12px;color:var(--text);background:var(--surface-2);border-color:var(--line-strong);box-shadow:none;
+}
+html:root[data-theme] .soc-content .case-forensic .audit-action:hover {
+  background:var(--accent-soft);border-color:var(--accent-line);text-decoration:none;color:var(--accent);
+}
+.case-audit-handoff .audit-verification {display:grid;gap:9px}
+.case-audit-handoff .audit-verification :is(.audit-command,p,pre) {margin:0;min-width:0}
+.case-audit-handoff pre {max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}

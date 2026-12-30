@@ -1587,20 +1587,13 @@ tbody tr:hover { background: oklch(1 0 0 / 0.03); }
 .audit-command { display: flex; align-items: center; flex-wrap: wrap; gap: 0.55rem; margin-bottom: 0.55rem; }
 .audit-command span { font-size: 0.76rem; color: var(--muted); }
 .audit-handoff pre { border-radius: var(--radius-sm); font-size: 0.76rem; }
-.audit-file { display: grid; gap: 0.35rem; margin-top: 0.65rem; font-size: 0.8rem; }
-.audit-file input { width: 100%; min-width: 0; color: var(--muted); }
-.audit-file input::file-selector-button {
-  background: oklch(1 0 0 / 0.065);
-  color: var(--text-soft);
-  padding: 0.45rem 0.6rem;
-  margin-inline-end: 0.55rem;
-  border: 1px solid oklch(1 0 0 / 0.08);
-  border-radius: 999px;
-  background: var(--tile-gradient);
-  cursor: pointer;
-  font: inherit;
+.audit-file {display:grid;gap:5px;min-width:0;max-width:480px;margin-top:8px;font-size:13px}
+.audit-receipt-preview {
+  display:grid;gap:10px;min-width:0;margin-top:10px;padding:12px;
+  border:1px solid var(--line);border-radius:10px;background:var(--surface);box-shadow:none;
 }
-.audit-receipt-preview { margin-top: 0.7rem; padding: 0.7rem 0.8rem; border: 1px solid oklch(1 0 0 / 0.05); border-radius: var(--radius-md); background: oklch(0 0 0 / 0.16); box-shadow: var(--shadow-well); }
+.audit-handoff .audit-receipt-preview p {margin:0}
+.receipt-preview-head {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .audit-result { display: inline-block; border-radius: 999px; padding: 0.16rem 0.55rem; font-size: 0.74rem; font-weight: 700; text-transform: capitalize; }
 .audit-result-verified { color: oklch(0.85 0.06 150); background: oklch(0.69 0.13 150 / 0.1); border: 1px solid oklch(0.69 0.13 150 / 0.26); }
 .audit-result-failed { color: oklch(0.86 0.06 25); background: oklch(0.68 0.16 25 / 0.11); border: 1px solid oklch(0.68 0.16 25 / 0.28); }
@@ -2114,7 +2107,6 @@ tbody tr:hover { background: rgba(56, 189, 248, 0.045); }
 }
 .audit-primary:hover { background: var(--pill-gradient-hover); border-color: rgba(165, 180, 252, 0.55); color: #ffffff; box-shadow: var(--shadow-pill-hover); }
 .audit-receipt-preview { background: rgba(8, 15, 30, 0.45); border-color: rgba(148, 178, 255, 0.12); }
-.audit-file input::file-selector-button { background: linear-gradient(180deg, #223253, #19253f); border-color: rgba(148, 178, 255, 0.18); color: #cfe2ff; }
 .audit-result-verified { color: #a7f3d0; background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.34); }
 .audit-result-failed { color: #fecdd3; background: rgba(251, 113, 133, 0.12); border-color: rgba(251, 113, 133, 0.34); }
 
@@ -2729,8 +2721,12 @@ dialog.ops-dialog:not([open]) {display:none}
 .ops-dialog h2 {margin:0;font-size:19px}
 .ops-dialog small {display:block;font-size:12px;color:var(--muted);font-weight:450;margin:4px 0;line-height:1.5}
 .ops-dialog :is(input,textarea) {width:100%;min-width:0;margin-bottom:8px}
-html:root[data-theme] .ops-dialog .ops-result:not(.primary) {width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:11px;display:flex;align-items:center;gap:14px;text-align:left;white-space:normal}
-.ops-result svg {flex:none;color:var(--accent)}
+html:root[data-theme] .ops-dialog .ops-result:not(.primary) {width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 4px;display:grid;grid-template-columns:38px minmax(0,1fr);align-items:start;justify-content:normal;justify-items:start;gap:12px;text-align:start;white-space:normal}
+.ops-result svg {color:var(--accent)}
+.ops-result-copy {min-width:0;overflow-wrap:anywhere}
+.ops-dialog .ops-result-copy small {margin:3px 0 0}
+.ops-result > .cc-score,.tool-result-icon {display:grid;place-items:center;width:38px;min-height:34px;padding:0;border-radius:7px}
+.tool-result-icon {background:var(--accent-soft)}
 .brief-counts {display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:6px;margin:16px 0}
 .brief-counts span,.discussion article {background:var(--inset);border-radius:8px;padding:12px}
 .brief-counts span {font-size:12px;color:var(--muted)}

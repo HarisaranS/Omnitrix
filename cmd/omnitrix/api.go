@@ -706,8 +706,10 @@ const caseSelectTriage = `c.revision, c.updated_at,
 	`
 const caseSelectFrom = ` FROM omnitrix.cases c JOIN omnitrix.alerts a ON (c.tenant, c.alert_id) = (a.tenant, a.id)`
 const caseSelect = caseSelectStart + " c.note, " + caseSelectTriage +
-	`EXISTS(SELECT FROM omnitrix.events e WHERE e.tenant=a.tenant AND e.id=a.event_id AND e.normalized ? 'endpoint')` + caseSelectFrom
-const caseQueueSelect = caseSelectStart + " ''::text, " + caseSelectTriage + "false" + caseSelectFrom
+	`EXISTS(SELECT FROM omnitrix.events e WHERE e.tenant=a.tenant AND e.id=a.event_id AND e.normalized ? 'endpoint'),
+	EXISTS(SELECT FROM omnitrix.responses r WHERE (r.tenant,r.case_id)=(c.tenant,c.id)
+		AND r.state='active' AND r.playbook='handoff_review' AND r.active_until>clock_timestamp())` + caseSelectFrom
+const caseQueueSelect = caseSelectStart + " ''::text, " + caseSelectTriage + "false,false" + caseSelectFrom
 
 func caseColumnsAt(columns, at string) string {
 	return strings.NewReplacer("clock_timestamp()", at, "statement_timestamp()", at).Replace(columns)

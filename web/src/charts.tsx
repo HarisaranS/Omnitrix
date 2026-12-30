@@ -181,26 +181,55 @@ export function UsageCard({name,used,limit}:{name:string;used:number;limit:numbe
 
 // Keep lag and detection delay on independent axes. Dropouts are blank,
 // and a negative ingestion lag remains visible below the zero line.
+export function compactDuration(seconds: number, digits = 1) {
+  const magnitude = Math.abs(seconds);
+  if (magnitude < 60) return seconds.toFixed(digits) + " s";
+  if (magnitude < 3600) return (seconds / 60).toFixed(digits) + " min";
+  if (magnitude < 86400) return (seconds / 3600).toFixed(digits) + " h";
+  return (seconds / 86400).toFixed(digits) + " d";
+}
+
+export function bucketTime(timestamp: string) {
+  return timestamp.slice(5, 16).replace("T", " ");
+}
+
+export function BucketTimeAxis({buckets}:{buckets:{starts_at:string}[]}) {
+  const first=buckets[0], last=buckets.at(-1);
+  if (!first || !last) return null;
+  return <div className="analytics-time-axis" aria-hidden="true"><span>{bucketTime(first.starts_at)}</span><span>{bucketTime(last.starts_at)} UTC</span></div>;
+}
+
 export function DelayPlots({buckets}:{buckets:{
   starts_at:string; ingestion_lag_seconds?:number; detection_delay_seconds?:number;
 }[]}) {
   return <div className="delay-plots">
     {(["ingestion_lag_seconds","detection_delay_seconds"] as const).map(field=>{
       const samples=buckets.flatMap(b=>b[field]===undefined?[]:[b[field]]);
-      const low=Math.min(0,...samples), high=Math.max(0,...samples);
-      const scale=(n:number)=>8+84*(n-low)/(high-low||1);
-      const format=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:2})+" s";
+      const low=Math.min(0,...samples);
+      const observedHigh=Math.max(0,...samples);
+      const high=observedHigh===low ? low+1 : observedHigh;
+      const scale=(n:number)=>100*(n-low)/(high-low);
+      const format=(n:number)=>compactDuration(n,2);
       return <figure key={field}>
         <figcaption>{field==="ingestion_lag_seconds"?"Mean ingestion lag":"Mean detection delay"}</figcaption>
         {samples.length ? <>
-          <div aria-hidden="true">
-            <i style={{bottom:scale(0)+"%"}}/>
-            {buckets.map(b=><span key={b.starts_at}>
-              {b[field]!==undefined && <b title={b.starts_at+" · "+format(b[field])}
-                style={{bottom:scale(b[field])+"%"}}/>}
-            </span>)}
+          <div className="analytics-chart" aria-hidden="true">
+            <div className="analytics-ticks">
+              {[high,(high+low)/2,low].map(level=><span key={level}>{format(level)}</span>)}
+            </div>
+            <div className="delay-stems">
+              <i className="delay-zero" style={{bottom:scale(0)+"%"}}/>
+              {buckets.map(bucket=>{
+                const value=bucket[field];
+                return <span key={bucket.starts_at}>{value!==undefined && <>
+                  <i style={{bottom:scale(Math.min(0,value))+"%",height:Math.abs(scale(value)-scale(0))+"%"}}/>
+                  <b title={bucketTime(bucket.starts_at)+" UTC · "+format(value)} style={{bottom:scale(value)+"%"}}/>
+                </>}</span>;
+              })}
+            </div>
+            <BucketTimeAxis buckets={buckets}/>
           </div>
-          <small>Min {format(Math.min(...samples))} · Max {format(Math.max(...samples))} · {samples.length} of {buckets.length} buckets</small>
+          <small>{samples.length} of {buckets.length} buckets measured · Missing samples leave gaps</small>
         </> : <small>No measurements in this period</small>}
       </figure>;
     })}

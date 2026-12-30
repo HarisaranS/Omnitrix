@@ -1,126 +1,80 @@
+html:root[data-theme=dark] {
+  --canvas:#0c1110;
+  --surface:#171f1e;
+  --surface-2:#1d2826;
+  --inset:#111916;
+  --input:#101816;
+  --line:#2a3c37;
+  --line-strong:#46625b;
+  --text:#eef8f4;
+  --text-soft:#d0e2dc;
+  --muted:#a4bcb4;
+  --accent:#75dfbe;
+  --accent-strong:#a3f1d6;
+  --accent-soft:#183a32;
+  --accent-line:#316758;
+  --accent-ink:#08241b;
+  --grad-brand:var(--accent);
+}
+html:root[data-theme] .offline-topbar {
+  position:static;background:var(--surface);border-bottom-color:var(--line);
+}
+html:root[data-theme] .offline-topbar .brand-mark {
+  background:var(--accent);color:var(--accent-ink);border-radius:9px;box-shadow:none;
+}
+html:root[data-theme] .offline-topbar .theme-toggle:not(.primary) {
+  border-radius:999px;min-width:38px;min-height:38px;
+}
 .offline-verifier {
-  max-width: 840px;
-  width: 100%;
-  margin-inline: auto;
-  padding: clamp(1rem, 3vw, 2rem);
+  max-width:840px;width:100%;margin-inline:auto;
+  padding:clamp(12px,3vw,28px);
 }
-.offline-intro {
-  margin-block: 0.25rem 1.4rem;
+.offline-intro {margin-block:0 16px}
+.offline-intro h1 {margin:0;font-size:clamp(24px,4vw,34px)}
+.offline-intro p {line-height:1.55;margin-block:6px}
+.offline-ready {color:var(--ok-ink);font-weight:600}
+html:root[data-theme] .offline-verifier :is(.offline-form,.offline-result) {
+  display:grid;gap:14px;min-width:0;padding:clamp(12px,2.5vw,22px);
+  border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:none;
 }
-.offline-intro p {
-  line-height: 1.55;
-  margin-block: 0.5rem;
-}
-.offline-ready {
-  color: var(--ok-ink);
-  font-weight: 600;
-}
-.offline-form,
-.offline-result {
-  padding: clamp(1.1rem, 3vw, 1.65rem);
-}
-.offline-form {
-  display: grid;
-  gap: 1.25rem;
-}
+.offline-form {margin:0}
 .offline-form fieldset {
-  min-width: 0;
-  margin: 0;
-  padding: 1rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-well);
-  display: grid;
-  gap: 0.85rem;
+  display:grid;gap:10px;min-width:0;margin:0;padding:12px;
+  border:1px solid var(--line);border-radius:10px;background:var(--surface-2);box-shadow:none;
 }
-.offline-form legend {
-  padding-inline: 0.45rem;
-  font-weight: 650;
-  font-size: 0.9rem;
-  color: var(--text);
-}
+.offline-form legend {padding-inline:5px;font-size:14px;font-weight:650;color:var(--text)}
 .offline-form label {
-  display: grid;
-  gap: 0.4rem;
-  min-width: 0;
-  font-size: 0.88rem;
-  font-weight: 560;
-  color: var(--text-soft);
+  display:grid;gap:5px;min-width:0;color:var(--text-soft);font-size:13px;font-weight:550;
 }
-.offline-form small {
-  color: var(--muted);
-  margin-inline-start: 0.3rem;
-  font-weight: 450;
+.offline-form small {display:block;color:var(--muted);font-size:12px;font-weight:450}
+.offline-trust p {margin:0;font-size:13px}
+html:root[data-theme] .offline-form .offline-trust input {
+  box-sizing:border-box;width:100%;min-width:0;min-height:42px;padding-inline:13px;border-radius:999px;
 }
-.offline-file input[type="file"] {
-  width: 100%;
-  min-width: 0;
-  font: inherit;
-  color: var(--text-soft);
-  padding: 0.55rem 0.65rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--input);
-  box-shadow: var(--shadow-inset);
+@media (min-width:600px) {
+  .offline-form .offline-file {grid-template-columns:minmax(155px,.65fr) minmax(0,1fr);align-items:center}
+  .offline-form .offline-trust {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .offline-form .offline-trust p {grid-column:1/-1}
 }
-.offline-file input[type="file"]::file-selector-button {
-  background: var(--tile-gradient);
-  color: var(--text);
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow-tile);
-  padding: 0.42rem 0.78rem;
-  border-radius: 999px;
-  font: inherit;
-  font-size: 0.82rem;
-  font-weight: 600;
-  margin-inline-end: 0.75rem;
-  cursor: pointer;
-  transition: transform var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+.offline-actions,.offline-result-head {
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;
 }
-.offline-file input[type="file"]::file-selector-button:hover {
-  border-color: var(--accent-line);
+.offline-result-head {justify-content:space-between}
+.offline-form [role=alert],.offline-result p {margin:0}
+.offline-result {margin-top:14px}
+.offline-result h2 {font-size:18px;margin:0}
+.offline-result .form-actions {margin:0}
+html:root[data-theme] .offline-verifier :is(.offline-actions button,.offline-result button) {
+  min-height:42px;padding-inline:14px;border-radius:999px;box-shadow:none;
 }
-:root[data-theme="light"] .offline-file input[type="file"] {
-  background: var(--input);
-  border-color: var(--line);
-  box-shadow: var(--shadow-inset);
+html:root[data-theme] .offline-verifier .offline-actions button.primary {
+  background:var(--accent);color:var(--accent-ink);border-color:var(--accent);
 }
-:root[data-theme="light"] .offline-file input[type="file"]::file-selector-button {
-  background: var(--surface-2);
-  border-color: var(--line);
-  color: var(--text-soft);
-  box-shadow: var(--shadow-tile);
-}
-.offline-trust p {
-  margin: 0;
-  font-size: 0.9rem;
-}
-.offline-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
-.offline-form [role="alert"] {
-  margin: 0;
-}
-.offline-result {
-  margin-top: 1.25rem;
-  display: grid;
-  gap: 0.85rem;
-}
-.offline-result h2 {
-  font-size: 1.2rem;
-  margin: 0;
-}
-
-html:root[data-theme=light] .offline-form fieldset {background:var(--inset)}
-html:root[data-theme=light] .offline-verifier .offline-actions button.primary {
-  border-radius:999px;
-  padding-inline:1.25rem;
-  border-color:var(--accent);
-  box-shadow:none;
-}
-html:root[data-theme=light] .offline-verifier .offline-actions button.primary:hover:not(:disabled) {
+html:root[data-theme] .offline-verifier .offline-actions button.primary:hover:not(:disabled) {
   background:var(--accent-strong);
+}
+html:root[data-theme] .offline-verifier .audit-result-verified {color:var(--ok-ink)}
+html:root[data-theme] .offline-verifier :is(.audit-result-failed,[role=alert]) {color:var(--critical-ink)}
+@media (max-width:420px) {
+  .offline-actions button,.offline-result .form-actions button {width:100%}
 }
