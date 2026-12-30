@@ -734,7 +734,7 @@ html:root[data-theme] .soc-content .rule-list .rule-row:not(.primary):not(.queue
   padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)
 }
 .rule-studio .logic-preview {padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
-.soc-content .studio-layout:has(> .record-pane > .rule-studio) > .record-pane[data-full=true] {
+.soc-content .studio-layout > .record-pane[data-full=true]:has(> .record-pane-content > .rule-studio) {
   position:static;max-height:none;overflow:visible;scrollbar-gutter:auto;
 }
 @container (min-width:510px) {

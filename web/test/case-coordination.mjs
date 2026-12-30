@@ -106,7 +106,8 @@ export async function testCaseCoordination({ page, reviewer, tenant, otherTenant
   assert.equal(escalations.length, 1);
   const lead = (await (await api(workspace + "/notifications")).json()).items;
   assert.equal(lead.filter((entry) => entry.case_id === item.id && entry.kind === "sla_breached").length, 1);
-  await reviewer.getByRole("button", { name: /^Notifications/ }).click();
+  await reviewer.getByRole("region", { name: "Investigation details" }).getByRole("button", { name: "Close", exact: true }).click();
+  await reviewer.getByRole("button", { name: "Refresh", exact: true }).click();
   const breach = reviewer.getByRole("listitem").filter({ hasText: "SLA deadline missed" }).filter({ hasText: title });
   await breach.waitFor();
   await breach.getByRole("button", { name: title, exact: true }).click();

@@ -2252,7 +2252,7 @@ function DetectionPanel({ base, membership }: { base: string; membership: Member
       })}
     </ul>
   </section>
-  {(creating||selected)&&<RecordPane key={selected||"new"} title={creating?"Rule editor":"Rule details"} back="← Rule library"
+  {(creating||selected)&&<RecordPane key={selected||"new"} title={creating?"Rule editor":"Rule details"} back="← Rule library" scrollContent
     close={()=>{setCreating(false);setSelected("");origin.restore();}}>
     <div className="rule-studio studio-content">
       <h2>{creating?"Create detection rule":items.find(item=>item.id===selected)?.definition.title}</h2>
