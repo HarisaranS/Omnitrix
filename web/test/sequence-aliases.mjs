@@ -61,11 +61,11 @@ export async function testSequenceAliases({ page, reviewer, url, tenant, otherTe
     assert.equal(rule.definition.sequence.correlation_key, key);
     return rule;
   }
-  async function preview(rule, expected, ids) {
-    await page.getByRole("button", { name: "Run historical dry run", exact: true }).click();
-    const version = page.getByText("Version 1 · draft", { exact: true }).locator("..");
-    await version.getByText(new RegExp(expected + " match(?:es)? in")).waitFor();
-    const links = version.getByRole("list", { name: "Dry-run evidence", exact: true }).getByRole("link");
+  async function preview(expected, ids) {
+    const historicalTest = page.getByRole("region", { name: "Historical test", exact: true });
+    await historicalTest.getByRole("button", { name: "Run historical dry run", exact: true }).click();
+    await historicalTest.getByRole("status").filter({ hasText: new RegExp("^" + expected + " match(?:es)? in ") }).waitFor();
+    const links = historicalTest.getByRole("list", { name: "Dry-run evidence", exact: true }).getByRole("link");
     for (const id of ids) await links.filter({ hasText: id }).waitFor();
     assert.deepEqual((await links.allTextContents()).sort(), [...ids].sort());
   }
@@ -106,9 +106,9 @@ export async function testSequenceAliases({ page, reviewer, url, tenant, otherTe
   await identity(otherToken, "alias-foreign-identity", "sequence-local-user", 100, 2);
   await identity(token, "alias-wrong-source", "sequence-entra-user", 200, 2);
   await identity(entraToken, "alias-history-identity-success", "sequence-entra-user", 400, 1);
-  await preview(person, 0, []);
+  await preview(0, []);
   await identity(token, "alias-history-identity-failure", "sequence-local-user", 300, 2);
-  await preview(person, 1, ["alias-history-identity-success", "alias-history-identity-failure"]);
+  await preview(1, ["alias-history-identity-success", "alias-history-identity-failure"]);
   await drain();
   await publish(person);
   await identity(token, "alias-live-identity-failure", "sequence-local-user", 500, 2);
@@ -120,10 +120,10 @@ export async function testSequenceAliases({ page, reviewer, url, tenant, otherTe
   await device("alias-history-device-1", 100, paired);
   await device("alias-history-unrelated-device", 150, ["sequence-device-foreign-key"]);
   await device("alias-history-device-3", 300, ["sequence-device-2"], secondDefenderToken);
-  await preview(machine, 0, []);
+  await preview(0, []);
   await device("alias-history-device-2", 200, ["sequence-device-1"]);
   await device("alias-history-device-wrong-provider", 350, ["sequence-device-wrong-provider"], secondDefenderToken);
-  await preview(machine, 1, ["alias-history-device-1", "alias-history-device-2", "alias-history-device-3"]);
+  await preview(1, ["alias-history-device-1", "alias-history-device-2", "alias-history-device-3"]);
   await drain();
   await publish(machine);
   await device("alias-live-device-1", 700, paired);

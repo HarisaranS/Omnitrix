@@ -850,7 +850,9 @@ try {
   await page.getByRole("button", { name: "Setup", exact: true }).click();
   await page.getByRole("button", { name: "Data policy", exact: true }).click();
   await page.getByRole("heading", { name: "Ingestion quotas and retention" }).waitFor();
-  await page.getByText(/accepted events.*accepted bytes/).waitFor();
+  const usage = page.getByRole("region", { name: "Ingestion usage", exact: true });
+  await usage.getByText("Daily events", { exact: true }).waitFor();
+  await usage.getByText("Daily bytes", { exact: true }).waitFor();
   await page.getByLabel("Daily event quota").fill("1000");
   await page.getByLabel("Daily byte quota").fill("2000000");
   await page.getByLabel("Retention days").fill("14");
