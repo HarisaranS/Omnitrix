@@ -68,6 +68,8 @@ Choose **Add Error Merge** to join both Error lanes and add shared follow-ups. T
 
 Choose **Add Error Switch** for two or three ordered conditions and a Default lane. The first match in the approved preview selects the recovery lane. Default runs when none of the conditions match. All lanes can connect to Error Merge and use the same approval, audit, and rollback behavior as Error If/Else. Upgrade all app instances before authoring Error Switch workflows.
 
+Select a branch action and choose **Add wait before this Error action** to pause within that branch. Select **Error Merge** and choose **Add wait after Error Merge** to pause before shared follow-ups. Waits use the original approval, and unselected branch waits are skipped. The worker persists the resume time and completed steps across restarts. Rolling back a waiting run cancels its remaining actions and removes its active effects.
+
 1. Open **Response playbooks** on a case, select an action and duration, and run **Dry run**. The preview records an audit entry and binds the exact version, case revision and duration. The preview expires after 15 minutes.
 2. Enter a reason and select **Request approval**. The request expires after 15 minutes if no reviewer decides. If the case revision changes, create a new preview.
 3. A different reviewer opens the case and selects **Approve and execute** or **Reject**. Sequence approval queues the run in the same transaction as its audit entries. The worker rechecks the case revision and both users' response scopes before it applies the steps. Standalone actions take effect within the approval transaction.

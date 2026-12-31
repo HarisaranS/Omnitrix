@@ -582,46 +582,103 @@ try {
     ["case3", "Condition 3", "confirmed"],
     ["default", "Default", "benign"],
   ];
+  const pauseSeconds = restart ? 12 : 3;
+  const lanesWithWaits = new Set(["case1", "default"]);
   for (const [index, [, label, status]] of switchLanes.entries()) {
     if (index < 3) await switchForm.getByRole("group", { name: label, exact: true }).getByLabel("Case status").selectOption(status);
   }
-  for (const [index, [, label]] of switchLanes.entries()) {
+  for (const [index, [lane, label]] of switchLanes.entries()) {
     await switchForm.getByRole("list", { name: "Error " + label + " actions", exact: true }).getByRole("button").click();
     await switchForm.getByLabel("Error path action").selectOption("handoff_review");
     await switchForm.getByLabel("Error action duration (minutes)").fill(String(index + 5));
+    if (lanesWithWaits.has(lane)) {
+      await button(switchForm, "Add wait before this Error action").click();
+      await switchForm.getByLabel("Delay (seconds)", { exact: true }).fill(String(lane === "case1" ? pauseSeconds : 3));
+    }
   }
   await button(switchForm, "Add Error Merge").click();
   await switchForm.getByRole("group", { name: "Error Merge", exact: true }).waitFor();
   await switchForm.locator('[data-error-branch="merge"]').getByRole("button").click();
   await switchForm.getByLabel("Error path action").selectOption("hold_disposition");
+  await switchForm.getByRole("button", { name: "Error path Error Merge", exact: true }).click();
+  await button(switchForm, "Add wait after Error Merge").click();
+  await switchForm.getByLabel("Delay (seconds)", { exact: true }).fill(String(pauseSeconds));
   const [switchSaved] = await Promise.all([
     branchAuthor.waitForResponse(response => response.url().endsWith("/playbooks") && response.request().method() === "POST"),
     button(switchForm, "Save playbook").click(),
   ]);
   assert.equal(switchSaved.status(), 201, await switchSaved.text());
   const switchLeaf = await switchSaved.json();
-  assert.deepEqual(switchLeaf.steps.slice(1).map(step => step.error_branch), ["case1", "case2", "case3", "default", "merge"]);
+  assert.deepEqual(switchLeaf.steps.slice(1).map(step => [step.error_branch, step.action]), [
+    ["case1", "wait"], ["case1", "handoff_review"], ["case2", "handoff_review"], ["case3", "handoff_review"],
+    ["default", "wait"], ["default", "handoff_review"], ["merge", "wait"], ["merge", "hold_disposition"],
+  ]);
   const switchMiddle = await savePlaybook("Call nested Error Switch", [call(switchLeaf)]);
   const switchRoot = await savePlaybook("Root invokes nested Error Switch", [call(switchMiddle)]);
+  const pausedAt = (getRun, lane) => waitFor(async () => {
+    const run = await getRun();
+    return run?.state === "waiting" && run.steps.some(step =>
+      step.error_branch === lane && step.action === "wait" && step.result === "waiting") && run;
+  });
+  async function restartResponseWorker(snapshot, getRun, lane) {
+    execFileSync("bash", [restart], { stdio: "inherit", timeout: 25000 });
+    const restored = await pausedAt(getRun, lane);
+    assert.equal(restored.resume_at, snapshot.resume_at);
+    assert.deepEqual(restored.steps.map(step => [step.result, step.effect_id]),
+      snapshot.steps.map(step => [step.result, step.effect_id]));
+  }
   for (const [index, [selected, , status]] of switchLanes.entries()) {
     const current = await api(casePath);
     await api(casePath, { method: "PATCH", body: { status, note: "Verify Switch path " + selected, revision: current.revision } });
     const preview = await requestRecoveryInChrome(switchRoot);
+    const recoverySteps = switchLeaf.steps.slice(1);
+    const followsSelected = step => step.error_branch === selected || step.error_branch === "merge";
     assert.deepEqual(preview.steps.slice(1).map(step => [step.error_branch, !!step.skip_recovery]),
-      [...switchLanes.map(([lane]) => [lane, lane !== selected]), ["merge", false]]);
-    const run = await approveRecovery(switchRoot, undefined, "active", preview);
+      recoverySteps.map(step => [step.error_branch, !followsSelected(step)]));
+    let effectBeforeMerge;
+    const run = await approveRecovery(switchRoot, async getRun => {
+      if (lanesWithWaits.has(selected)) {
+        const paused = await pausedAt(getRun, selected);
+        assert.equal(paused.steps.find(step => step.error_branch === selected && step.action !== "wait").result, undefined);
+        if (selected === "case1" && restart) await restartResponseWorker(paused, getRun, selected);
+      }
+      const mergePause = await pausedAt(getRun, "merge");
+      effectBeforeMerge = mergePause.steps.find(step => step.error_branch === selected && step.action !== "wait").effect_id;
+      assert(effectBeforeMerge);
+      const waitingCase = await api(casePath);
+      assert(waitingCase.handoff_review && !waitingCase.disposition_held);
+      if (selected === "case1" && restart) await restartResponseWorker(mergePause, getRun, "merge");
+    }, "active", preview);
+    const expected = outcome => ["conflict", ...recoverySteps.map(step =>
+      followsSelected(step) ? (step.action === "wait" ? "waited" : outcome) : "skipped")];
     assert.deepEqual(run.steps.map(step => step.result),
-      ["conflict", ...switchLanes.map(([lane]) => lane === selected ? "applied" : "skipped"), "applied"]);
-    assert.equal(run.steps[index + 1].duration_minutes, index + 5);
+      expected("applied"));
+    const selectedAction = run.steps.find(step => step.error_branch === selected && step.action !== "wait");
+    assert.equal(selectedAction.duration_minutes, index + 5);
+    assert.equal(selectedAction.effect_id, effectBeforeMerge);
+    const timeline = await api(casePath + "/timeline");
+    assert.equal(timeline.items.filter(item => item.detail?.run_id === run.id && item.kind === "response.step_applied").length, 2);
     const caseState = await api(casePath);
     assert(caseState.handoff_review && caseState.disposition_held && caseState.priority_review);
     const undone = await rollBackRun(switchRoot.title, run.id);
-    assert.deepEqual(undone.steps.map(step => step.result),
-      ["conflict", ...switchLanes.map(([lane]) => lane === selected ? "rolled_back" : "skipped"), "rolled_back"]);
+    assert.deepEqual(undone.steps.map(step => step.result), expected("rolled_back"));
     const restored = await api(casePath);
     assert(!restored.handoff_review && !restored.disposition_held && restored.priority_review);
   }
-  console.log("Chrome verified every Error Switch condition and Default through Merge, independent approval, and rollback.");
+  let cancelledDeadline;
+  const cancelled = await approveRecovery(switchRoot, async getRun => {
+    const paused = await pausedAt(getRun, "merge");
+    cancelledDeadline = Date.parse(paused.resume_at);
+    await button(reviewer, "Roll back waiting run").click();
+  }, "rolled_back");
+  assert.deepEqual(cancelled.steps.map(step => step.result),
+    ["conflict", "skipped", "skipped", "skipped", "skipped", "waited", "rolled_back", "cancelled", "not_run"]);
+  await setTimeout(Math.max(0, cancelledDeadline - Date.now()) + 300);
+  const afterCancellation = await api(casePath);
+  assert(!afterCancellation.handoff_review && !afterCancellation.disposition_held && afterCancellation.priority_review);
+  assert.equal((await api(responsePath)).find(item => item.id === cancelled.id).state, "rolled_back");
+  console.log("Chrome verified branch and Merge waits, all Error Switch lanes, and rollback during a wait and after completion.");
+  if (restart) console.log("Chrome verified restart recovery inside the Switch and after Merge without replaying completed actions.");
 
   console.log("Chrome verified independent approval, nested Error action retries with backoff, recovery on retry, exhaustion with failure propagation, and rollback.");
 } finally {

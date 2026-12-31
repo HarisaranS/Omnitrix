@@ -346,12 +346,17 @@ func TestNestedErrorSwitch(t *testing.T) {
 	third := playbookStep{Action: "handoff_review", Minutes: 7, Branch: "error", ErrorBranch: "case3", Status: "confirmed"}
 	fallback := playbookStep{Action: "handoff_review", Minutes: 8, Branch: "error", ErrorBranch: "default"}
 	merge := playbookStep{Action: "hold_disposition", Minutes: 5, Branch: "error", ErrorBranch: "merge"}
+	firstWait := playbookStep{Action: "wait", Delay: 5, Branch: "error", ErrorBranch: "case1", Status: first.Status, Severity: first.Severity}
+	mergeWait := playbookStep{Action: "wait", Delay: 5, Branch: "error", ErrorBranch: "merge"}
 	for _, invalid := range [][]playbookStep{
 		{normal, first, fallback},
 		{normal, first, second, merge},
 		{normal, first, second, fallback, third},
 		{normal, first, second, third, fallback, {Action: "handoff_review", Minutes: 5, Branch: "error", ErrorBranch: "merge"}},
 		{normal, first, second, {Action: "hold_disposition", Minutes: 5, Branch: "error", ErrorBranch: "default", Status: "benign"}},
+		{normal, firstWait, second, fallback, merge},
+		{normal, first, second, fallback, mergeWait},
+		{normal, firstWait, first, second, fallback, merge},
 	} {
 		if _, ok := validatedSteps(invalid); ok {
 			t.Fatalf("accepted an invalid Error Switch: %+v", invalid)
@@ -360,9 +365,10 @@ func TestNestedErrorSwitch(t *testing.T) {
 	if _, ok := validatedSteps([]playbookStep{normal, first, second, fallback, merge}); !ok {
 		t.Fatal("Error Switch with two conditions and Default must be valid")
 	}
+	first.Status, first.Severity = "", ""
 	root := []playbookStep{{Action: "sub_workflow", SubWorkflowID: "10000000-0000-4000-8000-000000000001"}}
 	if err := resolveSubWorkflows(root, func(string) (authoredPlaybook, error) {
-		return authoredPlaybook{Action: "sequence", Steps: []playbookStep{normal, first, second, third, fallback, merge}}, nil
+		return authoredPlaybook{Action: "sequence", Steps: []playbookStep{normal, firstWait, first, second, third, fallback, mergeWait, merge}}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}

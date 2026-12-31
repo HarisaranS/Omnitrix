@@ -7998,8 +7998,8 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
     const next=(isError?errorSteps:steps).slice();
     const [moved]=next.splice(from-offset,1);
     next.splice(to-offset,0,moved!);
-    if(isError && !errorWaitPlacement(next)){
-      setAnnouncement("Place Error Wait nodes between actions.");
+    if(isError && invalidErrorWait(next)>=0){
+      setAnnouncement("Place Error Wait nodes before a later action on the same path.");
       return;
     }
     (isError?setErrorSteps:setSteps)(next);
@@ -8011,14 +8011,23 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
   const inlineWaitCount=workflowSteps.filter(item=>item.action==="wait").length;
   const actionCount=(items:PlaybookStep[])=>items.filter(item=>item.action!=="wait").length;
   const canAddInlineWait=inlineWaitCount<6&&steps.length<15&&hasStepRoom;
-  function errorWaitPlacement(lane:PlaybookStep[]) {
-    return lane.every((step,index)=>step.action!=="wait" ||
-      (index>0 && index+1<lane.length && lane[index-1]?.error_branch===step.error_branch && lane[index+1]?.error_branch===step.error_branch));
+  const canAddErrorWait=inlineWaitCount<6&&hasStepRoom;
+  function invalidErrorWait(lane:PlaybookStep[]) {
+    return lane.findIndex((step,index)=>step.action==="wait" &&
+      ((!step.error_branch&&index===0) || !lane[index+1] || lane[index+1]?.error_branch!==step.error_branch));
+  }
+
+  function addErrorWait(at:number,lane?:ErrorBranch) {
+    if(!canAddErrorWait||busy)return;
+    const next=errorSteps.slice();
+    next.splice(at,0,{action:"wait",branch:"error",error_branch:lane,duration_minutes:0,delay_seconds:30});
+    setErrorSteps(next);
+    setActive(nodeIndex(steps.length+at));setError("");
   }
 
   function removeErrorStep() {
     const next=errorSteps.filter((_,i)=>i!==errorIndex);
-    if(!errorWaitPlacement(next)){setError("Remove the adjacent Error wait first.");return;}
+    if(invalidErrorWait(next)>=0){setError("Remove the adjacent Error wait first.");return;}
     setErrorSteps(next);
     setActive(next.length?nodeIndex(steps.length+Math.min(errorIndex,next.length-1)):conditionNode);
     setError("");
@@ -8091,9 +8100,9 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
     if(waitDelay!==null&&(!Number.isInteger(waitSeconds)||waitSeconds<1||waitSeconds>3600)){
       setActive(2);setError("Set the wait from 1 to 3600 seconds.");return;
     }
-    if(!errorWaitPlacement(errorSteps)){
-      const misplaced=errorSteps[0]?.action==="wait"?0:errorSteps.length-1;
-      setActive(nodeIndex(steps.length+misplaced));setError("Place Error Wait nodes between actions.");return;
+    const misplaced=invalidErrorWait(errorSteps);
+    if(misplaced>=0){
+      setActive(nodeIndex(steps.length+misplaced));setError("Place Error Wait nodes before a later action on the same path.");return;
     }
     if(errorHead>=0&&errorConditionPaths.some(path=>!errorConditions[path]?.case_status&&!errorConditions[path]?.severity)){
       setActive(recoveryNode);setError("Choose a case status or alert severity for each Error condition.");return;
@@ -8181,6 +8190,7 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
   </fieldset> : active===errorMergeNode ? <fieldset className="soar-node-fields" disabled={busy}>
     <legend>Error Merge</legend>
     <small>Shared follow-ups run once after the selected Error branch succeeds, under the same approval.</small>
+    <button type="button" disabled={!canAddErrorWait} onClick={()=>addErrorWait(firstErrorMerge,"merge")}>Add wait after Error Merge</button>
     <button type="button" onClick={()=>{
       setErrorSteps(errorSteps.filter(item=>item.error_branch!=="merge"));setActive(recoveryNode);setError("");
     }}>Remove Error Merge</button>
@@ -8221,14 +8231,10 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
     </>}
     {moveControls}
     <div className="soar-actions">
-      <button type="button" disabled={!hasStepRoom||inlineWaitCount>=6||!laterErrorAction}
-        onClick={()=>{
-          const insert=errorIndex+1;
-          const next=errorSteps.slice();
-          next.splice(insert,0,{action:"wait",branch:"error",error_branch:errorLane,duration_minutes:0,delay_seconds:30});
-          setErrorSteps(next);
-          setActive(nodeIndex(steps.length+insert));
-        }}>Add Error wait</button>
+      {errorLane&&errorLane!=="merge"&&<button type="button" disabled={!canAddErrorWait}
+        onClick={()=>addErrorWait(errorIndex,errorLane)}>Add wait before this Error action</button>}
+      <button type="button" disabled={!canAddErrorWait||!laterErrorAction}
+        onClick={()=>addErrorWait(errorIndex+1,errorLane)}>Add Error wait</button>
       <button type="button" disabled={!!errorLane&&actionCount(pathSteps)===1} onClick={removeErrorStep}>{errorSteps.length>1?"Remove error action":"Remove error path"}</button>
     </div>
   </fieldset> : step && <fieldset className="soar-node-fields" disabled={busy}>

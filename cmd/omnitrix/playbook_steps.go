@@ -195,7 +195,8 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 				return 0, false
 			}
 			if step.Action == "wait" {
-				if !errorPath || first || index == len(steps)-1 || steps[index+1].ErrorBranch != errorBranch {
+				if index == 0 || (errorBranch == "" && !errorPath) ||
+					index == len(steps)-1 || steps[index+1].Branch != "error" || steps[index+1].ErrorBranch != errorBranch {
 					return 0, false
 				}
 				continue
