@@ -72,6 +72,8 @@ Select a branch action and choose **Add wait before this Error action** to pause
 
 Select a defensive action in an Error Switch lane or after Error Merge to configure up to three retries and an initial backoff of 1–300 seconds. The node shows the delay for each retry. A conflict retries only that action, under the original approval. If retries are exhausted, the worker rolls back earlier effects in that invocation before passing the failure to its caller. Rolling back during backoff cancels the pending retry.
 
+In an Error Switch lane or after Error Merge, select **Sub-workflow** as the action and choose a saved workspace playbook. You can reuse a playbook across mutually exclusive lanes. Omnitrix resolves all references and checks for cycles before saving, including lanes that the current case would skip. The original independent approval covers the full chain. An unrecovered child failure rolls back the calling recovery path before passing to its caller.
+
 1. Open **Response playbooks** on a case, select an action and duration, and run **Dry run**. The preview records an audit entry and binds the exact version, case revision and duration. The preview expires after 15 minutes.
 2. Enter a reason and select **Request approval**. The request expires after 15 minutes if no reviewer decides. If the case revision changes, create a new preview.
 3. A different reviewer opens the case and selects **Approve and execute** or **Reject**. Sequence approval queues the run in the same transaction as its audit entries. The worker rechecks the case revision and both users' response scopes before it applies the steps. Standalone actions take effect within the approval transaction.

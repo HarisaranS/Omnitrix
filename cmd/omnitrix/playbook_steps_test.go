@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -510,5 +511,42 @@ func TestErrorSubWorkflowPlanningAndCycles(t *testing.T) {
 	})
 	if !errors.Is(err, errSubWorkflowCycle) {
 		t.Fatalf("cycle using Error calls returned %v", err)
+	}
+}
+
+func TestErrorSwitchSubWorkflowCycles(t *testing.T) {
+	const switchID = "10000000-0000-4000-8000-000000000001"
+	const calleeID = "10000000-0000-4000-8000-000000000002"
+	call := playbookStep{Action: "sub_workflow", SubWorkflowID: calleeID, Branch: "error"}
+	root := []playbookStep{{Action: "sub_workflow", SubWorkflowID: switchID}}
+	switchSteps := []playbookStep{
+		{Action: "priority_review", Minutes: 5},
+		{Action: "hold_disposition", Minutes: 5, Branch: "error", ErrorBranch: "case1", Status: "open"},
+		{Action: "hold_disposition", Minutes: 5, Branch: "error", ErrorBranch: "case2", Status: "investigating"},
+		{Action: "hold_disposition", Minutes: 5, Branch: "error", ErrorBranch: "default"},
+	}
+	for _, branch := range []string{"case2", "default", "merge"} {
+		t.Run(branch, func(t *testing.T) {
+			steps := slices.Clone(switchSteps)
+			call.ErrorBranch, call.Status = branch, ""
+			switch branch {
+			case "case2":
+				call.Status = "investigating"
+				steps[2] = call
+			case "default":
+				steps[3] = call
+			case "merge":
+				steps = append(steps, call)
+			}
+			load := func(id string) (authoredPlaybook, error) {
+				if id == switchID {
+					return authoredPlaybook{Action: "sequence", Steps: steps}, nil
+				}
+				return authoredPlaybook{Action: "sequence", Steps: []playbookStep{{Action: "sub_workflow", SubWorkflowID: switchID}}}, nil
+			}
+			if err := resolveSubWorkflows(root, load); !errors.Is(err, errSubWorkflowCycle) {
+				t.Fatalf("cycle via Error Switch %s returned %v", branch, err)
+			}
+		})
 	}
 }

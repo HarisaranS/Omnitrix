@@ -7802,9 +7802,13 @@ function subWorkflowPath(step: StepPreview) {
   return step.child_playbook_path?.map(entry=>entry.title).join(" → ") || step.child_playbook_title;
 }
 
-function canReusePlaybook(steps:PlaybookStep[], remaining=3):boolean {
-  return steps.every(step=>step.action!=="sub_workflow" ||
-    (remaining>0 && !!step.sub_workflow?.steps && canReusePlaybook(step.sub_workflow.steps,remaining-1)));
+function canReusePlaybook(steps:PlaybookStep[], ancestry:string[], remaining=3):boolean {
+  return steps.every(step=>{
+    if(step.action!=="sub_workflow")return true;
+    const id=step.sub_workflow_id;
+    return remaining>0 && !!id && !ancestry.includes(id) && !!step.sub_workflow?.steps &&
+      canReusePlaybook(step.sub_workflow.steps,[...ancestry,id],remaining-1);
+  });
 }
 
 function matchesPlaybookCondition(step:PlaybookStep,status:CaseStatus,severity:string) {
@@ -7903,7 +7907,8 @@ function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
         node.detail="Pause the Error path for "+duration+(childTitle?" in "+childTitle:"")+". Resume with the following action.";
       }
       if(result==="retrying" && run?.state==="waiting" && run.resume_at) node.detail+=" · Retry after "+formatDate(run.resume_at);
-      if(step.error_branch) node.label="Error "+branchLabel(step.error_branch)+(childTitle?" · "+childTitle:"");
+      if(step.error_branch) node.label="Error "+branchLabel(step.error_branch)+
+        (childTitle?" · "+childTitle:sub?" · Sub-workflow":"");
       if(index===recoveryHead) return [{kind:"error-condition",icon:"?",label:"Error path",name:recoverySwitch?"Error Switch":"Error If / Else",
         errorAction:true,branch:"error",detail:recoverySwitch?recoveryConditions.map(item=>item.error_branch==="default"?
           "Default when no condition matches":branchLabel(item.error_branch!)+": "+conditionDescription(item)).join(" · "):conditionDescription(step)},node];
@@ -7929,7 +7934,7 @@ function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
 }
 
 function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlaybook[];saved:(item:AuthoredPlaybook)=>void}){
-  const reusable=(catalog??[]).filter(item=>canReusePlaybook(item.steps??[]));
+  const reusable=(catalog??[]).filter(item=>canReusePlaybook(item.steps??[],[item.id]));
   const [mode,setMode]=useState("sequence");
   const branching=mode!=="sequence";
   const switching=mode==="switch";
@@ -8223,6 +8228,17 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
   </fieldset> : errorStep ? <fieldset className="soar-node-fields" disabled={busy}>
     <legend>{errorLane?"Error "+branchLabel(errorLane):"Error action"} · {actionCount(pathSteps.slice(0,pathIndex+1))} of {actionCount(pathSteps)}</legend>
     <small>Error actions run in order after this playbook rolls back. When retries are exhausted, earlier Error actions roll back before the caller handles the failure.</small>
+    <label>Error path action<select value={errorStep.action} onChange={event=>{
+      const action=event.target.value as StepAction|"sub_workflow";
+      updateErrorStep(action==="sub_workflow"?
+        {action,duration_minutes:0,retries:undefined,backoff_seconds:undefined}:
+        {action,duration_minutes:errorStep.duration_minutes||15,sub_workflow_id:undefined});
+    }}>
+      {Object.entries(playbooks).map(([id,title])=><option key={id} value={id}
+        disabled={id!==errorStep.action&&errorSteps.some(item=>item.action===id&&
+          errorLanesOverlap(item.error_branch))}>{title}</option>)}
+      <option value="sub_workflow" disabled={!reusable.length}>Sub-workflow</option>
+    </select></label>
     {errorStep.action==="sub_workflow"?<>
       <label>Reusable playbook<select required value={errorStep.sub_workflow_id??""}
         onChange={event=>updateErrorStep({sub_workflow_id:event.target.value||undefined})}>
@@ -8233,11 +8249,6 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
       </select></label>
       <small>The called playbook uses the parent approval. If its own recovery fails, this Error path rolls back and passes the failure to its caller.</small>
     </>:<>
-      <label>Error path action<select value={errorStep.action} onChange={event=>updateErrorStep({action:event.target.value as StepAction})}>
-        {Object.entries(playbooks).map(([id,title])=><option key={id} value={id}
-          disabled={id!==errorStep.action&&errorSteps.some(item=>item.action===id&&
-            errorLanesOverlap(item.error_branch))}>{title}</option>)}
-      </select></label>
       <label>Error action duration (minutes)<input type="number" min={1} max={60} required value={errorStep.duration_minutes||""}
         onChange={event=>updateErrorStep({duration_minutes:Number(event.target.value)})}/></label>
       {retrySettings(errorStep,updateErrorStep)}

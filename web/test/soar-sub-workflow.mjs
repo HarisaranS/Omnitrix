@@ -761,6 +761,69 @@ try {
   assert(!finalCase.handoff_review && !finalCase.disposition_held && finalCase.priority_review);
   console.log("Chrome verified nested Error Switch and Merge backoff, conflict recovery, exhaustion, and rollback during and after retries.");
 
+  const laneCallee = await savePlaybook("Error Switch lane handoff", [action("handoff_review")]);
+  const mergeCallee = await savePlaybook("Error Switch Merge hold", [action("hold_disposition")]);
+  await branchAuthor.goto(view);
+  await button(branchAuthor, "New playbook").click();
+  const nestedForm = branchAuthor.getByRole("form", { name: "New playbook" });
+  await nestedForm.getByLabel("Playbook name").fill("Switch and Merge call saved playbooks " + id);
+  await nestedForm.getByLabel("Defensive action").selectOption("priority_review");
+  await button(nestedForm, "Add Error Switch").click();
+  await button(nestedForm, "Add Error Merge").click();
+  for (const label of ["Condition 1", "Condition 2", "Default"]) {
+    const lane = nestedForm.getByRole("list", { name: "Error " + label + " actions", exact: true });
+    await lane.getByRole("button").click();
+    await nestedForm.getByRole("combobox", { name: "Error path action", exact: true }).selectOption("sub_workflow");
+    await nestedForm.getByRole("combobox", { name: "Reusable playbook", exact: true }).selectOption(laneCallee.id);
+    await lane.getByRole("button", { name: /Sub-workflow/ }).waitFor();
+  }
+  const mergeAction = nestedForm.locator('[data-error-branch="merge"]').getByRole("button");
+  await mergeAction.click();
+  await nestedForm.getByRole("combobox", { name: "Error path action", exact: true }).selectOption("sub_workflow");
+  const mergeCatalog = nestedForm.getByRole("combobox", { name: "Reusable playbook", exact: true });
+  assert(await mergeCatalog.getByRole("option", { name: laneCallee.title, exact: true }).isDisabled());
+  await mergeCatalog.selectOption(mergeCallee.id);
+  const [nestedSaved] = await Promise.all([
+    branchAuthor.waitForResponse(response => response.url().endsWith("/playbooks") && response.request().method() === "POST"),
+    button(nestedForm, "Save playbook").click(),
+  ]);
+  assert.equal(nestedSaved.status(), 201, await nestedSaved.text());
+  const nestedLeaf = await nestedSaved.json();
+  assert.deepEqual(nestedLeaf.steps.slice(1).map(step => [step.error_branch, step.sub_workflow_id]),
+    [["case1", laneCallee.id], ["case2", laneCallee.id], ["default", laneCallee.id], ["merge", mergeCallee.id]]);
+  const nestedCaller = await savePlaybook("Call Switch with saved recovery workflows", [call(nestedLeaf)]);
+  const rootWithMergeRecovery = await savePlaybook("Ancestor handles failed Switch Merge", [call(nestedCaller), action("handoff_review", true)]);
+  const rootWithBranchRecovery = await savePlaybook("Ancestor handles failed Switch branch", [call(nestedCaller), action("hold_disposition", true)]);
+  const nestedPreview = await requestRecoveryInChrome(rootWithMergeRecovery);
+  assert.deepEqual(nestedPreview.steps.slice(1, 5).map(step => [step.error_branch, step.skip_recovery ?? false]),
+    [["case1", true], ["case2", false], ["default", true], ["merge", false]]);
+  for (const [stepIndex, callee] of [[2, laneCallee], [4, mergeCallee]]) {
+    assert.deepEqual(nestedPreview.steps[stepIndex].child_playbook_path.map(item => item.id), [nestedCaller.id, nestedLeaf.id, callee.id]);
+  }
+  const childSuccess = await approveRecovery(rootWithMergeRecovery, undefined, "active", nestedPreview);
+  assert.deepEqual(childSuccess.steps.map(step => step.result), ["conflict", "skipped", "applied", "skipped", "applied", "not_run"]);
+  const successfulChildRollback = await rollBackRun(rootWithMergeRecovery.title, childSuccess.id);
+  assert.deepEqual(successfulChildRollback.steps.map(step => step.result),
+    ["conflict", "skipped", "rolled_back", "skipped", "rolled_back", "not_run"]);
+
+  const blockedMergeCall = await blockAction("hold_disposition");
+  const failedMergeCall = await approveRecovery(rootWithMergeRecovery);
+  assert.deepEqual(failedMergeCall.steps.map(step => step.result), ["conflict", "skipped", "rolled_back", "skipped", "conflict", "applied"]);
+  assert.notEqual(failedMergeCall.steps[2].effect_id, failedMergeCall.steps[5].effect_id);
+  await rollBackRun(rootWithMergeRecovery.title, failedMergeCall.id);
+  const mergeCase = await api(casePath);
+  assert(!mergeCase.handoff_review && mergeCase.disposition_held);
+  await releaseBlocker(blockedMergeCall);
+
+  const blockedLaneCall = await blockAction("handoff_review");
+  const failedLaneCall = await approveRecovery(rootWithBranchRecovery);
+  assert.deepEqual(failedLaneCall.steps.map(step => step.result), ["conflict", "skipped", "conflict", "not_run", "not_run", "applied"]);
+  await rollBackRun(rootWithBranchRecovery.title, failedLaneCall.id);
+  const laneCase = await api(casePath);
+  assert(laneCase.handoff_review && !laneCase.disposition_held);
+  await releaseBlocker(blockedLaneCall);
+  console.log("Chrome verified approved saved Sub-workflows on Error Switch branches and Merge, nested failure propagation, and scoped rollback.");
+
   console.log("Chrome verified independent approval, nested Error action retries with backoff, recovery on retry, exhaustion with failure propagation, and rollback.");
 } finally {
   await browser.close();
