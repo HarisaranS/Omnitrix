@@ -266,8 +266,8 @@ try {
   const afterRootRecovery = await api(casePath);
   assert(!afterRootRecovery.handoff_review && afterRootRecovery.disposition_held && afterRootRecovery.priority_review);
   await rollBackRun(rootHandler.title, rootRun.id);
-  const finalCase = await api(casePath);
-  assert(!finalCase.handoff_review && !finalCase.disposition_held && finalCase.priority_review);
+  const caseAfterRetry = await api(casePath);
+  assert(!caseAfterRetry.handoff_review && !caseAfterRetry.disposition_held && caseAfterRetry.priority_review);
 
   const errorAuthor = await as("analyst");
   await button(errorAuthor, "New playbook").click();
@@ -503,6 +503,7 @@ try {
   const recoveryMiddle = await savePlaybook("Call conditional recovery leaf", [call(recoveryLeaf)]);
   const branchRoot = await savePlaybook("Nested Error If Else", [call(recoveryMiddle)]);
   async function requestRecoveryInChrome(playbook) {
+    const original = await api(casePath);
     await branchAuthor.goto(view);
     await button(branchAuthor, "Manual run").click();
     await branchAuthor.getByLabel("Target case").selectOption(created.id);
@@ -518,7 +519,8 @@ try {
     await button(branchAuthor, "Request approval").click();
     await branchAuthor.getByText(playbook.title + " · Pending approval", { exact: true }).waitFor();
     const beforeApproval = await api(casePath);
-    assert(!beforeApproval.handoff_review && !beforeApproval.disposition_held && beforeApproval.priority_review);
+    assert.deepEqual([beforeApproval.handoff_review, beforeApproval.disposition_held, beforeApproval.priority_review],
+      [original.handoff_review, original.disposition_held, original.priority_review]);
     return dryRun;
   }
   for (const matches of [true, false]) {
@@ -552,7 +554,7 @@ try {
     const { effect, steps, ...plan } = await api(responsePath + "/preview", {
       body: { playbook: actionName, duration_minutes: 5 },
     });
-    await api(responsePath, { body: { ...plan, reason: "Exercise Error Merge conflict isolation" }, status: 201 });
+    await api(responsePath, { body: { ...plan, reason: "Exercise isolated SOAR action conflicts" }, status: 201 });
     await api(responsePath + "/" + plan.id + "/approve", { body: {}, user: "reviewer" });
     return plan.id;
   }
@@ -584,6 +586,11 @@ try {
   ];
   const pauseSeconds = restart ? 12 : 3;
   const lanesWithWaits = new Set(["case1", "default"]);
+  async function configureSwitchRetries() {
+    await switchForm.getByRole("combobox", { name: "Retries", exact: true }).selectOption("2");
+    await switchForm.getByLabel("First retry delay (seconds)", { exact: true }).fill("2");
+    await switchForm.getByRole("region", { name: "Node settings" }).getByText("Retry delays: 2 s → 4 s", { exact: true }).waitFor();
+  }
   for (const [index, [, label, status]] of switchLanes.entries()) {
     if (index < 3) await switchForm.getByRole("group", { name: label, exact: true }).getByLabel("Case status").selectOption(status);
   }
@@ -591,6 +598,7 @@ try {
     await switchForm.getByRole("list", { name: "Error " + label + " actions", exact: true }).getByRole("button").click();
     await switchForm.getByLabel("Error path action").selectOption("handoff_review");
     await switchForm.getByLabel("Error action duration (minutes)").fill(String(index + 5));
+    if (lane === "case2") await configureSwitchRetries();
     if (lanesWithWaits.has(lane)) {
       await button(switchForm, "Add wait before this Error action").click();
       await switchForm.getByLabel("Delay (seconds)", { exact: true }).fill(String(lane === "case1" ? pauseSeconds : 3));
@@ -600,6 +608,7 @@ try {
   await switchForm.getByRole("group", { name: "Error Merge", exact: true }).waitFor();
   await switchForm.locator('[data-error-branch="merge"]').getByRole("button").click();
   await switchForm.getByLabel("Error path action").selectOption("hold_disposition");
+  await configureSwitchRetries();
   await switchForm.getByRole("button", { name: "Error path Error Merge", exact: true }).click();
   await button(switchForm, "Add wait after Error Merge").click();
   await switchForm.getByLabel("Delay (seconds)", { exact: true }).fill(String(pauseSeconds));
@@ -613,6 +622,8 @@ try {
     ["case1", "wait"], ["case1", "handoff_review"], ["case2", "handoff_review"], ["case3", "handoff_review"],
     ["default", "wait"], ["default", "handoff_review"], ["merge", "wait"], ["merge", "hold_disposition"],
   ]);
+  assert.deepEqual(switchLeaf.steps.filter(step => step.retries).map(step => [step.error_branch, step.retries, step.backoff_seconds]),
+    [["case2", 2, 2], ["merge", 2, 2]]);
   const switchMiddle = await savePlaybook("Call nested Error Switch", [call(switchLeaf)]);
   const switchRoot = await savePlaybook("Root invokes nested Error Switch", [call(switchMiddle)]);
   const pausedAt = (getRun, lane) => waitFor(async () => {
@@ -679,6 +690,76 @@ try {
   assert.equal((await api(responsePath)).find(item => item.id === cancelled.id).state, "rolled_back");
   console.log("Chrome verified branch and Merge waits, all Error Switch lanes, and rollback during a wait and after completion.");
   if (restart) console.log("Chrome verified restart recovery inside the Switch and after Merge without replaying completed actions.");
+
+  const beforeRetryCase = await api(casePath);
+  await api(casePath, { method: "PATCH", body: { status: "investigating", note: "Test branch and Merge retries", revision: beforeRetryCase.revision } });
+  const retryBranchIndex = switchLeaf.steps.findIndex(step => step.error_branch === "case2");
+  const retryMergeIndex = switchLeaf.steps.findIndex(step => step.error_branch === "merge" && step.action !== "wait");
+  const releaseBlocker = blocker => api(responsePath + "/" + blocker + "/rollback", { body: {}, user: "reviewer" });
+
+  const recoverBranchBlocker = await blockAction("handoff_review");
+  const recoverMergeBlocker = await blockAction("hold_disposition");
+  const retryPreview = await requestRecoveryInChrome(switchRoot);
+  assert.equal(retryPreview.steps[retryBranchIndex].retries, 2);
+  assert.equal(retryPreview.steps[retryMergeIndex].backoff_seconds, 2);
+  let branchEffect;
+  const recoveredRetries = await approveRecovery(switchRoot, async getRun => {
+    const waitingBranch = await errorRetry(getRun, retryBranchIndex, 1);
+    assert.equal(waitingBranch.steps[retryMergeIndex].result, undefined);
+    await releaseBlocker(recoverBranchBlocker);
+    const waitingMerge = await errorRetry(getRun, retryMergeIndex, 1);
+    branchEffect = waitingMerge.steps[retryBranchIndex].effect_id;
+    assert(branchEffect);
+    assert.equal(waitingMerge.steps[retryBranchIndex].attempts, 2);
+    await releaseBlocker(recoverMergeBlocker);
+  }, "active", retryPreview);
+  assert.equal(recoveredRetries.steps[retryBranchIndex].effect_id, branchEffect);
+  assert.deepEqual([retryBranchIndex, retryMergeIndex].map(index =>
+    [recoveredRetries.steps[index].result, recoveredRetries.steps[index].attempts]), [["applied", 2], ["applied", 2]]);
+  const retryAudit = await api(casePath + "/timeline");
+  assert.equal(retryAudit.items.filter(item => item.detail?.run_id === recoveredRetries.id && item.kind === "response.step_applied").length, 2);
+  const recoveredRollback = await rollBackRun(switchRoot.title, recoveredRetries.id);
+  assert.deepEqual([retryBranchIndex, retryMergeIndex].map(index => recoveredRollback.steps[index].result), ["rolled_back", "rolled_back"]);
+
+  for (const [blockedAction, index] of [["handoff_review", retryBranchIndex], ["hold_disposition", retryMergeIndex]]) {
+    const blocker = await blockAction(blockedAction);
+    const failedRetry = await approveRecovery(switchRoot, async getRun => {
+      const first = await errorRetry(getRun, index, 1);
+      const second = await errorRetry(getRun, index, 2);
+      assert(Date.parse(second.resume_at) - Date.parse(first.resume_at) >= 4_000, "Second backoff should be at least four seconds");
+      if (index === retryMergeIndex) assert.equal(first.steps[retryBranchIndex].effect_id, second.steps[retryBranchIndex].effect_id);
+    }, "failed");
+    assert.equal(failedRetry.steps[index].attempts, 3);
+    assert.equal(failedRetry.steps[index].result, "conflict");
+    if (index === retryBranchIndex) {
+      assert.equal(failedRetry.steps[retryMergeIndex].result, "not_run");
+      assert((await api(casePath)).handoff_review);
+    } else {
+      assert.equal(failedRetry.steps[retryBranchIndex].result, "rolled_back");
+      const failedCase = await api(casePath);
+      assert(!failedCase.handoff_review && failedCase.disposition_held);
+    }
+    await releaseBlocker(blocker);
+  }
+
+  const cancelBlocker = await blockAction("hold_disposition");
+  let retryDeadline;
+  const interruptedRetry = await approveRecovery(switchRoot, async getRun => {
+    await errorRetry(getRun, retryMergeIndex, 1);
+    const pendingRetry = await errorRetry(getRun, retryMergeIndex, 2);
+    retryDeadline = Date.parse(pendingRetry.resume_at);
+    await button(reviewer, "Roll back waiting run").click();
+  }, "rolled_back");
+  assert.equal(interruptedRetry.steps[retryBranchIndex].result, "rolled_back");
+  assert.equal(interruptedRetry.steps[retryMergeIndex].result, "cancelled");
+  await releaseBlocker(cancelBlocker);
+  await setTimeout(Math.max(0, retryDeadline - Date.now()) + 300);
+  const afterRetryCancellation = (await api(responsePath)).find(run => run.id === interruptedRetry.id);
+  assert.equal(afterRetryCancellation.state, "rolled_back");
+  assert.equal(afterRetryCancellation.steps[retryMergeIndex].attempts, 2);
+  const finalCase = await api(casePath);
+  assert(!finalCase.handoff_review && !finalCase.disposition_held && finalCase.priority_review);
+  console.log("Chrome verified nested Error Switch and Merge backoff, conflict recovery, exhaustion, and rollback during and after retries.");
 
   console.log("Chrome verified independent approval, nested Error action retries with backoff, recovery on retry, exhaustion with failure propagation, and rollback.");
 } finally {

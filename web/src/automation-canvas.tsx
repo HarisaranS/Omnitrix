@@ -9,6 +9,7 @@ export type AutomationNode = {
   name: string;
   detail: string;
   outcome?: string;
+  retrySchedule?: string;
   reorderable?: boolean;
   errorAction?: boolean;
   errorBranch?: ErrorBranch;
@@ -106,6 +107,7 @@ export function AutomationCanvas({nodes,branching,active,select,reorder}:{
       <button type="button" className="soar-node" aria-pressed={active===index} onClick={()=>select(index)}>
         <span className="soar-node-icon" aria-hidden="true">{node.icon}</span>
         <span className="soar-node-copy"><small>{node.label}</small><strong>{node.name}</strong>
+          {node.retrySchedule && <small>{node.retrySchedule}</small>}
           {node.outcome && <span>{node.outcome}</span>}</span>
       </button>
       {reorder && node.reorderable && <span className="soar-drag-handle" draggable

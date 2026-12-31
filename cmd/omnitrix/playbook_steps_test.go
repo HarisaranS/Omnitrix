@@ -342,10 +342,10 @@ func TestNestedErrorBranches(t *testing.T) {
 func TestNestedErrorSwitch(t *testing.T) {
 	normal := playbookStep{Action: "priority_review", Minutes: 5}
 	first := playbookStep{Action: "handoff_review", Minutes: 5, Branch: "error", ErrorBranch: "case1", Status: "open", Severity: "medium"}
-	second := playbookStep{Action: "handoff_review", Minutes: 6, Branch: "error", ErrorBranch: "case2", Status: "open"}
+	second := playbookStep{Action: "handoff_review", Minutes: 6, Branch: "error", ErrorBranch: "case2", Status: "open", Retries: 2, Backoff: 7}
 	third := playbookStep{Action: "handoff_review", Minutes: 7, Branch: "error", ErrorBranch: "case3", Status: "confirmed"}
 	fallback := playbookStep{Action: "handoff_review", Minutes: 8, Branch: "error", ErrorBranch: "default"}
-	merge := playbookStep{Action: "hold_disposition", Minutes: 5, Branch: "error", ErrorBranch: "merge"}
+	merge := playbookStep{Action: "hold_disposition", Minutes: 5, Branch: "error", ErrorBranch: "merge", Retries: 3, Backoff: 11}
 	firstWait := playbookStep{Action: "wait", Delay: 5, Branch: "error", ErrorBranch: "case1", Status: first.Status, Severity: first.Severity}
 	mergeWait := playbookStep{Action: "wait", Delay: 5, Branch: "error", ErrorBranch: "merge"}
 	for _, invalid := range [][]playbookStep{
@@ -365,6 +365,13 @@ func TestNestedErrorSwitch(t *testing.T) {
 	if _, ok := validatedSteps([]playbookStep{normal, first, second, fallback, merge}); !ok {
 		t.Fatal("Error Switch with two conditions and Default must be valid")
 	}
+	invalidSecond, invalidMerge := second, merge
+	invalidSecond.Backoff, invalidMerge.Retries = 0, 4
+	for _, invalid := range [][]playbookStep{{normal, first, invalidSecond, fallback, merge}, {normal, first, second, fallback, invalidMerge}} {
+		if _, ok := validatedSteps(invalid); ok {
+			t.Fatalf("accepted invalid Error Switch retry settings: %+v", invalid)
+		}
+	}
 	first.Status, first.Severity = "", ""
 	root := []playbookStep{{Action: "sub_workflow", SubWorkflowID: "10000000-0000-4000-8000-000000000001"}}
 	if err := resolveSubWorkflows(root, func(string) (authoredPlaybook, error) {
@@ -383,6 +390,20 @@ func TestNestedErrorSwitch(t *testing.T) {
 			wantSkipped := step.ErrorBranch != test.expected && step.ErrorBranch != "merge"
 			if step.SkipRecovery != wantSkipped || !step.errorHandler() || step.Matches {
 				t.Fatalf("invalid Error Switch selection for %+v: %+v", test, step)
+			}
+			switch {
+			case step.ErrorBranch == "case2":
+				if step.Retries != 2 || step.Backoff != 7 {
+					t.Fatalf("lost recovery lane retry policy: %+v", step)
+				}
+			case step.ErrorBranch == "merge" && step.Action != "wait":
+				if step.Retries != 3 || step.Backoff != 11 {
+					t.Fatalf("lost the Merge follow-up retry policy: %+v", step)
+				}
+			default:
+				if step.Retries != 0 || step.Backoff != 0 {
+					t.Fatalf("retry policy leaked onto a different action: %+v", step)
+				}
 			}
 		}
 	}

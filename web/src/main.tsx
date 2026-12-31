@@ -7834,6 +7834,12 @@ function conditionDescription(condition:PlaybookCondition) {
     "Choose a case status or alert severity.";
 }
 
+function playbookRetrySchedule(step:PlaybookStep) {
+  const {retries,backoff_seconds:initial}=step;
+  if(!retries||retries>3||!initial||initial<1||initial>300)return undefined;
+  return "Retry delays: "+Array.from({length:retries},(_,index)=>initial*2**index+" s").join(" → ");
+}
+
 function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
   steps:(PlaybookStep|StepPreview)[]; severity?:string; run?:ResponseRun;
   waitSeconds?:number;
@@ -7875,13 +7881,15 @@ function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
         "Not run" : onError ? ((step as StepPreview).skip_recovery?"Condition excluded":"Runs on failure") : matches===undefined ? undefined : matches ? (step.branch==="merge"?"After selected path":step.branch?"Selected path":"Condition matched") : "Skipped";
       const order=step.branch ? steps.slice(0,index+1).filter(item=>item.branch===step.branch).length : index+1;
       const duration=step.action==="wait"?step.delay_seconds+" s":step.duration_minutes+" min";
-      const retryDetails=step.retries ? " · Up to "+step.retries+" retries, starting at "+step.backoff_seconds+" s" : "";
-      const attempts="attempts" in step && step.attempts ? " · Attempts: "+step.attempts : "";
+      const retrySchedule=playbookRetrySchedule(step);
+      const retryDetails=retrySchedule ? " · "+retrySchedule : "";
+      const attempts="attempts" in step && step.attempts && step.retries ?
+        " · Attempt "+step.attempts+" of "+(step.retries+1) : "";
       const sub=step.action==="sub_workflow";
       const childTitle=subWorkflowPath(step as StepPreview);
       const node:AutomationNode={kind:sub?"sub-workflow":step.action==="wait"?"wait":"action",errorAction:onError,errorBranch:step.error_branch,reorderable:!onError || !!editor&&step.branch==="error",
         icon:sub?"⇥":onError?"!":step.action==="wait"?"◷":"→",label:sub&&onError?"On failure · Sub-workflow":sub?"Sub-workflow":onError?"On failure · "+failureOrder:step.branch?branchLabel(step.branch)+" · "+order:"Step "+order,
-        name:playbookStepLabel(step),outcome,branch:step.branch,
+        name:playbookStepLabel(step),outcome,branch:step.branch,retrySchedule,
         detail:step.branch ? (step.branch==="error"?"Runs after an action exhausts its retries and earlier effects are rolled back":step.branch==="merge"?"Runs after the selected path succeeds":step.branch==="default"?"Runs when no condition matches":step.branch==="else"?"Runs when the condition does not match":"Runs when this condition is the first match")+" · "+duration+retryDetails+attempts :
           [step.case_status ? statusLabels[step.case_status] : "Any case status",
           step.severity ? step.severity+" severity" : "Any severity",duration].join(" · ")+retryDetails+attempts};
@@ -7894,6 +7902,7 @@ function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
       if(onError && step.action==="wait") {
         node.detail="Pause the Error path for "+duration+(childTitle?" in "+childTitle:"")+". Resume with the following action.";
       }
+      if(result==="retrying" && run?.state==="waiting" && run.resume_at) node.detail+=" · Retry after "+formatDate(run.resume_at);
       if(step.error_branch) node.label="Error "+branchLabel(step.error_branch)+(childTitle?" · "+childTitle:"");
       if(index===recoveryHead) return [{kind:"error-condition",icon:"?",label:"Error path",name:recoverySwitch?"Error Switch":"Error If / Else",
         errorAction:true,branch:"error",detail:recoverySwitch?recoveryConditions.map(item=>item.error_branch==="default"?
@@ -8142,8 +8151,12 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
       const count=Number(event.target.value);
       update({retries:count||undefined,backoff_seconds:count?target.backoff_seconds||5:undefined});
     }}>{[0,1,2,3].map(count=><option key={count} value={count}>{count===0?"None":count}</option>)}</select></label>
-    {!!target.retries&&<label>First retry delay (seconds)<input type="number" min={1} max={300} required value={target.backoff_seconds||""}
-      onChange={event=>update({backoff_seconds:Number(event.target.value)})}/><small>Later retry delays double.</small></label>}
+    {!!target.retries&&<>
+      <label>First retry delay (seconds)<input type="number" min={1} max={300} required value={target.backoff_seconds||""}
+        onChange={event=>update({backoff_seconds:Number(event.target.value)})}/></label>
+      <small aria-live="polite">{playbookRetrySchedule(target)??"Enter a delay from 1 to 300 seconds."}</small>
+      {target.branch==="error"&&<small>Only this action retries. If its retries run out, this recovery path rolls back before the caller handles the failure.</small>}
+    </>}
   </>;
 
   const moveControls=pathSteps.length>1 && <div className="soar-actions" aria-label="Step order" role="group">
