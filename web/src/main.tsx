@@ -7544,7 +7544,7 @@ const playbooks = {
 };
 type StepAction = keyof typeof playbooks;
 type PlaybookStep = { action: StepAction | "wait" | "sub_workflow"; sub_workflow_id?:string; sub_workflow?:{title:string;steps?:PlaybookStep[]}; duration_minutes: number; delay_seconds?:number; retries?:number;
-  backoff_seconds?:number; case_status?: CaseStatus; severity?: string; branch?: AutomationBranch; error_branch?: "if" | "else" };
+  backoff_seconds?:number; case_status?: CaseStatus; severity?: string; branch?: AutomationBranch; error_branch?: "if" | "else" | "merge" };
 type PlaybookCondition = Pick<PlaybookStep,"case_status"|"severity">;
 type StepPreview = PlaybookStep & { matches: boolean; attempts?:number; on_error?:boolean; skip_recovery?:boolean; call_path?:number[]; error_calls?:number[]; child_playbook_id?:string; child_playbook_title?:string; child_playbook_path?:{id:string;title:string}[]; result?: "applied" | "rolled_back" | "conflict" | "skipped" | "not_run" | "waiting" | "waited" | "cancelled" | "retrying" };
 type ResponsePreview = ResponsePlan & { effect: string; steps?: StepPreview[] };
@@ -7894,6 +7894,10 @@ function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
       if(step.error_branch) node.label="Error "+branchLabel(step.error_branch)+(childTitle?" · "+childTitle:"");
       if(index===recoveryHead) return [{kind:"error-condition",icon:"?",label:"Error path",name:"Error If / Else",
         errorAction:true,branch:"error",detail:conditionDescription(step)},node];
+      if(recoveryHead>=0 && step.error_branch==="merge" && steps[index-1]?.error_branch!=="merge") {
+        return [{kind:"error-merge",icon:"⇣",label:"Error path",name:"Error Merge",errorAction:true,branch:"error",
+          detail:"Both Error branches rejoin here. Shared actions run once after the selected branch succeeds."},node];
+      }
       return step.branch==="merge" && order===1 ? [{kind:"merge",icon:"⇣",label:"Join",name:"Merge",
         detail:"Continue into shared follow-ups after the selected path succeeds."},node] : [node];
     }),
@@ -7904,7 +7908,7 @@ function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
     <div className={editor ? "soar-edit-grid" : undefined}>
       <AutomationCanvas nodes={nodes} branching={!!condition} active={selectedIndex} select={editor?.select ?? setActive} reorder={editor?.reorder}/>
       <div className="soar-node-inspector" role="region" aria-label="Node settings">
-        {editor && (selected.kind==="action" || selected.kind==="sub-workflow" || selected.kind==="condition" || selected.kind==="error-condition" || selected.kind==="merge" || selected.kind==="wait") ? editor.inspector :
+        {editor && (selected.kind==="action" || selected.kind==="sub-workflow" || selected.kind==="condition" || selected.kind==="error-condition" || selected.kind==="merge" || selected.kind==="error-merge" || selected.kind==="wait") ? editor.inspector :
           <div aria-live="polite"><strong>{selected.name}</strong><p>{selected.detail}</p></div>}
       </div>
     </div>
@@ -7941,6 +7945,8 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
     {...step,...conditions[step.branch]}:step):steps;
   const firstErrorIf=errorSteps.findIndex(step=>step.error_branch==="if");
   const errorHead=firstErrorIf<0?-1:steps.length+firstErrorIf;
+  const firstErrorMerge=errorSteps.findIndex(step=>step.error_branch==="merge");
+  const errorMergeHead=firstErrorMerge<0?-1:steps.length+firstErrorMerge;
   const workflowSteps=[...mainSteps,...errorSteps.map((step,index)=>index===firstErrorIf?{...step,...errorCondition}:step)];
   const hasStepRoom=workflowSteps.length<16;
   const setSteps=branching?setBranches:setSequence;
@@ -7954,15 +7960,20 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
   const firstShared=steps.findIndex(step=>step.branch==="merge");
   const mergeNode=firstShared<0?-1:firstShared+firstAction;
   const recoveryNode=errorHead<0?-1:errorHead+firstAction+Number(firstShared>=0);
-  const nodeIndex=(stepIndex:number)=>stepIndex+firstAction+Number(firstShared>=0&&stepIndex>=firstShared)+Number(errorHead>=0&&stepIndex>=errorHead);
-  const stepIndex=(node:number)=>node-firstAction-Number(mergeNode>=0&&node>mergeNode)-Number(recoveryNode>=0&&node>recoveryNode);
-  const index=active===mergeNode||active===recoveryNode?-1:stepIndex(active);
+  const errorMergeNode=errorMergeHead<0?-1:errorMergeHead+firstAction+Number(firstShared>=0)+1;
+  const nodeIndex=(stepIndex:number)=>stepIndex+firstAction+Number(firstShared>=0&&stepIndex>=firstShared)+
+    Number(errorHead>=0&&stepIndex>=errorHead)+Number(errorMergeHead>=0&&stepIndex>=errorMergeHead);
+  const markers=[mergeNode,recoveryNode,errorMergeNode];
+  const stepIndex=(node:number)=>node-firstAction-markers.filter(marker=>marker>=0&&node>marker).length;
+  const index=markers.includes(active)?-1:stepIndex(active);
   const step=workflowSteps[index];
   const errorStep=step?.branch==="error"?step:undefined;
   const errorIndex=index-steps.length;
-  const errorLane=errorStep?.error_branch;
+  const errorLane=active===errorMergeNode?"merge":errorStep?.error_branch;
+  const errorLanesOverlap=(lane:PlaybookStep["error_branch"])=>!errorLane||!lane||errorLane==="merge"||lane==="merge"||lane===errorLane;
   const nextErrorAction=(["handoff_review","hold_disposition","priority_review"] as const)
-    .find(action=>!errorSteps.some(step=>step.action===action && (!errorLane||!step.error_branch||step.error_branch===errorLane)));
+    .find(action=>!errorSteps.some(step=>step.action===action && errorLanesOverlap(step.error_branch)));
+  const mergeAction=(Object.keys(playbooks) as StepAction[]).find(action=>!errorSteps.some(step=>step.action===action));
   const pathSteps=errorStep?errorSteps.filter(item=>item.error_branch===errorLane):step?.branch ? mainSteps.filter(item=>item.branch===step.branch) : mainSteps;
   const pathIndex=step ? pathSteps.indexOf(errorStep?errorSteps[errorIndex]!:step) : -1;
   const laterErrorAction=errorSteps.slice(errorIndex+1).some(item=>item.error_branch===errorLane&&item.action!=="wait");
@@ -8001,14 +8012,16 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
     setError("");
   }
 
-  function addErrorStep(action: PlaybookStep["action"]) {
-    const insert=errorSteps.findIndex(item=>item.error_branch!==errorLane &&
-      (errorLane===undefined || errorLane==="if"&&item.error_branch==="else"));
+  function addErrorStep(action: PlaybookStep["action"], lane=errorLane) {
+    const laneOrder=[undefined,"if","else","merge"];
+    const insert=errorSteps.findIndex(item=>laneOrder.indexOf(item.error_branch)>laneOrder.indexOf(lane));
     const at=insert<0?errorSteps.length:insert;
     const next=errorSteps.slice();
-    next.splice(at,0,{action,branch:"error",error_branch:errorLane,duration_minutes:action==="sub_workflow"?0:15});
+    next.splice(at,0,{action,branch:"error",error_branch:lane,duration_minutes:action==="sub_workflow"?0:15});
     setErrorSteps(next);
-    setActive(nodeIndex(steps.length+at)-Number(errorLane===undefined&&at===firstErrorIf));
+    const beforeMarker=Number(lane===undefined&&at===firstErrorIf)+Number(lane!=="merge"&&at===firstErrorMerge);
+    setActive(nodeIndex(steps.length+at)-beforeMarker);
+    setError("");
   }
 
   function addInlineWait(at:number,branch?:AutomationBranch) {
@@ -8134,6 +8147,12 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
     <button type="button" onClick={()=>{
       setErrorSteps(errorSteps.filter(item=>!item.error_branch));setActive(conditionNode);setError("");
     }}>Remove Error If / Else</button>
+  </fieldset> : active===errorMergeNode ? <fieldset className="soar-node-fields" disabled={busy}>
+    <legend>Error Merge</legend>
+    <small>Shared follow-ups run once after the selected Error branch succeeds, under the same approval.</small>
+    <button type="button" onClick={()=>{
+      setErrorSteps(errorSteps.filter(item=>item.error_branch!=="merge"));setActive(recoveryNode);setError("");
+    }}>Remove Error Merge</button>
   </fieldset> : active===mergeNode ? <div>
     <strong>Merge</strong><p>Shared follow-ups run once after the selected branch succeeds.</p>
     <button type="button" disabled={busy||!canAddInlineWait} onClick={()=>addInlineWait(firstShared,"merge")}>Add wait after Merge</button>
@@ -8156,14 +8175,14 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
         <option value="">Choose a playbook</option>
         {reusable.map(item=><option key={item.id} value={item.id}
           disabled={item.id!==errorStep.sub_workflow_id&&errorSteps.some(other=>other.sub_workflow_id===item.id&&
-            (!errorLane||!other.error_branch||other.error_branch===errorLane))}>{item.title}</option>)}
+            errorLanesOverlap(other.error_branch))}>{item.title}</option>)}
       </select></label>
       <small>The called playbook uses the parent approval. If its own recovery fails, this Error path rolls back and passes the failure to its caller.</small>
     </>:<>
       <label>Error path action<select value={errorStep.action} onChange={event=>updateErrorStep({action:event.target.value as StepAction})}>
         {Object.entries(playbooks).map(([id,title])=><option key={id} value={id}
           disabled={id!==errorStep.action&&errorSteps.some(item=>item.action===id&&
-            (!errorLane||!item.error_branch||item.error_branch===errorLane))}>{title}</option>)}
+            errorLanesOverlap(item.error_branch))}>{title}</option>)}
       </select></label>
       <label>Error action duration (minutes)<input type="number" min={1} max={60} required value={errorStep.duration_minutes||""}
         onChange={event=>updateErrorStep({duration_minutes:Number(event.target.value)})}/></label>
@@ -8240,7 +8259,7 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
           setActive(last+1+firstAction+Number(step.branch==="merge"));
         }}>Add sub-workflow</button>}
         <button type="button" disabled={busy||!hasStepRoom||!nextErrorAction}
-          onClick={()=>{if(nextErrorAction)addErrorStep(nextErrorAction);}}>{errorLane?"Add Error "+branchLabel(errorLane)+" action":errorSteps.length?"Add error action":"Add error path"}</button>
+          onClick={()=>{if(nextErrorAction)addErrorStep(nextErrorAction);}}>{errorLane==="merge"?"Add Error follow-up action":errorLane?"Add Error "+branchLabel(errorLane)+" action":errorSteps.length?"Add error action":"Add error path"}</button>
         {!!reusable.length&&<button type="button" disabled={busy||!hasStepRoom}
           onClick={()=>addErrorStep("sub_workflow")}>Add Error sub-workflow</button>}
         {errorHead<0&&<button type="button" disabled={busy||workflowSteps.length>14||!nextErrorAction} onClick={()=>{
@@ -8251,6 +8270,10 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
             {branch:"error",error_branch:"else",action:alternate,duration_minutes:15}]);
           setActive(nodeIndex(workflowSteps.length));setError("");
         }}>Add Error If / Else</button>}
+        {errorHead>=0&&errorMergeHead<0&&<button type="button" disabled={busy||!hasStepRoom||(!mergeAction&&!reusable.length)} onClick={()=>{
+          addErrorStep(mergeAction??"sub_workflow","merge");
+          setActive(nodeIndex(workflowSteps.length));
+        }}>Add Error Merge</button>}
         {branching && paths.map(branch=><button key={branch} type="button"
           disabled={busy||!hasStepRoom||actionCount(branches.filter(step=>step.branch===branch))>=2}
           onClick={()=>addBranchAction(branch)}>Add {branch==="if"?"If":branchLabel(branch)} action</button>)}

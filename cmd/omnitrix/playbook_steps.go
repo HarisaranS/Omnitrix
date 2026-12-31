@@ -173,6 +173,7 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 	expanded := len(steps)
 	errorPath := false
 	errorBranch := ""
+	recoveryOrder := map[string]string{"": "if", "if": "else", "else": "merge"}
 	for index, step := range steps {
 		if (step.Retries == 0 && step.Backoff != 0) ||
 			(step.Retries != 0 && (step.Action == "wait" || step.Retries < 1 || step.Retries > 3 || step.Backoff < 1 || step.Backoff > 300)) {
@@ -186,8 +187,8 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 		}
 		if step.Branch == "error" {
 			first := step.ErrorBranch != errorBranch
-			if first && !((errorBranch == "" && step.ErrorBranch == "if") ||
-				(errorBranch == "if" && step.ErrorBranch == "else")) {
+			next, canAdvance := recoveryOrder[errorBranch]
+			if first && (!canAdvance || step.ErrorBranch != next) {
 				return 0, false
 			}
 			errorBranch = step.ErrorBranch
@@ -220,6 +221,9 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 			}
 			key := [2]string{"error/" + errorBranch, name}
 			if actions[key] || actions[[2]string{"error/", name}] || duration < 1 || duration > 60 || expanded > maxExpandedPlaybookSteps {
+				return 0, false
+			}
+			if errorBranch == "merge" && (actions[[2]string{"error/if", name}] || actions[[2]string{"error/else", name}]) {
 				return 0, false
 			}
 			actions[key] = true

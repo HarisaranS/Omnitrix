@@ -111,6 +111,8 @@ html:root[data-theme] .soc-content button.soar-node[aria-pressed=true] {border-c
   margin-block:calc(-1 * var(--flow-gap)) calc(-1 * var(--flow-gap)/2);background:var(--line-strong);
 }
 .soar-canvas[data-branching] > li[data-kind=merge]::before,.soar-canvas[data-branching] > li[data-kind=merge]::after {display:none}
+.soar-flow .soar-canvas:has(>.soar-error-lanes) {grid-auto-rows:auto}
+.soar-canvas > li[data-kind=error-merge] {width:min(100%,330px);justify-self:center}
 .soar-branch-lanes[data-merge] {background:
   linear-gradient(var(--line-strong),var(--line-strong)) center bottom / var(--fork-span,calc(50% + 6px)) 1px no-repeat}
 .soar-branch-lanes[data-lanes="3"] {--fork-span:calc(66.667% + 4px)}

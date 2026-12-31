@@ -293,10 +293,15 @@ func TestNestedErrorBranches(t *testing.T) {
 	normal := playbookStep{Action: "priority_review", Minutes: 5}
 	match := playbookStep{Action: "hold_disposition", Minutes: 5, Branch: "error", ErrorBranch: "if", Status: "open"}
 	fallback := playbookStep{Action: "handoff_review", Minutes: 5, Branch: "error", ErrorBranch: "else"}
+	shared := playbookStep{Action: "priority_review", Minutes: 5, Branch: "error", ErrorBranch: "merge"}
 	for _, invalid := range [][]playbookStep{
 		{normal, match},
 		{normal, fallback},
 		{normal, match, fallback, match},
+		{normal, shared},
+		{normal, match, shared},
+		{normal, match, fallback, shared, fallback},
+		{normal, match, fallback, {Action: "hold_disposition", Minutes: 5, Branch: "error", ErrorBranch: "merge"}},
 		{normal, match, {Action: "wait", Delay: 5, Branch: "error", ErrorBranch: "if"}, fallback},
 		{normal, match, {Action: "handoff_review", Minutes: 5, Branch: "error", ErrorBranch: "else", Status: "benign"}},
 	} {
@@ -311,7 +316,7 @@ func TestNestedErrorBranches(t *testing.T) {
 	root := []playbookStep{{Action: "sub_workflow", SubWorkflowID: middleID}}
 	definitions := map[string][]playbookStep{
 		middleID:   {{Action: "sub_workflow", SubWorkflowID: leafID}},
-		leafID:     {normal, recoveryCall, fallback},
+		leafID:     {normal, recoveryCall, fallback, shared},
 		recoveryID: {{Action: "hold_disposition", Minutes: 5}, {Action: "handoff_review", Minutes: 5, Branch: "error"}},
 	}
 	if err := resolveSubWorkflows(root, func(id string) (authoredPlaybook, error) {
@@ -322,12 +327,13 @@ func TestNestedErrorBranches(t *testing.T) {
 	for _, status := range []string{"open", "investigating"} {
 		preview := evaluateSteps(root, status, "high")
 		skipsIf := status != "open"
-		if len(preview) != 4 || versionForSteps(preview) != recoveryBranchResponseVersion ||
+		if len(preview) != 5 || versionForSteps(preview) != recoveryBranchResponseVersion ||
 			!preview[0].Matches || preview[1].SkipRecovery != skipsIf || preview[2].SkipRecovery != skipsIf ||
-			preview[3].SkipRecovery == skipsIf || preview[1].ErrorMatch == skipsIf {
+			preview[3].SkipRecovery == skipsIf || preview[1].ErrorMatch == skipsIf ||
+			preview[4].SkipRecovery || !preview[4].errorHandler() || preview[4].ErrorBranch != "merge" {
 			t.Fatalf("invalid approved snapshot for %s: %+v", status, preview)
 		}
-		if preview[1].Matches || preview[2].Matches || preview[3].Matches {
+		if hasMatchingPlaybookAction(preview[1:]) {
 			t.Fatal("Error actions cannot run on the normal path")
 		}
 	}

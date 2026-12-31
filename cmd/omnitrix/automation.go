@@ -109,7 +109,9 @@ func evaluateSteps(steps []playbookStep, status, severity string) []playbookStep
 				recoveryBranch = "if"
 			}
 		}
-		skipRecovery := isError && step.ErrorBranch != "" && step.ErrorBranch != recoveryBranch
+		// Merge actions stay in the recovery lane after both branch definitions.
+		// The worker reaches them only when the selected branch succeeds.
+		skipRecovery := isError && step.ErrorBranch != "" && step.ErrorBranch != "merge" && step.ErrorBranch != recoveryBranch
 		if isError {
 			matches = false
 		} else if step.Branch != "" {

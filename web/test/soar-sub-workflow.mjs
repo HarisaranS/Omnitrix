@@ -486,6 +486,11 @@ try {
   await ifLane.getByRole("button").click();
   await branchForm.getByLabel("Error path action").selectOption("handoff_review");
   await elseLane.getByRole("button").click();
+  await branchForm.getByLabel("Error path action").selectOption("handoff_review");
+  await branchForm.getByLabel("Error action duration (minutes)").fill("10");
+  await button(branchForm, "Add Error Merge").click();
+  await branchForm.getByRole("group", { name: "Error Merge", exact: true }).waitFor();
+  await branchForm.locator('[data-error-branch="merge"]').getByRole("button").click();
   await branchForm.getByLabel("Error path action").selectOption("hold_disposition");
   const [branchSaved] = await Promise.all([
     branchAuthor.waitForResponse(response => response.url().endsWith("/playbooks") && response.request().method() === "POST"),
@@ -494,7 +499,7 @@ try {
   assert.equal(branchSaved.status(), 201, await branchSaved.text());
   const recoveryLeaf = await branchSaved.json();
   assert.deepEqual(recoveryLeaf.steps.slice(1).map(step => [step.error_branch, step.case_status]),
-    [["if", "open"], ["else", undefined]]);
+    [["if", "open"], ["else", undefined], ["merge", undefined]]);
   const recoveryMiddle = await savePlaybook("Call conditional recovery leaf", [call(recoveryLeaf)]);
   const branchRoot = await savePlaybook("Nested Error If Else", [call(recoveryMiddle)]);
   for (const matches of [true, false]) {
@@ -512,7 +517,8 @@ try {
     ]);
     assert.equal(previewResponse.status(), 200);
     const dryRun = await previewResponse.json();
-    assert.deepEqual(dryRun.steps.slice(1).map(step => [step.error_branch, !!step.skip_recovery]), [["if", !matches], ["else", matches]]);
+    assert.deepEqual(dryRun.steps.slice(1).map(step => [step.error_branch, !!step.skip_recovery]),
+      [["if", !matches], ["else", matches], ["merge", false]]);
     await branchAuthor.locator(".response-preview .soar-node").getByText("Condition excluded", { exact: true }).waitFor();
     await branchAuthor.getByLabel("Response reason").fill("Verify both nested Error branch outcomes");
     await button(branchAuthor, "Request approval").click();
@@ -520,12 +526,14 @@ try {
     const beforeApproval = await api(casePath);
     assert(!beforeApproval.handoff_review && !beforeApproval.disposition_held && beforeApproval.priority_review);
     const branchRun = await approveRecovery(branchRoot, undefined, "active", dryRun);
-    assert.deepEqual(branchRun.steps.map(step => step.result), ["conflict", matches ? "applied" : "skipped", matches ? "skipped" : "applied"]);
+    assert.deepEqual(branchRun.steps.map(step => step.result),
+      ["conflict", matches ? "applied" : "skipped", matches ? "skipped" : "applied", "applied"]);
+    assert.equal(branchRun.steps[matches ? 1 : 2].duration_minutes, matches ? 15 : 10);
     const caseState = await api(casePath);
-    assert.equal(!!caseState.handoff_review, matches);
-    assert.equal(!!caseState.disposition_held, !matches);
+    assert(caseState.handoff_review && caseState.disposition_held);
     const rolledBack = await rollBackRun(branchRoot.title, branchRun.id);
-    assert.deepEqual(rolledBack.steps.map(step => step.result), ["conflict", matches ? "rolled_back" : "skipped", matches ? "skipped" : "rolled_back"]);
+    assert.deepEqual(rolledBack.steps.map(step => step.result),
+      ["conflict", matches ? "rolled_back" : "skipped", matches ? "skipped" : "rolled_back", "rolled_back"]);
     const restored = await api(casePath);
     assert(!restored.handoff_review && !restored.disposition_held && restored.priority_review);
     const timeline = await api(casePath + "/timeline");
@@ -533,8 +541,29 @@ try {
     for (const kind of ["response.step_applied", "response.step_skipped", "response.error_path_executed", "response.rolled_back"]) {
       assert(runAudit.some(item => item.kind === kind), "Missing run audit entry: " + kind);
     }
+    assert.equal(runAudit.filter(item => item.kind === "response.step_applied").length, 2);
   }
-  console.log("Chrome verified both nested Error If / Else paths, independent approval, skipped actions, and rollback.");
+
+  async function blockAction(actionName) {
+    const { effect, steps, ...plan } = await api(responsePath + "/preview", {
+      body: { playbook: actionName, duration_minutes: 5 },
+    });
+    await api(responsePath, { body: { ...plan, reason: "Exercise Error Merge conflict isolation" }, status: 201 });
+    await api(responsePath + "/" + plan.id + "/approve", { body: {}, user: "reviewer" });
+    return plan.id;
+  }
+  const branchBlocker = await blockAction("handoff_review");
+  const branchFailure = await approveRecovery(branchRoot, undefined, "failed");
+  assert.deepEqual(branchFailure.steps.map(step => step.result), ["conflict", "skipped", "conflict", "not_run"]);
+  assert(!(await api(casePath)).disposition_held);
+  await api(responsePath + "/" + branchBlocker + "/rollback", { body: {}, user: "reviewer" });
+  const mergeBlocker = await blockAction("hold_disposition");
+  const mergeFailure = await approveRecovery(branchRoot, undefined, "failed");
+  assert.deepEqual(mergeFailure.steps.map(step => step.result), ["conflict", "skipped", "rolled_back", "conflict"]);
+  assert(!(await api(casePath)).handoff_review);
+  assert((await api(casePath)).disposition_held);
+  await api(responsePath + "/" + mergeBlocker + "/rollback", { body: {}, user: "reviewer" });
+  console.log("Chrome verified both nested Error paths through Merge, independent approval, single execution of the follow-up, and rollback on branch or follow-up conflicts.");
 
   console.log("Chrome verified independent approval, nested Error action retries with backoff, recovery on retry, exhaustion with failure propagation, and rollback.");
 } finally {
