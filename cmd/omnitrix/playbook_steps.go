@@ -32,6 +32,7 @@ type playbookStep struct {
 	Status        string         `json:"case_status,omitempty"`
 	Severity      string         `json:"severity,omitempty"`
 	Branch        string         `json:"branch,omitempty"`
+	ErrorBranch   string         `json:"error_branch,omitempty"`
 }
 
 type playbookReference struct {
@@ -45,6 +46,7 @@ type playbookStepPreview struct {
 	OnError        bool                `json:"on_error,omitempty"`
 	ErrorCalls     []int               `json:"error_calls,omitempty"`
 	ErrorMatch     bool                `json:"error_match,omitempty"`
+	SkipRecovery   bool                `json:"skip_recovery,omitempty"`
 	RecoveryDepths []int               `json:"recovery_depths,omitempty"`
 	Attempts       int                 `json:"attempts,omitempty"`
 	ChildID        string              `json:"child_playbook_id,omitempty"`
@@ -53,6 +55,13 @@ type playbookStepPreview struct {
 	playbookStep
 	Matches bool   `json:"matches"`
 	Result  string `json:"result,omitempty"`
+}
+
+func versionForSteps(steps []playbookStepPreview) int {
+	if slices.ContainsFunc(steps, func(step playbookStepPreview) bool { return step.ErrorBranch != "" }) {
+		return recoveryBranchResponseVersion
+	}
+	return responseVersion
 }
 
 // Resolve by tenant-scoped ID, independently of any previously stored snapshot.
@@ -163,6 +172,7 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 	previousPath := 0
 	expanded := len(steps)
 	errorPath := false
+	errorBranch := ""
 	for index, step := range steps {
 		if (step.Retries == 0 && step.Backoff != 0) ||
 			(step.Retries != 0 && (step.Action == "wait" || step.Retries < 1 || step.Retries > 3 || step.Backoff < 1 || step.Backoff > 300)) {
@@ -175,13 +185,23 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 			}
 		}
 		if step.Branch == "error" {
+			first := step.ErrorBranch != errorBranch
+			if first && !((errorBranch == "" && step.ErrorBranch == "if") ||
+				(errorBranch == "if" && step.ErrorBranch == "else")) {
+				return 0, false
+			}
+			errorBranch = step.ErrorBranch
+			hasFilter := step.Status != "" || step.Severity != ""
+			if hasFilter != (first && errorBranch == "if") || !validPlaybookCondition(step) {
+				return 0, false
+			}
 			if step.Action == "wait" {
-				if !errorPath || index == len(steps)-1 || step.Status != "" || step.Severity != "" {
+				if !errorPath || first || index == len(steps)-1 || steps[index+1].ErrorBranch != errorBranch {
 					return 0, false
 				}
 				continue
 			}
-			if index == 0 || step.Status != "" || step.Severity != "" || step.Delay != 0 {
+			if index == 0 || step.Delay != 0 {
 				return 0, false
 			}
 			duration, name := step.Minutes, step.Action
@@ -198,8 +218,8 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 			} else if responseEffect(step.Action) == "" {
 				return 0, false
 			}
-			key := [2]string{step.Branch, name}
-			if actions[key] || duration < 1 || duration > 60 || expanded > maxExpandedPlaybookSteps {
+			key := [2]string{"error/" + errorBranch, name}
+			if actions[key] || actions[[2]string{"error/", name}] || duration < 1 || duration > 60 || expanded > maxExpandedPlaybookSteps {
 				return 0, false
 			}
 			actions[key] = true
@@ -207,7 +227,7 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 			longest = max(longest, duration)
 			continue
 		}
-		if errorPath {
+		if errorPath || step.ErrorBranch != "" {
 			return 0, false
 		}
 		if branching {
@@ -223,8 +243,7 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 		} else if step.Branch != "" {
 			return 0, false
 		}
-		if !slices.Contains([]string{"", "open", "investigating", "confirmed", "benign"}, step.Status) ||
-			!slices.Contains([]string{"", "low", "medium", "high", "critical"}, step.Severity) {
+		if !validPlaybookCondition(step) {
 			return 0, false
 		}
 		if step.Action == "wait" {
@@ -265,7 +284,12 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 			return 0, false
 		}
 	}
-	return longest, longest > 0 && (!branching || (branchCounts[fallback] > 0 && (!switching || branchCounts["case2"] > 0)))
+	return longest, longest > 0 && errorBranch != "if" && (!branching || (branchCounts[fallback] > 0 && (!switching || branchCounts["case2"] > 0)))
+}
+
+func validPlaybookCondition(step playbookStep) bool {
+	return slices.Contains([]string{"", "open", "investigating", "confirmed", "benign"}, step.Status) &&
+		slices.Contains([]string{"", "low", "medium", "high", "critical"}, step.Severity)
 }
 
 const responseWorkerActor = "system:response-worker"
@@ -331,7 +355,7 @@ func (s server) executeQueuedResponse(ctx context.Context, tenant string) (bool,
 		switch {
 		case timedOut:
 			failure = "queue_timeout"
-		case run.Revision != revision || run.Version != responseVersion:
+		case run.Revision != revision || !supportedResponseVersion(run.Version):
 			failure = "case_changed"
 		case run.Reviewer == nil ||
 			!s.config.access(run.Requester, tenant, now).permits(responseRequest) ||
@@ -400,7 +424,7 @@ func auditCaseStep(ctx context.Context, tx pgx.Tx, tenant, caseID string, run re
 	return audit(ctx, tx, tenant, responseWorkerActor, "response.step_"+result, run.ID, map[string]any{
 		"case_id": caseID, "step": index + 1, "action": step.Action, "branch": step.Branch, "attempts": step.Attempts,
 		"child_playbook_id": step.ChildID, "child_playbook_path": step.ChildPath, "call_path": step.CallPath,
-		"on_error": step.onFailure(),
+		"on_error": step.onFailure(), "error_branch": step.ErrorBranch,
 	})
 }
 
@@ -512,6 +536,20 @@ func executeScope(ctx context.Context, tx pgx.Tx, tenant, caseID string, run res
 
 func executeLane(ctx context.Context, tx pgx.Tx, tenant, caseID string, run responseRun, lane []executionEntry, recovery bool) (bool, int, error) {
 	for _, entry := range lane {
+		if run.Steps[entry.index].SkipRecovery {
+			end := entry.index + 1
+			if entry.child != nil {
+				end = entry.child.end
+			}
+			for i := entry.index; i < end; i++ {
+				if run.Steps[i].Result == "" {
+					if err := auditCaseStep(ctx, tx, tenant, caseID, run, i, "skipped"); err != nil {
+						return false, 0, err
+					}
+				}
+			}
+			continue
+		}
 		if entry.child != nil {
 			succeeded, delay, err := executeScope(ctx, tx, tenant, caseID, run, *entry.child)
 			if err != nil || delay > 0 || !succeeded {

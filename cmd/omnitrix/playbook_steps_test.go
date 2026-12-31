@@ -289,6 +289,50 @@ func TestNestedErrorPathPreview(t *testing.T) {
 	}
 }
 
+func TestNestedErrorBranches(t *testing.T) {
+	normal := playbookStep{Action: "priority_review", Minutes: 5}
+	match := playbookStep{Action: "hold_disposition", Minutes: 5, Branch: "error", ErrorBranch: "if", Status: "open"}
+	fallback := playbookStep{Action: "handoff_review", Minutes: 5, Branch: "error", ErrorBranch: "else"}
+	for _, invalid := range [][]playbookStep{
+		{normal, match},
+		{normal, fallback},
+		{normal, match, fallback, match},
+		{normal, match, {Action: "wait", Delay: 5, Branch: "error", ErrorBranch: "if"}, fallback},
+		{normal, match, {Action: "handoff_review", Minutes: 5, Branch: "error", ErrorBranch: "else", Status: "benign"}},
+	} {
+		if _, ok := validatedSteps(invalid); ok {
+			t.Fatalf("accepted an invalid Error split: %+v", invalid)
+		}
+	}
+	const middleID = "10000000-0000-4000-8000-000000000001"
+	const leafID = "10000000-0000-4000-8000-000000000002"
+	const recoveryID = "10000000-0000-4000-8000-000000000003"
+	recoveryCall := playbookStep{Action: "sub_workflow", SubWorkflowID: recoveryID, Branch: "error", ErrorBranch: "if", Status: "open"}
+	root := []playbookStep{{Action: "sub_workflow", SubWorkflowID: middleID}}
+	definitions := map[string][]playbookStep{
+		middleID:   {{Action: "sub_workflow", SubWorkflowID: leafID}},
+		leafID:     {normal, recoveryCall, fallback},
+		recoveryID: {{Action: "hold_disposition", Minutes: 5}, {Action: "handoff_review", Minutes: 5, Branch: "error"}},
+	}
+	if err := resolveSubWorkflows(root, func(id string) (authoredPlaybook, error) {
+		return authoredPlaybook{Action: "sequence", Steps: definitions[id]}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"open", "investigating"} {
+		preview := evaluateSteps(root, status, "high")
+		skipsIf := status != "open"
+		if len(preview) != 4 || versionForSteps(preview) != recoveryBranchResponseVersion ||
+			!preview[0].Matches || preview[1].SkipRecovery != skipsIf || preview[2].SkipRecovery != skipsIf ||
+			preview[3].SkipRecovery == skipsIf || preview[1].ErrorMatch == skipsIf {
+			t.Fatalf("invalid approved snapshot for %s: %+v", status, preview)
+		}
+		if preview[1].Matches || preview[2].Matches || preview[3].Matches {
+			t.Fatal("Error actions cannot run on the normal path")
+		}
+	}
+}
+
 func TestOrderedErrorActions(t *testing.T) {
 	normal := playbookStep{Action: "hold_disposition", Minutes: 5}
 	first := playbookStep{Action: "handoff_review", Minutes: 3, Branch: "error"}

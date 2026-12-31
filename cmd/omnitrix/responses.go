@@ -13,6 +13,11 @@ import (
 )
 
 const responseVersion = 1
+const recoveryBranchResponseVersion = 2
+
+func supportedResponseVersion(version int) bool {
+	return version == responseVersion || version == recoveryBranchResponseVersion
+}
 
 type responsePlan struct {
 	Playbook   string `json:"playbook"`
@@ -121,6 +126,7 @@ func (s server) previewResponse(w http.ResponseWriter, r *http.Request, p sessio
 				return err
 			}
 			steps = evaluateSteps(definition, caseStatus, severity)
+			plan.Version = versionForSteps(steps)
 		}
 		run, err := scanResponse(tx.QueryRow(ctx, `INSERT INTO omnitrix.responses
             (tenant,case_id,playbook,version,case_revision,duration_minutes,requester,authored_playbook_id,authored_title,step_preview,wait_seconds)
@@ -154,7 +160,7 @@ func (s server) requestResponse(w http.ResponseWriter, r *http.Request, p sessio
 		return
 	}
 	input.Reason = strings.TrimSpace(input.Reason)
-	if !uuidPattern.MatchString(input.ID) || (responseEffect(input.Playbook) == "" && input.Playbook != "sequence") || input.Version != responseVersion ||
+	if !uuidPattern.MatchString(input.ID) || (responseEffect(input.Playbook) == "" && input.Playbook != "sequence") || !supportedResponseVersion(input.Version) ||
 		input.Revision < 1 || input.Minutes < 1 || input.Minutes > 60 || len([]rune(input.Reason)) < 1 ||
 		len([]rune(input.Reason)) > 500 || strings.ContainsRune(input.Reason, 0) {
 		problem(w, http.StatusBadRequest, "Provide a valid response plan, request ID and reason.")
@@ -277,7 +283,7 @@ func (s server) decideResponse(w http.ResponseWriter, r *http.Request, p session
 				if !s.config.access(run.Requester, p.Tenant, time.Now()).permits(responseRequest) {
 					return errResponseRequester
 				}
-				if revision != run.Revision || run.Version != responseVersion {
+				if revision != run.Revision || !supportedResponseVersion(run.Version) {
 					return errRevision
 				}
 				next, action = "active", "executed"

@@ -91,17 +91,17 @@ html:root[data-theme] .soc-content button.soar-node[aria-pressed=true] {border-c
 .soar-canvas-frame[data-branching] .soar-viewport {max-height:min(60dvh,520px)}
 .soar-flow .soar-canvas[data-branching] {grid-auto-flow:row;grid-template-columns:minmax(0,1fr);grid-auto-rows:auto}
 .soar-canvas[data-branching] > li[data-kind] {width:min(100%,330px);justify-self:center}
-.soar-canvas[data-branching] .soar-branch-lanes {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.soar-canvas[data-branching] .soar-branch-lane {
+.soar-canvas :is(.soar-branch-lanes,.soar-error-lanes) {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.soar-canvas .soar-branch-lane {
   position:relative;display:grid;align-content:start;gap:var(--flow-gap);min-width:0;margin:0;padding:0;list-style:none;
 }
 .soar-branch-lanes .soar-branch-lane::before {
   content:"";position:absolute;left:50%;bottom:100%;width:1px;height:calc(var(--flow-gap)/2);background:var(--line-strong);
 }
-.soar-canvas[data-branching] .soar-branch-lanes::before {
+.soar-canvas .soar-branch-lanes::before {
   width:1px;height:calc(var(--flow-gap)/2);top:auto;bottom:calc(100% + var(--flow-gap)/2);left:50%;
 }
-.soar-canvas[data-branching] .soar-branch-lanes::after {
+.soar-canvas .soar-branch-lanes::after {
   width:calc(50% + 6px);height:1px;left:50%;top:auto;bottom:calc(100% + var(--flow-gap)/2);
   transform:translateX(-50%);border:0;background:var(--line-strong);
 }

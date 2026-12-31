@@ -98,17 +98,26 @@ func evaluateSteps(steps []playbookStep, status, severity string) []playbookStep
 		}
 		prior = step.Branch
 	}
+	var recoveryBranch string
 	result := make([]playbookStepPreview, 0, len(steps))
 	for position, step := range steps {
 		matches := matchesCase(step)
-		if step.Branch == "error" {
+		isError := step.Branch == "error"
+		if recoveryBranch == "" && step.ErrorBranch == "if" {
+			recoveryBranch = "else"
+			if matches {
+				recoveryBranch = "if"
+			}
+		}
+		skipRecovery := isError && step.ErrorBranch != "" && step.ErrorBranch != recoveryBranch
+		if isError {
 			matches = false
 		} else if step.Branch != "" {
 			matches = step.Branch == selected || (step.Branch == "merge" && selected != "")
 		}
 		child := step.SubWorkflow
 		if child == nil {
-			result = append(result, playbookStepPreview{playbookStep: step, Matches: matches})
+			result = append(result, playbookStepPreview{playbookStep: step, Matches: matches, SkipRecovery: skipRecovery})
 			continue
 		}
 		children := evaluateSteps(child.Steps, status, severity)
@@ -119,16 +128,20 @@ func evaluateSteps(steps []playbookStep, status, severity string) []playbookStep
 		// Resolve both conditions during preview. The worker executes this approved
 		// snapshot and owns all parent and child effects under the same run ID.
 		for i, item := range children {
-			selected := (matches || step.Branch == "error") && hasAction && (item.Matches || item.ErrorMatch)
+			selected := (matches || (isError && !skipRecovery)) && hasAction && (item.Matches || item.ErrorMatch)
 			item.OnError = item.errorHandler()
 			for d := range item.ErrorCalls {
 				item.ErrorCalls[d]++
 			}
-			if step.Branch == "error" {
+			if isError {
 				item.ErrorCalls = slices.Concat([]int{1}, item.ErrorCalls)
 			}
 			item.Matches = selected && !item.onFailure()
 			item.ErrorMatch = selected && len(item.ErrorCalls) > 0 && !item.OnError
+			item.SkipRecovery = item.SkipRecovery || skipRecovery
+			if item.ErrorBranch == "" {
+				item.ErrorBranch = step.ErrorBranch
+			}
 			item.CallPath = slices.Concat([]int{position + 1}, item.CallPath)
 			item.Branch = step.Branch
 			item.Status, item.Severity = "", ""
@@ -167,7 +180,7 @@ func (s server) triggerCase(ctx context.Context, tx pgx.Tx, tenant string, item 
 	run, err := scanResponse(tx.QueryRow(ctx, `INSERT INTO omnitrix.responses
  (tenant,case_id,playbook,version,case_revision,duration_minutes,requester,authored_playbook_id,authored_title,step_preview,state,reason,wait_seconds)
  VALUES($1,$2,'sequence',$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11) RETURNING `+responseFields,
-		tenant, item.ID, responseVersion, item.Revision, b.Minutes, owner, b.ID, b.Title, steps, "Case opened · "+item.Severity+" severity · trigger "+trigger, b.Wait))
+		tenant, item.ID, versionForSteps(steps), item.Revision, b.Minutes, owner, b.ID, b.Title, steps, "Case opened · "+item.Severity+" severity · trigger "+trigger, b.Wait))
 	if err != nil {
 		return err
 	}

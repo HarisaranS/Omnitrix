@@ -14,7 +14,7 @@ const id = randomUUID();
 const base = "/tenants/local";
 const view = origin + "/?tenant=local&page=automation";
 
-async function api(path, { body, user = "analyst", status = 200 } = {}) {
+async function api(path, { body, user = "analyst", status = 200, method = body === undefined ? "GET" : "POST" } = {}) {
   const headers = {
     Authorization: path === "/ingest/events" ? "Bearer " + credentials.collector_token
       : "Basic " + Buffer.from(user + ":" + credentials.users[user]).toString("base64"),
@@ -22,7 +22,7 @@ async function api(path, { body, user = "analyst", status = 200 } = {}) {
     "X-Omnitrix-Request": "analyst-console",
   };
   const response = await fetch(origin + "/api/v1" + path, {
-    method: body === undefined ? "GET" : "POST", headers, body: JSON.stringify(body),
+    method, headers, body: JSON.stringify(body),
   });
   const data = await response.json();
   assert.equal(response.status, status, JSON.stringify(data));
@@ -169,19 +169,21 @@ try {
     await reviewer.getByText(title + " · Rolled back", { exact: true }).waitFor();
     return (await api(responsePath)).find(item => item.id === runID);
   }
-  async function approveRecovery(playbook, whileWaiting, terminal = "active") {
-    const { effect, steps, ...recovery } = await api(responsePath + "/preview", {
-      body: { authored_playbook_id: playbook.id },
-    });
+  async function approveRecovery(playbook, whileWaiting, terminal = "active", browserPreview) {
+    const { effect, steps, ...recovery } = browserPreview ??
+      await api(responsePath + "/preview", { body: { authored_playbook_id: playbook.id } });
     assert(steps.filter(step => step.on_error || step.error_calls?.length || step.branch === "error").every(step => !step.matches));
     const before = await api(casePath);
-    await api(responsePath, { body: { ...recovery, reason: "Verify scoped Error paths" }, status: 201 });
+    if (!browserPreview) {
+      await api(responsePath, { body: { ...recovery, reason: "Verify scoped Error paths" }, status: 201 });
+    }
+    await api(responsePath + "/" + recovery.id + "/approve", { body: {}, status: 403 });
     const pending = await api(casePath);
     assert.deepEqual([pending.disposition_held, pending.handoff_review, pending.priority_review],
       [before.disposition_held, before.handoff_review, before.priority_review]);
     await reviewer.reload();
     await openRun(playbook.title);
-    await reviewer.locator(".soar-node").filter({ hasText: "On failure ·" }).first().waitFor();
+    await reviewer.locator(".soar-node").filter({ hasText: /On failure ·|Error (If match|Else)/ }).first().waitFor();
     await button(reviewer, "Approve and execute").click();
     const getRun = async () => (await api(responsePath)).find(item => item.id === recovery.id);
     if (whileWaiting) await whileWaiting(getRun);
@@ -471,6 +473,68 @@ try {
   assert.deepEqual(unresolved.steps.map(item=>item.result), ["conflict", "skipped"]);
   await reviewer.getByText(skippedParent.title + " · Failed · changes rolled back", { exact: true }).waitFor();
   console.log("Chrome verified Error Sub-workflow authoring, approval, paused child recovery, failure propagation to the ancestor, and rollback.");
+
+  const branchAuthor = await as("analyst");
+  await button(branchAuthor, "New playbook").click();
+  const branchForm = branchAuthor.getByRole("form", { name: "New playbook" });
+  await branchForm.getByLabel("Playbook name").fill("Choose nested recovery " + id);
+  await branchForm.getByLabel("Defensive action").selectOption("priority_review");
+  await button(branchForm, "Add Error If / Else").click();
+  await branchForm.getByRole("group", { name: "Error match condition" }).getByLabel("Case status").selectOption("open");
+  const ifLane = branchForm.getByRole("list", { name: "Error If match actions" });
+  const elseLane = branchForm.getByRole("list", { name: "Error Else actions" });
+  await ifLane.getByRole("button").click();
+  await branchForm.getByLabel("Error path action").selectOption("handoff_review");
+  await elseLane.getByRole("button").click();
+  await branchForm.getByLabel("Error path action").selectOption("hold_disposition");
+  const [branchSaved] = await Promise.all([
+    branchAuthor.waitForResponse(response => response.url().endsWith("/playbooks") && response.request().method() === "POST"),
+    button(branchForm, "Save playbook").click(),
+  ]);
+  assert.equal(branchSaved.status(), 201, await branchSaved.text());
+  const recoveryLeaf = await branchSaved.json();
+  assert.deepEqual(recoveryLeaf.steps.slice(1).map(step => [step.error_branch, step.case_status]),
+    [["if", "open"], ["else", undefined]]);
+  const recoveryMiddle = await savePlaybook("Call conditional recovery leaf", [call(recoveryLeaf)]);
+  const branchRoot = await savePlaybook("Nested Error If Else", [call(recoveryMiddle)]);
+  for (const matches of [true, false]) {
+    if (!matches) {
+      const current = await api(casePath);
+      await api(casePath, { method: "PATCH", body: { status: "investigating", revision: current.revision } });
+    }
+    await branchAuthor.goto(view);
+    await button(branchAuthor, "Manual run").click();
+    await branchAuthor.getByLabel("Target case").selectOption(created.id);
+    await branchAuthor.locator("#response-playbook").selectOption(branchRoot.id);
+    const [previewResponse] = await Promise.all([
+      branchAuthor.waitForResponse(response => response.url().endsWith(responsePath + "/preview")),
+      button(branchAuthor, "Dry run").click(),
+    ]);
+    assert.equal(previewResponse.status(), 200);
+    const dryRun = await previewResponse.json();
+    assert.deepEqual(dryRun.steps.slice(1).map(step => [step.error_branch, !!step.skip_recovery]), [["if", !matches], ["else", matches]]);
+    await branchAuthor.locator(".response-preview .soar-node").getByText("Condition excluded", { exact: true }).waitFor();
+    await branchAuthor.getByLabel("Response reason").fill("Verify both nested Error branch outcomes");
+    await button(branchAuthor, "Request approval").click();
+    await branchAuthor.getByText(branchRoot.title + " · Pending approval", { exact: true }).waitFor();
+    const beforeApproval = await api(casePath);
+    assert(!beforeApproval.handoff_review && !beforeApproval.disposition_held && beforeApproval.priority_review);
+    const branchRun = await approveRecovery(branchRoot, undefined, "active", dryRun);
+    assert.deepEqual(branchRun.steps.map(step => step.result), ["conflict", matches ? "applied" : "skipped", matches ? "skipped" : "applied"]);
+    const caseState = await api(casePath);
+    assert.equal(!!caseState.handoff_review, matches);
+    assert.equal(!!caseState.disposition_held, !matches);
+    const rolledBack = await rollBackRun(branchRoot.title, branchRun.id);
+    assert.deepEqual(rolledBack.steps.map(step => step.result), ["conflict", matches ? "rolled_back" : "skipped", matches ? "skipped" : "rolled_back"]);
+    const restored = await api(casePath);
+    assert(!restored.handoff_review && !restored.disposition_held && restored.priority_review);
+    const timeline = await api(casePath + "/timeline");
+    const runAudit = timeline.items.filter(item => item.detail?.run_id === branchRun.id);
+    for (const kind of ["response.step_applied", "response.step_skipped", "response.error_path_executed", "response.rolled_back"]) {
+      assert(runAudit.some(item => item.kind === kind), "Missing run audit entry: " + kind);
+    }
+  }
+  console.log("Chrome verified both nested Error If / Else paths, independent approval, skipped actions, and rollback.");
 
   console.log("Chrome verified independent approval, nested Error action retries with backoff, recovery on retry, exhaustion with failure propagation, and rollback.");
 } finally {

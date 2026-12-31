@@ -10,6 +10,7 @@ export type AutomationNode = {
   outcome?: string;
   reorderable?: boolean;
   errorAction?: boolean;
+  errorBranch?: "if" | "else";
   branch?: AutomationBranch;
 };
 
@@ -20,6 +21,7 @@ export function AutomationCanvas({nodes,branching,active,select,reorder}:{
 }) {
   const lanes=[...new Set(nodes.flatMap(node=>node.branch&&node.branch!=="merge"&&node.branch!=="error"?[node.branch]:[]))];
   const laneLabel={if:"If match",else:"Else",case1:"Condition 1",case2:"Condition 2",case3:"Condition 3",default:"Default"};
+  const recoverySplit=nodes.findIndex(node=>node.kind==="error-condition");
   const viewport=useRef<HTMLDivElement>(null);
   const canvas=useRef<HTMLOListElement>(null);
   const [zoom,setZoom]=useState(100);
@@ -76,9 +78,10 @@ export function AutomationCanvas({nodes,branching,active,select,reorder}:{
   function renderNode(node:AutomationNode,index:number) {
     function canDrop() {
       const from=dragFrom.current;
-      return reorder && node.reorderable && from!==null && from!==index && nodes[from]?.branch===node.branch;
+      return reorder && node.reorderable && from!==null && from!==index && nodes[from]?.branch===node.branch &&
+        nodes[from]?.errorBranch===node.errorBranch;
     }
-    return <li key={index} data-kind={node.kind} data-branch={node.branch} data-error-action={node.errorAction||undefined} data-drop={dragOver===index||undefined}
+    return <li key={index} data-kind={node.kind} data-branch={node.branch} data-error-branch={node.errorBranch} data-error-action={node.errorAction||undefined} data-drop={dragOver===index||undefined}
       onDragOver={event=>{
         if (!canDrop()) return;
         event.preventDefault();
@@ -108,6 +111,15 @@ export function AutomationCanvas({nodes,branching,active,select,reorder}:{
           event.dataTransfer.setData("text/plain",node.name);
           event.dataTransfer.setDragImage(event.currentTarget.parentElement!,16,16);
         }} onDragEnd={clearDrag}>⠿</span>}
+    </li>;
+  }
+
+  function renderRecovery() {
+    if (recoverySplit<0) return null;
+    return <li className="soar-branch-lanes soar-error-lanes">
+      {(["if","else"] as const).map(branch=><ol key={branch} className="soar-branch-lane" aria-label={"Error "+laneLabel[branch]+" actions"}>
+        {nodes.map((node,index)=>index>recoverySplit && node.errorBranch===branch && renderNode(node,index))}
+      </ol>)}
     </li>;
   }
 
@@ -142,8 +154,10 @@ export function AutomationCanvas({nodes,branching,active,select,reorder}:{
               {nodes.map((node,index)=>node.branch===branch && renderNode(node,index))}
             </ol>)}
           </li>
-          {nodes.map((node,index)=>(node.kind==="merge" || node.branch==="merge" || node.branch==="error") && renderNode(node,index))}
-        </> : nodes.map(renderNode)}
+          {nodes.map((node,index)=>(node.kind==="merge" || node.branch==="merge" || node.branch==="error") &&
+            (recoverySplit<0 || index<=recoverySplit) && renderNode(node,index))}
+        </> : nodes.map((node,index)=>(recoverySplit<0 || index<=recoverySplit) && renderNode(node,index))}
+        {renderRecovery()}
       </ol>
       </div>
     </div>
