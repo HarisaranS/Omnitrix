@@ -41,17 +41,18 @@ type playbookReference struct {
 }
 
 type playbookStepPreview struct {
-	EffectID       string              `json:"effect_id,omitempty"`
-	CallPath       []int               `json:"call_path,omitempty"`
-	OnError        bool                `json:"on_error,omitempty"`
-	ErrorCalls     []int               `json:"error_calls,omitempty"`
-	ErrorMatch     bool                `json:"error_match,omitempty"`
-	SkipRecovery   bool                `json:"skip_recovery,omitempty"`
-	RecoveryDepths []int               `json:"recovery_depths,omitempty"`
-	Attempts       int                 `json:"attempts,omitempty"`
-	ChildID        string              `json:"child_playbook_id,omitempty"`
-	ChildTitle     string              `json:"child_playbook_title,omitempty"`
-	ChildPath      []playbookReference `json:"child_playbook_path,omitempty"`
+	EffectID        string              `json:"effect_id,omitempty"`
+	CallPath        []int               `json:"call_path,omitempty"`
+	OnError         bool                `json:"on_error,omitempty"`
+	ErrorCalls      []int               `json:"error_calls,omitempty"`
+	ErrorMatch      bool                `json:"error_match,omitempty"`
+	SkipRecovery    bool                `json:"skip_recovery,omitempty"`
+	ErrorBranchPath []string            `json:"error_branch_path,omitempty"`
+	RecoveryDepths  []int               `json:"recovery_depths,omitempty"`
+	Attempts        int                 `json:"attempts,omitempty"`
+	ChildID         string              `json:"child_playbook_id,omitempty"`
+	ChildTitle      string              `json:"child_playbook_title,omitempty"`
+	ChildPath       []playbookReference `json:"child_playbook_path,omitempty"`
 	playbookStep
 	Matches bool   `json:"matches"`
 	Result  string `json:"result,omitempty"`
@@ -454,7 +455,7 @@ func auditCaseStep(ctx context.Context, tx pgx.Tx, tenant, caseID string, run re
 	return audit(ctx, tx, tenant, responseWorkerActor, "response.step_"+result, run.ID, map[string]any{
 		"case_id": caseID, "step": index + 1, "action": step.Action, "branch": step.Branch, "attempts": step.Attempts,
 		"child_playbook_id": step.ChildID, "child_playbook_path": step.ChildPath, "call_path": step.CallPath,
-		"on_error": step.onFailure(), "error_branch": step.ErrorBranch,
+		"on_error": step.onFailure(), "error_branch": step.ErrorBranch, "error_branch_path": step.ErrorBranchPath,
 	})
 }
 

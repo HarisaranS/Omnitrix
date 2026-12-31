@@ -7546,7 +7546,7 @@ type StepAction = keyof typeof playbooks;
 type PlaybookStep = { action: StepAction | "wait" | "sub_workflow"; sub_workflow_id?:string; sub_workflow?:{title:string;steps?:PlaybookStep[]}; duration_minutes: number; delay_seconds?:number; retries?:number;
   backoff_seconds?:number; case_status?: CaseStatus; severity?: string; branch?: AutomationBranch; error_branch?: ErrorBranch };
 type PlaybookCondition = Pick<PlaybookStep,"case_status"|"severity">;
-type StepPreview = PlaybookStep & { matches: boolean; attempts?:number; on_error?:boolean; skip_recovery?:boolean; call_path?:number[]; error_calls?:number[]; child_playbook_id?:string; child_playbook_title?:string; child_playbook_path?:{id:string;title:string}[]; result?: "applied" | "rolled_back" | "conflict" | "skipped" | "not_run" | "waiting" | "waited" | "cancelled" | "retrying" };
+type StepPreview = PlaybookStep & { matches: boolean; attempts?:number; on_error?:boolean; skip_recovery?:boolean; call_path?:number[]; error_calls?:number[]; error_branch_path?:ErrorBranch[]; child_playbook_id?:string; child_playbook_title?:string; child_playbook_path?:{id:string;title:string}[]; result?: "applied" | "rolled_back" | "conflict" | "skipped" | "not_run" | "waiting" | "waited" | "cancelled" | "retrying" };
 type ResponsePreview = ResponsePlan & { effect: string; steps?: StepPreview[] };
 type ResponsePlan = {
   id: string; playbook: StepAction | "sequence"; version: number; case_revision: number; duration_minutes: number; authored_playbook_id?: string;
@@ -7909,6 +7909,12 @@ function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
       if(result==="retrying" && run?.state==="waiting" && run.resume_at) node.detail+=" · Retry after "+formatDate(run.resume_at);
       if(step.error_branch) node.label="Error "+branchLabel(step.error_branch)+
         (childTitle?" · "+childTitle:sub?" · Sub-workflow":"");
+      const errorPath=(step as StepPreview).error_branch_path;
+      if(errorPath && errorPath.length>1) {
+        const path=errorPath.map(branch=>branch==="merge"?"Merge":branchLabel(branch)).join(" → ");
+        node.label="Error "+path;
+        node.detail="Error path: "+path+". "+node.detail;
+      }
       if(index===recoveryHead) return [{kind:"error-condition",icon:"?",label:"Error path",name:recoverySwitch?"Error Switch":"Error If / Else",
         errorAction:true,branch:"error",detail:recoverySwitch?recoveryConditions.map(item=>item.error_branch==="default"?
           "Default when no condition matches":branchLabel(item.error_branch!)+": "+conditionDescription(item)).join(" · "):conditionDescription(step)},node];

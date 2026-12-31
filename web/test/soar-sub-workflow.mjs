@@ -824,6 +824,78 @@ try {
   await releaseBlocker(blockedLaneCall);
   console.log("Chrome verified approved saved Sub-workflows on Error Switch branches and Merge, nested failure propagation, and scoped rollback.");
 
+  const switchAction = (name, lane, status) => ({...action(name, true), error_branch: lane, ...(status ? {case_status: status} : {})});
+  const recoveringLane = await savePlaybook("Lane call with its own Error Switch", [
+    action("priority_review"),
+    switchAction("handoff_review", "case1", "investigating"),
+    switchAction("hold_disposition", "case2", "open"),
+    switchAction("hold_disposition", "default"),
+  ]);
+  const recoveringMerge = await savePlaybook("Merge call with its own Error Switch", [
+    action("priority_review"),
+    switchAction("handoff_review", "case1", "open"),
+    switchAction("handoff_review", "case2", "confirmed"),
+    switchAction("hold_disposition", "default"),
+  ]);
+  const nestedSwitchParent = await savePlaybook("Parent routes to child Error Switches", [
+    action("priority_review"),
+    switchAction("handoff_review", "case1", "open"),
+    {...errorCall(recoveringLane), error_branch: "case2", case_status: "investigating"},
+    switchAction("handoff_review", "default"),
+    {...errorCall(recoveringMerge), error_branch: "merge"},
+  ]);
+  const childSwitchRoot = await savePlaybook("Root recovers unhandled child Merge failures", [
+    call(nestedSwitchParent), action("handoff_review", true),
+  ]);
+  const childLaneFailureRoot = await savePlaybook("Root recovers unhandled child lane failures", [
+    call(nestedSwitchParent), action("hold_disposition", true),
+  ]);
+  const childSwitchPreview = await requestRecoveryInChrome(childSwitchRoot);
+  const childRecoveryNode = (run, callee, parentLane, childLane) => {
+    const step = run.steps.find(item => item.child_playbook_id === callee.id &&
+      item.error_branch_path?.join("/") === parentLane + "/" + childLane);
+    assert(step, "Expected an approved nested recovery path for " + callee.title);
+    return step;
+  };
+  const laneRecoveryNode = run => childRecoveryNode(run, recoveringLane, "case2", "case1");
+  const mergeRecoveryNode = run => childRecoveryNode(run, recoveringMerge, "merge", "default");
+  assert(!laneRecoveryNode(childSwitchPreview).skip_recovery && !mergeRecoveryNode(childSwitchPreview).skip_recovery);
+  assert(childRecoveryNode(childSwitchPreview, recoveringLane, "case2", "default").skip_recovery);
+  assert(childRecoveryNode(childSwitchPreview, recoveringMerge, "merge", "case1").skip_recovery);
+  const recoveredSwitches = await approveRecovery(childSwitchRoot, undefined, "active", childSwitchPreview);
+  assert.equal(laneRecoveryNode(recoveredSwitches).result, "applied");
+  assert.equal(mergeRecoveryNode(recoveredSwitches).result, "applied");
+  assert.equal(childRecoveryNode(recoveredSwitches, recoveringMerge, "merge", "case1").result, "skipped");
+  await reviewer.getByText("Error Condition 2 → Condition 1", {exact: true}).waitFor();
+  await reviewer.getByText("Error Merge → Default", {exact: true}).waitFor();
+  const recoveredCase = await api(casePath);
+  assert(recoveredCase.handoff_review && recoveredCase.disposition_held && recoveredCase.priority_review);
+  const rolledBackSwitches = await rollBackRun(childSwitchRoot.title, recoveredSwitches.id);
+  assert.equal(laneRecoveryNode(rolledBackSwitches).result, "rolled_back");
+  assert.equal(mergeRecoveryNode(rolledBackSwitches).result, "rolled_back");
+
+  const childMergeBlocker = await blockAction("hold_disposition");
+  const unhandledMerge = await approveRecovery(childSwitchRoot);
+  assert.equal(laneRecoveryNode(unhandledMerge).result, "rolled_back");
+  assert.equal(mergeRecoveryNode(unhandledMerge).result, "conflict");
+  assert.equal(unhandledMerge.steps.at(-1).result, "applied");
+  assert.notEqual(unhandledMerge.steps.at(-1).effect_id, laneRecoveryNode(unhandledMerge).effect_id);
+  await rollBackRun(childSwitchRoot.title, unhandledMerge.id);
+  assert((await api(casePath)).disposition_held, "Rollback must preserve the independent hold");
+  await releaseBlocker(childMergeBlocker);
+
+  const childLaneBlocker = await blockAction("handoff_review");
+  const unhandledLane = await approveRecovery(childLaneFailureRoot);
+  assert.equal(laneRecoveryNode(unhandledLane).result, "conflict");
+  assert.equal(mergeRecoveryNode(unhandledLane).result, "not_run");
+  assert.equal(unhandledLane.steps.at(-1).result, "applied");
+  await rollBackRun(childLaneFailureRoot.title, unhandledLane.id);
+  assert((await api(casePath)).handoff_review, "Rollback must preserve the independent handoff");
+  await releaseBlocker(childLaneBlocker);
+  const afterNestedSwitches = await api(casePath);
+  assert(!afterNestedSwitches.handoff_review && !afterNestedSwitches.disposition_held && afterNestedSwitches.priority_review);
+  console.log("Chrome verified a child Error Switch in both a parent branch and Merge, including independent approval, unhandled failure propagation, and rollback.");
+
   console.log("Chrome verified independent approval, nested Error action retries with backoff, recovery on retry, exhaustion with failure propagation, and rollback.");
 } finally {
   await browser.close();

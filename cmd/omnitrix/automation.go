@@ -121,7 +121,11 @@ func evaluateSteps(steps []playbookStep, status, severity string) []playbookStep
 		}
 		child := step.SubWorkflow
 		if child == nil {
-			result = append(result, playbookStepPreview{playbookStep: step, Matches: matches, SkipRecovery: skipRecovery})
+			preview := playbookStepPreview{playbookStep: step, Matches: matches, SkipRecovery: skipRecovery}
+			if step.ErrorBranch != "" {
+				preview.ErrorBranchPath = []string{step.ErrorBranch}
+			}
+			result = append(result, preview)
 			continue
 		}
 		children := evaluateSteps(child.Steps, status, severity)
@@ -143,6 +147,9 @@ func evaluateSteps(steps []playbookStep, status, severity string) []playbookStep
 			item.Matches = selected && !item.onFailure()
 			item.ErrorMatch = selected && len(item.ErrorCalls) > 0 && !item.OnError
 			item.SkipRecovery = item.SkipRecovery || skipRecovery
+			if step.ErrorBranch != "" {
+				item.ErrorBranchPath = slices.Concat([]string{step.ErrorBranch}, item.ErrorBranchPath)
+			}
 			if item.ErrorBranch == "" {
 				item.ErrorBranch = step.ErrorBranch
 			}

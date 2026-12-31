@@ -408,6 +408,41 @@ func TestNestedErrorSwitch(t *testing.T) {
 			}
 		}
 	}
+	for _, outerLane := range []string{"case2", "merge"} {
+		t.Run("called from "+outerLane, func(t *testing.T) {
+			callee := root[0]
+			callee.Branch, callee.ErrorBranch = "error", outerLane
+			if outerLane == "case2" {
+				callee.Status = "open"
+			}
+			outer := []playbookStep{normal,
+				{Action: "handoff_review", Minutes: 5, Branch: "error", ErrorBranch: "case1", Status: "confirmed"},
+				{Action: "handoff_review", Minutes: 5, Branch: "error", ErrorBranch: "case2", Status: "open"},
+				{Action: "handoff_review", Minutes: 5, Branch: "error", ErrorBranch: "default"},
+			}
+			if outerLane == "case2" {
+				outer[2] = callee
+			} else {
+				outer = append(outer, callee)
+			}
+			if _, ok := validatedSteps(outer); !ok {
+				t.Fatal("the child Switch must be valid in this Error lane")
+			}
+			preview := evaluateSteps(outer, "open", "medium")
+			var found bool
+			for _, step := range preview {
+				if slices.Equal(step.ErrorBranchPath, []string{outerLane, "case1"}) {
+					found = true
+					if step.SkipRecovery || step.Matches || !step.OnError || !slices.Equal(step.ErrorCalls, []int{1}) {
+						t.Fatalf("child recovery escaped its invocation: %+v", step)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("child Switch path missing from the approved preview")
+			}
+		})
+	}
 }
 
 func TestOrderedErrorActions(t *testing.T) {
