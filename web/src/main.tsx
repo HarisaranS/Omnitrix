@@ -9,7 +9,7 @@ import "./interiors.css";
 import "./report-layout.css";
 import "./automation-workspace.css";
 import {AutomationCanvas} from "./automation-canvas";
-import type {AutomationBranch, AutomationNode} from "./automation-canvas";
+import type {AutomationBranch, AutomationNode, ErrorBranch} from "./automation-canvas";
 import reportStyles from "./report-layout.css?inline";
 import { DelayPlots, UsageCard, ActivityBins, ReceiptAge, Freshness, Comparison, EvidenceGauge, trendPath, countAxis, Distribution, SeverityMix, severityLevels, compactDuration, bucketTime, BucketTimeAxis } from "./charts";
 import { constrainGraphPoint, layoutEvidenceGraph } from "./evidence-layout";
@@ -7544,7 +7544,7 @@ const playbooks = {
 };
 type StepAction = keyof typeof playbooks;
 type PlaybookStep = { action: StepAction | "wait" | "sub_workflow"; sub_workflow_id?:string; sub_workflow?:{title:string;steps?:PlaybookStep[]}; duration_minutes: number; delay_seconds?:number; retries?:number;
-  backoff_seconds?:number; case_status?: CaseStatus; severity?: string; branch?: AutomationBranch; error_branch?: "if" | "else" | "merge" };
+  backoff_seconds?:number; case_status?: CaseStatus; severity?: string; branch?: AutomationBranch; error_branch?: ErrorBranch };
 type PlaybookCondition = Pick<PlaybookStep,"case_status"|"severity">;
 type StepPreview = PlaybookStep & { matches: boolean; attempts?:number; on_error?:boolean; skip_recovery?:boolean; call_path?:number[]; error_calls?:number[]; child_playbook_id?:string; child_playbook_title?:string; child_playbook_path?:{id:string;title:string}[]; result?: "applied" | "rolled_back" | "conflict" | "skipped" | "not_run" | "waiting" | "waited" | "cancelled" | "retrying" };
 type ResponsePreview = ResponsePlan & { effect: string; steps?: StepPreview[] };
@@ -7844,7 +7844,10 @@ function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
   const condition=switching||steps[0]?.branch==="if" ? steps[0] : undefined;
   const heads=steps.filter((step,index)=>step.branch&&step.branch!=="merge"&&step.branch!=="error"&&step.branch!==steps[index-1]?.branch);
   const openingPath=condition&&severity ? heads.find(step=>matchesPlaybookCondition(step,"open",severity))?.branch : undefined;
-  const recoveryHead=steps.findIndex(step=>!("matches" in step) && step.error_branch==="if");
+  const recoveryHead=steps.findIndex(step=>!("matches" in step) && (step.error_branch==="if"||step.error_branch==="case1"));
+  const recoverySwitch=steps[recoveryHead]?.error_branch==="case1";
+  const recoveryConditions=steps.filter((step,index)=>step.error_branch&&step.error_branch!=="merge"&&
+    step.error_branch!==steps[index-1]?.error_branch);
   const wait=waitSeconds??run?.wait_seconds;
   const nodes:AutomationNode[]=[
     {kind:"trigger",icon:"↳",label:"Trigger",name:severity?"Case opened":run?"Case context":"Case selected",
@@ -7892,8 +7895,9 @@ function AutomationFlow({steps,severity,run,editor,waitSeconds}:{
         node.detail="Pause the Error path for "+duration+(childTitle?" in "+childTitle:"")+". Resume with the following action.";
       }
       if(step.error_branch) node.label="Error "+branchLabel(step.error_branch)+(childTitle?" · "+childTitle:"");
-      if(index===recoveryHead) return [{kind:"error-condition",icon:"?",label:"Error path",name:"Error If / Else",
-        errorAction:true,branch:"error",detail:conditionDescription(step)},node];
+      if(index===recoveryHead) return [{kind:"error-condition",icon:"?",label:"Error path",name:recoverySwitch?"Error Switch":"Error If / Else",
+        errorAction:true,branch:"error",detail:recoverySwitch?recoveryConditions.map(item=>item.error_branch==="default"?
+          "Default when no condition matches":branchLabel(item.error_branch!)+": "+conditionDescription(item)).join(" · "):conditionDescription(step)},node];
       if(recoveryHead>=0 && step.error_branch==="merge" && steps[index-1]?.error_branch!=="merge") {
         return [{kind:"error-merge",icon:"⇣",label:"Error path",name:"Error Merge",errorAction:true,branch:"error",
           detail:"Both Error branches rejoin here. Shared actions run once after the selected branch succeeds."},node];
@@ -7940,14 +7944,20 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
   const paths:AutomationBranch[]=[...conditionPaths,switching?"default":"else"];
   const steps=branching?branches:sequence;
   const [errorSteps,setErrorSteps]=useState<PlaybookStep[]>([]);
-  const [errorCondition,setErrorCondition]=useState<PlaybookCondition>({case_status:"open"});
+  const [errorConditions,setErrorConditions]=useState<Partial<Record<ErrorBranch,PlaybookCondition>>>({
+    if:{case_status:"open"},case1:{case_status:"open"},case2:{case_status:"investigating"},case3:{case_status:"confirmed"},
+  });
   const mainSteps=branching?branches.map((step,i)=>step.branch&&step.branch!==branches[i-1]?.branch?
     {...step,...conditions[step.branch]}:step):steps;
-  const firstErrorIf=errorSteps.findIndex(step=>step.error_branch==="if");
-  const errorHead=firstErrorIf<0?-1:steps.length+firstErrorIf;
+  const firstErrorCondition=errorSteps.findIndex(step=>step.error_branch==="if"||step.error_branch==="case1");
+  const errorHead=firstErrorCondition<0?-1:steps.length+firstErrorCondition;
+  const errorSwitch=errorSteps[firstErrorCondition]?.error_branch==="case1";
+  const hasThirdErrorCondition=errorSteps.some(step=>step.error_branch==="case3");
+  const errorConditionPaths:ErrorBranch[]=errorSwitch?(hasThirdErrorCondition?["case1","case2","case3"]:["case1","case2"]):["if"];
   const firstErrorMerge=errorSteps.findIndex(step=>step.error_branch==="merge");
   const errorMergeHead=firstErrorMerge<0?-1:steps.length+firstErrorMerge;
-  const workflowSteps=[...mainSteps,...errorSteps.map((step,index)=>index===firstErrorIf?{...step,...errorCondition}:step)];
+  const workflowSteps=[...mainSteps,...errorSteps.map((step,index)=>step.error_branch&&errorConditionPaths.includes(step.error_branch)&&
+    step.error_branch!==errorSteps[index-1]?.error_branch?{...step,...errorConditions[step.error_branch]}:step)];
   const hasStepRoom=workflowSteps.length<16;
   const setSteps=branching?setBranches:setSequence;
   const [active,setActive]=useState(2);
@@ -7974,6 +7984,8 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
   const nextErrorAction=(["handoff_review","hold_disposition","priority_review"] as const)
     .find(action=>!errorSteps.some(step=>step.action===action && errorLanesOverlap(step.error_branch)));
   const mergeAction=(Object.keys(playbooks) as StepAction[]).find(action=>!errorSteps.some(step=>step.action===action));
+  const thirdErrorAction=(Object.keys(playbooks) as StepAction[]).find(action=>!errorSteps.some(step=>
+    step.action===action&&(!step.error_branch||step.error_branch==="merge")));
   const pathSteps=errorStep?errorSteps.filter(item=>item.error_branch===errorLane):step?.branch ? mainSteps.filter(item=>item.branch===step.branch) : mainSteps;
   const pathIndex=step ? pathSteps.indexOf(errorStep?errorSteps[errorIndex]!:step) : -1;
   const laterErrorAction=errorSteps.slice(errorIndex+1).some(item=>item.error_branch===errorLane&&item.action!=="wait");
@@ -8013,15 +8025,25 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
   }
 
   function addErrorStep(action: PlaybookStep["action"], lane=errorLane) {
-    const laneOrder=[undefined,"if","else","merge"];
+    const laneOrder=[undefined,"if","else","case1","case2","case3","default","merge"];
     const insert=errorSteps.findIndex(item=>laneOrder.indexOf(item.error_branch)>laneOrder.indexOf(lane));
     const at=insert<0?errorSteps.length:insert;
     const next=errorSteps.slice();
     next.splice(at,0,{action,branch:"error",error_branch:lane,duration_minutes:action==="sub_workflow"?0:15});
     setErrorSteps(next);
-    const beforeMarker=Number(lane===undefined&&at===firstErrorIf)+Number(lane!=="merge"&&at===firstErrorMerge);
+    const beforeMarker=Number(lane===undefined&&at===firstErrorCondition)+Number(lane!=="merge"&&at===firstErrorMerge);
     setActive(nodeIndex(steps.length+at)-beforeMarker);
     setError("");
+  }
+
+  function addErrorSplit(lanes: ErrorBranch[]) {
+    if(!nextErrorAction)return;
+    const alternate=(Object.keys(playbooks) as StepAction[]).find(action=>action!==nextErrorAction&&
+      !errorSteps.some(step=>step.action===action))??nextErrorAction;
+    setErrorSteps([...errorSteps,...lanes.map((lane,index):PlaybookStep=>({
+      branch:"error",error_branch:lane,action:index%2?alternate:nextErrorAction,duration_minutes:15,
+    }))]);
+    setActive(nodeIndex(workflowSteps.length));setError("");
   }
 
   function addInlineWait(at:number,branch?:AutomationBranch) {
@@ -8073,8 +8095,8 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
       const misplaced=errorSteps[0]?.action==="wait"?0:errorSteps.length-1;
       setActive(nodeIndex(steps.length+misplaced));setError("Place Error Wait nodes between actions.");return;
     }
-    if(errorHead>=0&&!errorCondition.case_status&&!errorCondition.severity){
-      setActive(recoveryNode);setError("Choose a case status or alert severity for the Error condition.");return;
+    if(errorHead>=0&&errorConditionPaths.some(path=>!errorConditions[path]?.case_status&&!errorConditions[path]?.severity)){
+      setActive(recoveryNode);setError("Choose a case status or alert severity for each Error condition.");return;
     }
     const missingChild=workflowSteps.findIndex(item=>item.action==="sub_workflow"&&!item.sub_workflow_id);
     if(missingChild>=0){setActive(nodeIndex(missingChild));setError("Choose a playbook for the Sub-workflow node.");return;}
@@ -8141,12 +8163,21 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
       setSwitchSteps([...switchSteps.slice(0,insert),{action,duration_minutes:15,branch:"case3"},...switchSteps.slice(insert)]);
     }}>{hasThird?"Remove condition 3":"Add condition 3"}</button>}
   </div> : active===recoveryNode ? <fieldset className="soar-node-fields" disabled={busy}>
-    <legend>Error match condition</legend>
-    {conditionSettings(errorCondition,patch=>{setErrorCondition(previous=>({...previous,...patch}));setError("");})}
-    <small>When the playbook fails, the condition uses the case status and severity from the approved dry run.</small>
+    <legend>{errorSwitch?"Error Switch settings":"Error match condition"}</legend>
+    <small>{errorSwitch?"The first matching condition wins. Default runs when no condition matches. ":""}Conditions use the case status and severity from the approved dry run.</small>
+    {errorConditionPaths.map(path=>{
+      const fields=conditionSettings(errorConditions[path]??{},patch=>{
+        setErrorConditions(previous=>({...previous,[path]:{...previous[path],...patch}}));setError("");
+      });
+      return errorSwitch?<fieldset key={path} className="soar-node-fields"><legend>{branchLabel(path)}</legend>{fields}</fieldset>:fields;
+    })}
+    {errorSwitch&&<button type="button" disabled={!hasThirdErrorCondition&&(!hasStepRoom||!thirdErrorAction)} onClick={()=>{
+      if(hasThirdErrorCondition){setErrorSteps(errorSteps.filter(item=>item.error_branch!=="case3"));setError("");return;}
+      if(thirdErrorAction){addErrorStep(thirdErrorAction,"case3");setActive(recoveryNode);}
+    }}>{hasThirdErrorCondition?"Remove Error condition 3":"Add Error condition 3"}</button>}
     <button type="button" onClick={()=>{
       setErrorSteps(errorSteps.filter(item=>!item.error_branch));setActive(conditionNode);setError("");
-    }}>Remove Error If / Else</button>
+    }}>{errorSwitch?"Remove Error Switch":"Remove Error If / Else"}</button>
   </fieldset> : active===errorMergeNode ? <fieldset className="soar-node-fields" disabled={busy}>
     <legend>Error Merge</legend>
     <small>Shared follow-ups run once after the selected Error branch succeeds, under the same approval.</small>
@@ -8262,14 +8293,12 @@ function PlaybookBuilder({path,catalog,saved}:{path:string;catalog?:AuthoredPlay
           onClick={()=>{if(nextErrorAction)addErrorStep(nextErrorAction);}}>{errorLane==="merge"?"Add Error follow-up action":errorLane?"Add Error "+branchLabel(errorLane)+" action":errorSteps.length?"Add error action":"Add error path"}</button>
         {!!reusable.length&&<button type="button" disabled={busy||!hasStepRoom}
           onClick={()=>addErrorStep("sub_workflow")}>Add Error sub-workflow</button>}
-        {errorHead<0&&<button type="button" disabled={busy||workflowSteps.length>14||!nextErrorAction} onClick={()=>{
-          if(!nextErrorAction)return;
-          const alternate=(Object.keys(playbooks) as StepAction[]).find(action=>action!==nextErrorAction&&
-            !errorSteps.some(step=>step.action===action))??nextErrorAction;
-          setErrorSteps([...errorSteps,{branch:"error",error_branch:"if",action:nextErrorAction,duration_minutes:15},
-            {branch:"error",error_branch:"else",action:alternate,duration_minutes:15}]);
-          setActive(nodeIndex(workflowSteps.length));setError("");
-        }}>Add Error If / Else</button>}
+        {errorHead<0&&<>
+          <button type="button" disabled={busy||workflowSteps.length>14||!nextErrorAction}
+            onClick={()=>addErrorSplit(["if","else"])}>Add Error If / Else</button>
+          <button type="button" disabled={busy||workflowSteps.length>13||!nextErrorAction}
+            onClick={()=>addErrorSplit(["case1","case2","default"])}>Add Error Switch</button>
+        </>}
         {errorHead>=0&&errorMergeHead<0&&<button type="button" disabled={busy||!hasStepRoom||(!mergeAction&&!reusable.length)} onClick={()=>{
           addErrorStep(mergeAction??"sub_workflow","merge");
           setActive(nodeIndex(workflowSteps.length));

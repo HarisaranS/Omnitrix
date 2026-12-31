@@ -183,7 +183,7 @@ try {
       [before.disposition_held, before.handoff_review, before.priority_review]);
     await reviewer.reload();
     await openRun(playbook.title);
-    await reviewer.locator(".soar-node").filter({ hasText: /On failure ·|Error (If match|Else)/ }).first().waitFor();
+    await reviewer.locator("[data-error-action] .soar-node").first().waitFor();
     await button(reviewer, "Approve and execute").click();
     const getRun = async () => (await api(responsePath)).find(item => item.id === recovery.id);
     if (whileWaiting) await whileWaiting(getRun);
@@ -502,29 +502,33 @@ try {
     [["if", "open"], ["else", undefined], ["merge", undefined]]);
   const recoveryMiddle = await savePlaybook("Call conditional recovery leaf", [call(recoveryLeaf)]);
   const branchRoot = await savePlaybook("Nested Error If Else", [call(recoveryMiddle)]);
-  for (const matches of [true, false]) {
-    if (!matches) {
-      const current = await api(casePath);
-      await api(casePath, { method: "PATCH", body: { status: "investigating", revision: current.revision } });
-    }
+  async function requestRecoveryInChrome(playbook) {
     await branchAuthor.goto(view);
     await button(branchAuthor, "Manual run").click();
     await branchAuthor.getByLabel("Target case").selectOption(created.id);
-    await branchAuthor.locator("#response-playbook").selectOption(branchRoot.id);
+    await branchAuthor.locator("#response-playbook").selectOption(playbook.id);
     const [previewResponse] = await Promise.all([
       branchAuthor.waitForResponse(response => response.url().endsWith(responsePath + "/preview")),
       button(branchAuthor, "Dry run").click(),
     ]);
     assert.equal(previewResponse.status(), 200);
     const dryRun = await previewResponse.json();
-    assert.deepEqual(dryRun.steps.slice(1).map(step => [step.error_branch, !!step.skip_recovery]),
-      [["if", !matches], ["else", matches], ["merge", false]]);
-    await branchAuthor.locator(".response-preview .soar-node").getByText("Condition excluded", { exact: true }).waitFor();
-    await branchAuthor.getByLabel("Response reason").fill("Verify both nested Error branch outcomes");
+    await branchAuthor.locator(".response-preview .soar-node").getByText("Condition excluded", { exact: true }).first().waitFor();
+    await branchAuthor.getByLabel("Response reason").fill("Verify nested conditional recovery");
     await button(branchAuthor, "Request approval").click();
-    await branchAuthor.getByText(branchRoot.title + " · Pending approval", { exact: true }).waitFor();
+    await branchAuthor.getByText(playbook.title + " · Pending approval", { exact: true }).waitFor();
     const beforeApproval = await api(casePath);
     assert(!beforeApproval.handoff_review && !beforeApproval.disposition_held && beforeApproval.priority_review);
+    return dryRun;
+  }
+  for (const matches of [true, false]) {
+    if (!matches) {
+      const current = await api(casePath);
+      await api(casePath, { method: "PATCH", body: { status: "investigating", revision: current.revision } });
+    }
+    const dryRun = await requestRecoveryInChrome(branchRoot);
+    assert.deepEqual(dryRun.steps.slice(1).map(step => [step.error_branch, !!step.skip_recovery]),
+      [["if", !matches], ["else", matches], ["merge", false]]);
     const branchRun = await approveRecovery(branchRoot, undefined, "active", dryRun);
     assert.deepEqual(branchRun.steps.map(step => step.result),
       ["conflict", matches ? "applied" : "skipped", matches ? "skipped" : "applied", "applied"]);
@@ -564,6 +568,60 @@ try {
   assert((await api(casePath)).disposition_held);
   await api(responsePath + "/" + mergeBlocker + "/rollback", { body: {}, user: "reviewer" });
   console.log("Chrome verified both nested Error paths through Merge, independent approval, single execution of the follow-up, and rollback on branch or follow-up conflicts.");
+
+  await branchAuthor.goto(view);
+  await button(branchAuthor, "New playbook").click();
+  const switchForm = branchAuthor.getByRole("form", { name: "New playbook" });
+  await switchForm.getByLabel("Playbook name").fill("Switch nested recovery " + id);
+  await switchForm.getByLabel("Defensive action").selectOption("priority_review");
+  await button(switchForm, "Add Error Switch").click();
+  await button(switchForm, "Add Error condition 3").click();
+  const switchLanes = [
+    ["case1", "Condition 1", "open"],
+    ["case2", "Condition 2", "investigating"],
+    ["case3", "Condition 3", "confirmed"],
+    ["default", "Default", "benign"],
+  ];
+  for (const [index, [, label, status]] of switchLanes.entries()) {
+    if (index < 3) await switchForm.getByRole("group", { name: label, exact: true }).getByLabel("Case status").selectOption(status);
+  }
+  for (const [index, [, label]] of switchLanes.entries()) {
+    await switchForm.getByRole("list", { name: "Error " + label + " actions", exact: true }).getByRole("button").click();
+    await switchForm.getByLabel("Error path action").selectOption("handoff_review");
+    await switchForm.getByLabel("Error action duration (minutes)").fill(String(index + 5));
+  }
+  await button(switchForm, "Add Error Merge").click();
+  await switchForm.getByRole("group", { name: "Error Merge", exact: true }).waitFor();
+  await switchForm.locator('[data-error-branch="merge"]').getByRole("button").click();
+  await switchForm.getByLabel("Error path action").selectOption("hold_disposition");
+  const [switchSaved] = await Promise.all([
+    branchAuthor.waitForResponse(response => response.url().endsWith("/playbooks") && response.request().method() === "POST"),
+    button(switchForm, "Save playbook").click(),
+  ]);
+  assert.equal(switchSaved.status(), 201, await switchSaved.text());
+  const switchLeaf = await switchSaved.json();
+  assert.deepEqual(switchLeaf.steps.slice(1).map(step => step.error_branch), ["case1", "case2", "case3", "default", "merge"]);
+  const switchMiddle = await savePlaybook("Call nested Error Switch", [call(switchLeaf)]);
+  const switchRoot = await savePlaybook("Root invokes nested Error Switch", [call(switchMiddle)]);
+  for (const [index, [selected, , status]] of switchLanes.entries()) {
+    const current = await api(casePath);
+    await api(casePath, { method: "PATCH", body: { status, note: "Verify Switch path " + selected, revision: current.revision } });
+    const preview = await requestRecoveryInChrome(switchRoot);
+    assert.deepEqual(preview.steps.slice(1).map(step => [step.error_branch, !!step.skip_recovery]),
+      [...switchLanes.map(([lane]) => [lane, lane !== selected]), ["merge", false]]);
+    const run = await approveRecovery(switchRoot, undefined, "active", preview);
+    assert.deepEqual(run.steps.map(step => step.result),
+      ["conflict", ...switchLanes.map(([lane]) => lane === selected ? "applied" : "skipped"), "applied"]);
+    assert.equal(run.steps[index + 1].duration_minutes, index + 5);
+    const caseState = await api(casePath);
+    assert(caseState.handoff_review && caseState.disposition_held && caseState.priority_review);
+    const undone = await rollBackRun(switchRoot.title, run.id);
+    assert.deepEqual(undone.steps.map(step => step.result),
+      ["conflict", ...switchLanes.map(([lane]) => lane === selected ? "rolled_back" : "skipped"), "rolled_back"]);
+    const restored = await api(casePath);
+    assert(!restored.handoff_review && !restored.disposition_held && restored.priority_review);
+  }
+  console.log("Chrome verified every Error Switch condition and Default through Merge, independent approval, and rollback.");
 
   console.log("Chrome verified independent approval, nested Error action retries with backoff, recovery on retry, exhaustion with failure propagation, and rollback.");
 } finally {

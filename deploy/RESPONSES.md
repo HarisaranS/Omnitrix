@@ -66,6 +66,8 @@ Choose **Add Error If / Else** to split the Error path after any shared Error ac
 
 Choose **Add Error Merge** to join both Error lanes and add shared follow-ups. The shared steps run once after the selected lane succeeds, within the same invocation and approval. A lane failure leaves the follow-ups unrun. A follow-up failure rolls back the invocation's applied recovery effects before propagating to the caller. Use actions or saved playbook references distinct from those already on the Error path. Upgrade all app instances before authoring Error Merge workflows so they generate consistent dry runs.
 
+Choose **Add Error Switch** for two or three ordered conditions and a Default lane. The first match in the approved preview selects the recovery lane. Default runs when none of the conditions match. All lanes can connect to Error Merge and use the same approval, audit, and rollback behavior as Error If/Else. Upgrade all app instances before authoring Error Switch workflows.
+
 1. Open **Response playbooks** on a case, select an action and duration, and run **Dry run**. The preview records an audit entry and binds the exact version, case revision and duration. The preview expires after 15 minutes.
 2. Enter a reason and select **Request approval**. The request expires after 15 minutes if no reviewer decides. If the case revision changes, create a new preview.
 3. A different reviewer opens the case and selects **Approve and execute** or **Reject**. Sequence approval queues the run in the same transaction as its audit entries. The worker rechecks the case revision and both users' response scopes before it applies the steps. Standalone actions take effect within the approval transaction.

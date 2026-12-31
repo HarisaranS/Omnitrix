@@ -98,17 +98,19 @@ func evaluateSteps(steps []playbookStep, status, severity string) []playbookStep
 		}
 		prior = step.Branch
 	}
-	var recoveryBranch string
+	var recoveryBranch, previousErrorBranch string
+	for _, step := range steps {
+		branch := step.ErrorBranch
+		if branch != previousErrorBranch && branch != "merge" && matchesCase(step) {
+			recoveryBranch = branch
+			break
+		}
+		previousErrorBranch = branch
+	}
 	result := make([]playbookStepPreview, 0, len(steps))
 	for position, step := range steps {
 		matches := matchesCase(step)
 		isError := step.Branch == "error"
-		if recoveryBranch == "" && step.ErrorBranch == "if" {
-			recoveryBranch = "else"
-			if matches {
-				recoveryBranch = "if"
-			}
-		}
 		// Merge actions stay in the recovery lane after both branch definitions.
 		// The worker reaches them only when the selected branch succeeds.
 		skipRecovery := isError && step.ErrorBranch != "" && step.ErrorBranch != "merge" && step.ErrorBranch != recoveryBranch

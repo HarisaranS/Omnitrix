@@ -1,6 +1,7 @@
 import {useEffect, useLayoutEffect, useRef, useState} from "react";
 
 export type AutomationBranch = "if" | "else" | "case1" | "case2" | "case3" | "default" | "merge" | "error";
+export type ErrorBranch = Exclude<AutomationBranch,"error">;
 export type AutomationNode = {
   kind: string;
   icon: string;
@@ -10,7 +11,7 @@ export type AutomationNode = {
   outcome?: string;
   reorderable?: boolean;
   errorAction?: boolean;
-  errorBranch?: "if" | "else" | "merge";
+  errorBranch?: ErrorBranch;
   branch?: AutomationBranch;
 };
 
@@ -23,6 +24,9 @@ export function AutomationCanvas({nodes,branching,active,select,reorder}:{
   const laneLabel={if:"If match",else:"Else",case1:"Condition 1",case2:"Condition 2",case3:"Condition 3",default:"Default"};
   const recoverySplit=nodes.findIndex(node=>node.kind==="error-condition");
   const recoveryMerge=nodes.findIndex(node=>node.kind==="error-merge");
+  const recoveryLanes=[...new Set(nodes.slice(recoverySplit+1).flatMap(node=>
+    node.errorBranch&&node.errorBranch!=="merge"?[node.errorBranch]:[]))];
+  const laneCount=Math.max(lanes.length,recoverySplit>=0?recoveryLanes.length:0);
   const viewport=useRef<HTMLDivElement>(null);
   const canvas=useRef<HTMLOListElement>(null);
   const [zoom,setZoom]=useState(100);
@@ -117,8 +121,9 @@ export function AutomationCanvas({nodes,branching,active,select,reorder}:{
 
   function renderRecovery() {
     if (recoverySplit<0) return null;
-    return <li className="soar-branch-lanes soar-error-lanes" data-merge={recoveryMerge>=0||undefined}>
-      {(["if","else"] as const).map(branch=><ol key={branch} className="soar-branch-lane" aria-label={"Error "+laneLabel[branch]+" actions"}>
+    return <li className="soar-branch-lanes soar-error-lanes" data-lanes={recoveryLanes.length}
+      style={{gridTemplateColumns:`repeat(${recoveryLanes.length},minmax(0,1fr))`}} data-merge={recoveryMerge>=0||undefined}>
+      {recoveryLanes.map(branch=><ol key={branch} className="soar-branch-lane" aria-label={"Error "+laneLabel[branch]+" actions"}>
         {nodes.map((node,index)=>index>recoverySplit && node.errorBranch===branch && renderNode(node,index))}
       </ol>)}
     </li>;
@@ -144,7 +149,7 @@ export function AutomationCanvas({nodes,branching,active,select,reorder}:{
         event.currentTarget.scrollTo(gesture.left+gesture.x-event.clientX,gesture.top+gesture.y-event.clientY);
       }}
       onLostPointerCapture={()=>{pan.current=null;}}>
-      <div className="soar-canvas-scale" style={{width:zoom+"%",minWidth:lanes.length>=3?lanes.length*104*zoom/100:undefined}}>
+      <div className="soar-canvas-scale" style={{width:zoom+"%",minWidth:laneCount>=3?laneCount*104*zoom/100:undefined}}>
       <ol ref={canvas} className="soar-canvas" data-branching={branching||undefined} style={{zoom:zoom/100}}>
         {branching ? <>
           {nodes.map((node,index)=>!node.branch && node.kind!=="merge" && renderNode(node,index))}

@@ -173,7 +173,6 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 	expanded := len(steps)
 	errorPath := false
 	errorBranch := ""
-	recoveryOrder := map[string]string{"": "if", "if": "else", "else": "merge"}
 	for index, step := range steps {
 		if (step.Retries == 0 && step.Backoff != 0) ||
 			(step.Retries != 0 && (step.Action == "wait" || step.Retries < 1 || step.Retries > 3 || step.Backoff < 1 || step.Backoff > 300)) {
@@ -187,13 +186,12 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 		}
 		if step.Branch == "error" {
 			first := step.ErrorBranch != errorBranch
-			next, canAdvance := recoveryOrder[errorBranch]
-			if first && (!canAdvance || step.ErrorBranch != next) {
+			if first && !errorBranchFollows(errorBranch, step.ErrorBranch) {
 				return 0, false
 			}
 			errorBranch = step.ErrorBranch
 			hasFilter := step.Status != "" || step.Severity != ""
-			if hasFilter != (first && errorBranch == "if") || !validPlaybookCondition(step) {
+			if hasFilter != (first && conditionalErrorBranch(errorBranch)) || !validPlaybookCondition(step) {
 				return 0, false
 			}
 			if step.Action == "wait" {
@@ -223,8 +221,12 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 			if actions[key] || actions[[2]string{"error/", name}] || duration < 1 || duration > 60 || expanded > maxExpandedPlaybookSteps {
 				return 0, false
 			}
-			if errorBranch == "merge" && (actions[[2]string{"error/if", name}] || actions[[2]string{"error/else", name}]) {
-				return 0, false
+			if errorBranch == "merge" {
+				for _, branch := range []string{"if", "else", "case1", "case2", "case3", "default"} {
+					if actions[[2]string{"error/" + branch, name}] {
+						return 0, false
+					}
+				}
 			}
 			actions[key] = true
 			errorPath = true
@@ -288,7 +290,30 @@ func validatedSteps(steps []playbookStep) (int, bool) {
 			return 0, false
 		}
 	}
-	return longest, longest > 0 && errorBranch != "if" && (!branching || (branchCounts[fallback] > 0 && (!switching || branchCounts["case2"] > 0)))
+	return longest, longest > 0 && !conditionalErrorBranch(errorBranch) && (!branching || (branchCounts[fallback] > 0 && (!switching || branchCounts["case2"] > 0)))
+}
+
+func conditionalErrorBranch(branch string) bool {
+	return branch == "if" || branch == "case1" || branch == "case2" || branch == "case3"
+}
+
+func errorBranchFollows(previous, next string) bool {
+	switch previous {
+	case "":
+		return next == "if" || next == "case1"
+	case "if":
+		return next == "else"
+	case "case1":
+		return next == "case2"
+	case "case2":
+		return next == "case3" || next == "default"
+	case "case3":
+		return next == "default"
+	case "else", "default":
+		return next == "merge"
+	default:
+		return false
+	}
 }
 
 func validPlaybookCondition(step playbookStep) bool {

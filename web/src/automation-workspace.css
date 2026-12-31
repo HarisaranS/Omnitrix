@@ -117,7 +117,7 @@ html:root[data-theme] .soc-content button.soar-node[aria-pressed=true] {border-c
   linear-gradient(var(--line-strong),var(--line-strong)) center bottom / var(--fork-span,calc(50% + 6px)) 1px no-repeat}
 .soar-branch-lanes[data-lanes="3"] {--fork-span:calc(66.667% + 4px)}
 .soar-branch-lanes[data-lanes="4"] {--fork-span:calc(75% + 3px)}
-.soar-canvas[data-branching] .soar-branch-lanes::after {width:var(--fork-span,calc(50% + 6px))}
+.soar-canvas .soar-branch-lanes::after {width:var(--fork-span,calc(50% + 6px))}
 .soar-canvas[data-branching] > li[data-kind=merge] .soar-node {position:relative}
 .soar-canvas[data-branching] > li[data-kind=merge] .soar-node::before {
   content:"";position:absolute;left:50%;bottom:100%;width:1px;height:var(--flow-gap);background:var(--line-strong);
