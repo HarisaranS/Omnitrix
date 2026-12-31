@@ -149,3 +149,12 @@ Apply [migration 047](../db/047_saved_hunts.sql) after migration 046 before roll
 Apply [migration 048](../db/048_response_triggers.sql) before updating the app. Case creation checks this table in the same transaction. Keep it during an application rollback. Older versions ignore the triggers. Review the configuration before upgrading again.
 
 Assign response:request to playbook authors and response:review to independent reviewers. Under Automation, test a playbook against a case before enabling a case-open trigger. Each workspace allows one trigger per opening severity. New matching cases queue a request under the trigger owner's identity for 15 minutes. A trigger never approves a request. Removing a trigger leaves existing requests and active runs intact. Use Approvals to reject a request or Execution history to roll back an active run.
+## Workspace case deadlines
+
+Apply [migration 070](../db/070_case_sla_settings.sql) to existing databases before deploying the case deadlines console. For the standard localhost Compose deployment, run:
+
+```sh
+deploy/compose/local.sh exec -T db psql -X -U postgres -d omnitrix -v ON_ERROR_STOP=1 < db/070_case_sla_settings.sql
+```
+
+In **Setup → Case deadlines**, a workspace administrator sets disposition targets in minutes by opening alert severity. Workspaces without a saved policy use deployment values or built-in defaults. Changes apply to newly opened cases and are recorded as `case.sla_policy_updated` in the audit log.

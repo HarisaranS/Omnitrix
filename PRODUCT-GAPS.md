@@ -112,6 +112,16 @@ The workflow tests exercise sign-in, connector onboarding, event search, detecti
 
 ## Release verification
 
+### Incident response targets
+
+| Published workflow | Omnitrix acceptance check |
+| --- | --- |
+| Incident ownership, severity, escalation and post-incident review in [Microsoft Defender](https://learn.microsoft.com/en-us/defender-xdr/plan-incident-response) | Exercise an alert-to-disposition handoff with the pilot identity provider and confirm the case deadline and escalation with the receiving analyst. |
+| Query, timeline, evidence and case continuity in [Elastic Security](https://www.elastic.co/docs/solutions/security/investigate) | Follow a detection to its opening event, related evidence, and closure report. Verify these links still work after backup and restore. |
+| Risk findings and grouped investigations in [Splunk Enterprise Security](https://help.splunk.com/en/splunk-enterprise-security-8/administer/8.4/detections/create-finding-based-detections-in-splunk-enterprise-security) | Replay labeled pilot alerts, assess the grouping and priority ordering with analysts, and record false positives and missed detections. |
+
+Microsoft's SOC workflow assigns service-level expectations to SOC managers. NIST calls for response prioritization by impact, scope, urgency, and available resources. Omnitrix supports severity-based disposition targets in **Setup → Case deadlines**. Workspace administrators can save targets without restarting the deployment. Case creation records the applied policy revision and deadline. Changes to the policy are available in the workspace audit log. [Microsoft Defender incident workflow](https://learn.microsoft.com/en-us/defender-xdr/plan-incident-response) · [NIST SP 800-61 Rev. 3](https://csrc.nist.gov/pubs/sp/800/61/r3/final)
+
 For a small deployment, validate setup, routine analyst work, and backup recovery on the supported single-environment topology. For a large deployment, additionally measure ingestion throughput, search latency, backpressure, recovery time and recovery point with concurrent tenants and independent failure domains. Verify tenant isolation, restricted provider access, evidence provenance, and least-privilege access for both sizes. Live Entra, OIDC, SAML, SCIM, and S3 retention require the corresponding pilot environment.
 
 The isolated local Stage 4 fixture passed with 20 concurrent readers. It accepted 30,000 events in 59.83 seconds and 180,000 in 119.96 seconds. All 21,000 expected alerts were created. The p95 was 211 ms for steady detection, 210 ms for burst detection, 73 ms for event search, 19 ms for alert reads, and 11 ms for case detail. The fixture used one workspace on local PostgreSQL.

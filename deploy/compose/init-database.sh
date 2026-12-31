@@ -11,6 +11,7 @@ schema_state="$(psql -XAt -v ON_ERROR_STOP=1 -c "
       AND to_regclass('omnitrix.tenable_findings') IS NOT NULL
       AND to_regclass('omnitrix.tenable_schedule') IS NOT NULL
       AND to_regclass('omnitrix.behavior_windows') IS NOT NULL
+      AND to_regclass('omnitrix.case_sla_settings') IS NOT NULL
       AND EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('omnitrix.response_execution_queue') AND indisvalid)
       AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema='omnitrix'
         AND table_name='responses' AND column_name='resume_at')

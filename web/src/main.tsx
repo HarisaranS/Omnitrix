@@ -1188,7 +1188,7 @@ type SetupState = {
   test?: { event_id: string; alert_id?: string; pending: boolean };
 };
 
-const setupSteps={team:"Team roles",connectors:"Connector setup",verify:"Verify pipeline",data:"Data policy",aliases:"Entity aliases"} as const;
+const setupSteps={team:"Team roles",connectors:"Connector setup",verify:"Verify pipeline",data:"Data policy",sla:"Case deadlines",aliases:"Entity aliases"} as const;
 type SetupStep=keyof typeof setupSteps;
 
 function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
@@ -1231,6 +1231,7 @@ function TenantSetup({ base, tenant }: { base: string; tenant: string }) {
     </>}
     {step==="aliases"&&<WorkspaceAliases tenant={tenant} path={path}/>}
     {step==="data"&&<WorkspaceDataPolicy path={path+"/data-policy"}/>}
+    {step==="sla"&&<WorkspaceCaseSLA path={path+"/case-sla"}/>}
     {step==="verify"&&<SetupVerify path={path} tenant={tenant} test={test} waiting={!!deadline} timedOut={timedOut}
       loadError={check.error} loading={!check.data&&!check.error}
       refresh={changed} queued={id=>{setTestID(id);setTimedOut(false);setDeadline(Date.now()+20000);changed();}}/>}
@@ -1607,6 +1608,50 @@ function EntityAliasForm({ path, entity, changed, cancel }: {
 
 type DataPolicy = { daily_events: number; daily_bytes: number; retention_days: number };
 type DataPolicyView = { policy: DataPolicy; usage: { day: string; accepted_events: number; accepted_bytes: number } };
+
+const caseSLASeverities = ["critical", "high", "medium", "low"] as const;
+type WorkspaceCaseSLAPolicy = {revision: number; minutes_by_severity: Record<typeof caseSLASeverities[number], number>};
+
+function WorkspaceCaseSLA({path}:{path:string}) {
+  const [refresh,setRefresh]=useState(0);
+  const [busy,setBusy]=useState(false);
+  const [feedback,setFeedback]=useState<{error:boolean;text:string}>();
+  const {data,error,setData}=useRecord<WorkspaceCaseSLAPolicy>(path,refresh,undefined,true);
+  if(!data)return <p role={error?"alert":"status"}>{error||"Loading case deadlines…"}</p>;
+  const policy=data;
+  async function save(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(busy)return;
+    const fields=new FormData(event.currentTarget);
+    const minutes=Object.fromEntries(caseSLASeverities.map(severity=>[severity,Number(fields.get(severity))]));
+    setBusy(true);setFeedback(undefined);
+    try {
+      const saved=await api<WorkspaceCaseSLAPolicy>(path,{method:"PUT",body:JSON.stringify({revision:policy.revision,minutes_by_severity:minutes})});
+      setData(()=>saved);setFeedback({error:false,text:"Case deadlines saved."});
+    } catch (failure) {
+      setFeedback({error:true,text:message(failure)});
+    } finally {setBusy(false);}
+  }
+  return <section className="setup-card" aria-label="Case deadlines">
+    <h2>Case deadlines</h2>
+    <p className="muted">Set the time from case opening to disposition. Changes apply to new cases in this workspace.</p>
+    <form key={refresh+":"+policy.revision} aria-label="Case deadline settings" className="setup-fields" onSubmit={save}>
+      <fieldset disabled={busy}>
+        <legend>Minutes by opening alert severity</legend>
+        {caseSLASeverities.map(severity=><label key={severity}>
+          {severity.charAt(0).toUpperCase()+severity.slice(1)}
+          <input name={severity} type="number" min={1} max={43200} step={1} required defaultValue={policy.minutes_by_severity[severity]}/>
+        </label>)}
+      </fieldset>
+      <div className="setup-next">
+        <button className="primary" disabled={busy}>{busy?"Saving…":"Save deadlines"}</button>
+        <button type="button" disabled={busy} onClick={()=>{setFeedback(undefined);setRefresh(count=>count+1);}}>Reload policy</button>
+      </div>
+    </form>
+    {error&&<p role="alert">{error}</p>}
+    {feedback&&<p role={feedback.error?"alert":"status"}>{feedback.text}</p>}
+  </section>;
+}
 
 function WorkspaceDataPolicy({ path }: { path: string }) {
   const [refresh, setRefresh] = useState(0);

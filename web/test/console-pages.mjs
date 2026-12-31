@@ -170,7 +170,7 @@ export async function testConsolePages({ browser, origin, tenant, secret }) {
       await selectTheme(page, theme);
       for (const [name, group, views] of [
         ["Dashboards", "Dashboard view", ["Sources", "Coverage", "Analytics", "Overview"]],
-        ["Setup", "Setup steps", ["Connector setup", "Entity aliases", "Data policy", "Verify pipeline", "Team roles"]],
+        ["Setup", "Setup steps", ["Connector setup", "Entity aliases", "Data policy", "Case deadlines", "Verify pipeline", "Team roles"]],
         ["Automation", "Automation views", ["Triggers", "Manual run", "Approvals", "Execution history", "Playbooks"]],
         ["Operations", "Operations view", ["Failed records", "Source health"]],
         ["Compliance", "Compliance view", ["Schedules", "Audit log", "Generate"]],

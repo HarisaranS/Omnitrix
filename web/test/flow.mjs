@@ -28,6 +28,7 @@ import { testAssets } from "./assets.mjs";
 import { testSetup } from "./setup.mjs";
 import { testConnectorLifecycle } from "./connector-lifecycle.mjs";
 import { testCaseCoordination } from "./case-coordination.mjs";
+import { testCaseSLASettings } from "./case-sla-settings.mjs";
 import { testDashboardPresets } from "./dashboard-presets.mjs";
 import { testDashboardLayout } from "./dashboard-layout.mjs";
 import { testDetections } from "./detections.mjs";
@@ -933,6 +934,7 @@ try {
     const { testTenable } = await import("./tenable.mjs");
     await testTenable({browser,tenant,url,secret});
   }
+  await testCaseSLASettings({ page: dashboardPage, url, tenant, otherTenant, secret, token, otherToken: otherBrowserToken });
   assert.deepEqual(errors, []);
   console.log(browserName + " browser flow passed: evidence, correlation, search, cases, Copilot citations and feedback, response approval and rollback, compliance reports and evidence links, tenant switching, scoped delegation, and the unified Defender, Entra, and CloudTrail timeline");
 } finally {

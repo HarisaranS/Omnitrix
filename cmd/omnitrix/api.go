@@ -223,6 +223,8 @@ func (s server) registerRoutes(mux routeRegistrar, static http.Handler) {
 	mux.HandleFunc("DELETE /api/v1/tenants/{tenant}/setup/aliases/{entity}", s.authorize(s.changeWorkspaceAliases, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup/data-policy", s.authorize(s.getDataPolicy, tenantSetup))
 	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/setup/data-policy", s.authorize(s.saveDataPolicy, tenantSetup))
+	mux.HandleFunc("GET /api/v1/tenants/{tenant}/setup/case-sla", s.authorize(s.getCaseSLASettings, tenantSetup))
+	mux.HandleFunc("PUT /api/v1/tenants/{tenant}/setup/case-sla", s.authorize(s.saveCaseSLASettings, tenantSetup))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/setup/test", s.authorize(s.sendSetupTest, tenantSetup))
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/rules", s.authorize(s.detectionCatalog, detectionRead))
 	mux.HandleFunc("POST /api/v1/tenants/{tenant}/rules", s.authorize(s.createDetection, detectionAuthor))

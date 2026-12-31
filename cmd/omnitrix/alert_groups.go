@@ -57,18 +57,23 @@ func (s server) openCase(w http.ResponseWriter, r *http.Request, p session) {
 	err := s.db.transaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		// Serialize opening and grouping within a workspace so concurrent
 		// attempts cannot open a separate case for an alert being attached.
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,25))", p.Tenant); err != nil {
+		if err := lockCaseOpening(ctx, tx, p.Tenant); err != nil {
 			return err
 		}
 		seed, caseID, unassigned, err := resolveAlertGroup(ctx, tx, p.Tenant, ids)
 		if err != nil {
 			return err
 		}
+		var policy caseSLASettings
 		if caseID == "" {
+			policy, err = s.effectiveCaseSLA(ctx, tx, p.Tenant)
+			if err != nil {
+				return err
+			}
 			err = tx.QueryRow(ctx, `INSERT INTO omnitrix.cases (tenant, alert_id, sla_deadline)
 				SELECT tenant,id,statement_timestamp()+make_interval(mins=>($3::jsonb->>severity)::int)
 				FROM omnitrix.alerts WHERE tenant=$1 AND id=$2 RETURNING id::text`,
-				p.Tenant, seed, s.config.caseMinutes(p.Tenant)).Scan(&caseID)
+				p.Tenant, seed, policy.Minutes).Scan(&caseID)
 			if err != nil {
 				return err
 			}
@@ -79,7 +84,9 @@ func (s server) openCase(w http.ResponseWriter, r *http.Request, p session) {
 			return err
 		}
 		if status == http.StatusCreated {
-			if err := auditRead(ctx, tx, p, "case.opened", caseID, map[string]any{"alert_id": seed, "sla_deadline": item.SLADeadline}); err != nil {
+			if err := auditRead(ctx, tx, p, "case.opened", caseID, map[string]any{
+				"alert_id": seed, "sla_deadline": item.SLADeadline, "sla_policy_revision": policy.Revision,
+			}); err != nil {
 				return err
 			}
 		}
@@ -103,6 +110,11 @@ func (s server) openCase(w http.ResponseWriter, r *http.Request, p session) {
 	default:
 		reply(w, status, item)
 	}
+}
+
+func lockCaseOpening(ctx context.Context, tx pgx.Tx, tenant string) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,25))", tenant)
+	return err
 }
 
 func resolveAlertGroup(ctx context.Context, tx pgx.Tx, tenant string, ids []string) (seed, caseID string, unassigned []string, err error) {
